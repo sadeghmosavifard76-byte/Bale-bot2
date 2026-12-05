@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">چرم‌یار بله</string>
+    <string name="app_subtitle">مدیریت هوشمند ربات بله و فروش چرم طبیعی</string>
+    <string name="nav_dashboard">داشبورد</string>
+    <string name="nav_catalog">محصولات</string>
+    <string name="nav_autoreply">پاسخ خودکار</string>
+    <string name="nav_broadcast">پیام و عکس</string>
+    <string name="nav_ai">مشاور AI</string>
+    <string name="nav_payments">پرداخت</string>
+    <string name="sign_in_google">ورود با حساب گوگل</string>
+    <string name="sign_out">خروج از حساب</string>
+    <string name="auth_title">چرم‌یار بله</string>
+    <string name="auth_description">پنل جامع مدیریت ربات پیام‌رسان بله، کاتالوگ کیف و کفش چرم طبیعی، پاسخگوی خودکار، پیام انبوه، لینک پرداخت و مشاور فروش هوش مصنوعی</string>
+    <string name="search_placeholder">جستجو در عنوان، دسته‌بندی یا کلمه کلیدی…</string>
+    <string name="export_html">خروجی HTML</string>
+    <string name="bot_settings">تنظیمات ربات بله</string>
+    <string name="cd_hero_banner">بنر کارگاه محصولات چرم طبیعی</string>
+    <string name="cd_ai_avatar">آواتار مشاور هوش مصنوعی چرم طبیعی</string>
+    <string name="cd_product_image">تصویر محصول چرم طبیعی</string>
+</resources>

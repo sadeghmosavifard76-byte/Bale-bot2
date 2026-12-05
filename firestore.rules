@@ -1,0 +1,290 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // --- Entity Validation Helpers ---
+    function isValidLeatherProduct(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.category in ['BAGS_WOMEN', 'BAGS_MEN', 'SHOES_FORMAL', 'SHOES_CASUAL', 'WALLETS', 'BELTS', 'GIFT_SETS', 'CARE'] &&
+        data.leatherType in ['COWHIDE', 'GOATSKIN', 'CAMEL', 'NUBUCK', 'SUEDE'] &&
+        data.priceToman is int && data.priceToman >= 0 && data.priceToman <= 1000000000 &&
+        data.stockCount is int && data.stockCount >= 0 && data.stockCount <= 100000 &&
+        data.sizes is string && data.sizes.size() <= 120 &&
+        data.colors is string && data.colors.size() <= 120 &&
+        data.description is string && data.description.size() <= 1500 &&
+        isOptionalString(data, 'imageUrl', 1000) &&
+        isOptionalString(data, 'paymentUrl', 1000) &&
+        data.featured is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAutoReplyRule(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.keywords is string && data.keywords.size() >= 1 && data.keywords.size() <= 300 &&
+        data.matchType in ['CONTAINS', 'EXACT', 'STARTS_WITH'] &&
+        data.category in ['SALES', 'SIZING', 'LEATHER_CARE', 'SHIPPING', 'PAYMENT', 'GENERAL'] &&
+        data.replyText is string && data.replyText.size() >= 1 && data.replyText.size() <= 2000 &&
+        isOptionalString(data, 'paymentLink', 1000) &&
+        isOptionalString(data, 'photoUrl', 1000) &&
+        data.active is bool &&
+        data.triggerCount is int && data.triggerCount >= 0 && data.triggerCount <= 100000000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPaymentLink(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.customerName is string && data.customerName.size() <= 120 &&
+        data.customerChatId is string && data.customerChatId.size() <= 64 &&
+        data.productName is string && data.productName.size() <= 140 &&
+        data.amountToman is int && data.amountToman >= 0 && data.amountToman <= 2000000000 &&
+        data.gatewayType in ['BALE_INVOICE', 'ZARINPAL', 'IDPAY', 'CARD_TO_CARD', 'CUSTOM_LINK'] &&
+        data.url is string && data.url.size() <= 1000 &&
+        data.trackingCode is string && data.trackingCode.size() <= 80 &&
+        data.status in ['PENDING', 'PAID', 'EXPIRED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBroadcastCampaign(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.messageText is string && data.messageText.size() >= 1 && data.messageText.size() <= 2500 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.hasPhoto is bool &&
+        data.photoLabel is string && data.photoLabel.size() <= 300 &&
+        data.paymentUrl is string && data.paymentUrl.size() <= 1000 &&
+        data.recipientCount is int && data.recipientCount >= 0 && data.recipientCount <= 100000 &&
+        data.deliveredCount is int && data.deliveredCount >= 0 && data.deliveredCount <= 100000 &&
+        data.failedCount is int && data.failedCount >= 0 && data.failedCount <= 100000 &&
+        data.status in ['DRAFT', 'SENT', 'PARTIAL', 'FAILED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBotContact(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.chatId is string && data.chatId.size() >= 1 && data.chatId.size() <= 64 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.username is string && data.username.size() <= 80 &&
+        data.segment in ['VIP', 'BAGS', 'SHOES', 'CHANNEL', 'GENERAL'] &&
+        data.notes is string && data.notes.size() <= 500 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // --- User-Scoped Collections ---
+    match /users/{userId} {
+      // 1. Leather Products Catalog
+      match /products/{productId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(productId);
+        allow create: if isOwner(userId) &&
+          isValidId(productId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'category', 'leatherType', 'priceToman',
+            'stockCount', 'sizes', 'colors', 'description', 'featured',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'category', 'leatherType', 'priceToman',
+            'stockCount', 'sizes', 'colors', 'description', 'imageUrl',
+            'paymentUrl', 'featured', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidLeatherProduct(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(productId) &&
+          isValidLeatherProduct(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'leatherType', 'priceToman', 'stockCount',
+              'sizes', 'colors', 'description', 'imageUrl', 'paymentUrl',
+              'featured', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(productId);
+      }
+
+      // 2. Auto-Reply Rules
+      match /autoReplies/{ruleId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(ruleId);
+        allow create: if isOwner(userId) &&
+          isValidId(ruleId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'keywords', 'matchType', 'category',
+            'replyText', 'active', 'triggerCount', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'keywords', 'matchType', 'category',
+            'replyText', 'paymentLink', 'photoUrl', 'active', 'triggerCount',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidAutoReplyRule(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(ruleId) &&
+          isValidAutoReplyRule(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            // Action: Edit rule configuration
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'keywords', 'matchType', 'category', 'replyText',
+              'paymentLink', 'photoUrl', 'active', 'updatedAt'
+            ]) ||
+            // Action: Toggle active state
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']) ||
+            // Action: Increment trigger count
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['triggerCount', 'updatedAt']) &&
+              incoming().triggerCount >= existing().triggerCount
+            )
+          );
+
+        allow delete: if isOwner(userId) && isValidId(ruleId);
+      }
+
+      // 3. Payment Links & Bale Invoices
+      match /paymentLinks/{linkId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(linkId);
+        allow create: if isOwner(userId) &&
+          isValidId(linkId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'customerName', 'customerChatId', 'productName',
+            'amountToman', 'gatewayType', 'url', 'trackingCode', 'status',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'customerName', 'customerChatId', 'productName',
+            'amountToman', 'gatewayType', 'url', 'trackingCode', 'status',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidPaymentLink(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(linkId) &&
+          isValidPaymentLink(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          existing().status != 'PAID' &&
+          (
+            // Action: Update invoice details while pending/expired
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'customerName', 'customerChatId', 'productName',
+              'amountToman', 'gatewayType', 'url', 'trackingCode', 'status', 'updatedAt'
+            ]) ||
+            // Action: Transition payment status
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(linkId);
+      }
+
+      // 4. Broadcast Campaigns
+      match /broadcasts/{broadcastId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(broadcastId);
+        allow create: if isOwner(userId) &&
+          isValidId(broadcastId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'messageText', 'category', 'hasPhoto',
+            'photoLabel', 'paymentUrl', 'recipientCount', 'deliveredCount',
+            'failedCount', 'status', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'messageText', 'category', 'hasPhoto',
+            'photoLabel', 'paymentUrl', 'recipientCount', 'deliveredCount',
+            'failedCount', 'status', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidBroadcastCampaign(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(broadcastId) &&
+          isValidBroadcastCampaign(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveredCount', 'failedCount', 'status', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(broadcastId);
+      }
+
+      // 5. Bale Contacts & Target Channels
+      match /contacts/{contactId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(contactId);
+        allow create: if isOwner(userId) &&
+          isValidId(contactId) &&
+          incoming().keys().hasAll([
+            'userId', 'chatId', 'displayName', 'username', 'segment', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'chatId', 'displayName', 'username', 'segment', 'notes',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidBotContact(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(contactId) &&
+          isValidBotContact(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'chatId', 'displayName', 'username', 'segment', 'notes', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(contactId);
+      }
+    }
+  }
+}

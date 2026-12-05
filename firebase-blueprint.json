@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "LeatherProduct": {
+      "title": "LeatherProduct",
+      "description": "Natural leather bag, shoe, or accessory item in the shop catalog synced with the Bale bot.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Product name." },
+        "category": {
+          "type": "string",
+          "enum": ["BAGS_WOMEN", "BAGS_MEN", "SHOES_FORMAL", "SHOES_CASUAL", "WALLETS", "BELTS", "GIFT_SETS", "CARE"]
+        },
+        "leatherType": {
+          "type": "string",
+          "enum": ["COWHIDE", "GOATSKIN", "CAMEL", "NUBUCK", "SUEDE"]
+        },
+        "priceToman": { "type": "integer", "description": "Price in Iranian Toman." },
+        "stockCount": { "type": "integer", "description": "Available inventory count." },
+        "sizes": { "type": "string", "description": "Available sizes or dimensions." },
+        "colors": { "type": "string", "description": "Available leather colors." },
+        "description": { "type": "string", "description": "Detailed product description." },
+        "imageUrl": { "type": "string", "description": "Optional remote or Bale photo URL." },
+        "paymentUrl": { "type": "string", "description": "Optional direct payment link." },
+        "featured": { "type": "boolean", "description": "Whether highlighted in catalog." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "category", "leatherType", "priceToman", "stockCount", "sizes", "colors", "description", "featured", "createdAt", "updatedAt"]
+    },
+    "AutoReplyRule": {
+      "title": "AutoReplyRule",
+      "description": "Automated keyword-triggered Bale bot reply rule with hit counter.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Rule display title." },
+        "keywords": { "type": "string", "description": "Comma-separated trigger keywords." },
+        "matchType": { "type": "string", "enum": ["CONTAINS", "EXACT", "STARTS_WITH"] },
+        "category": { "type": "string", "enum": ["SALES", "SIZING", "LEATHER_CARE", "SHIPPING", "PAYMENT", "GENERAL"] },
+        "replyText": { "type": "string", "description": "Automated message reply body." },
+        "paymentLink": { "type": "string", "description": "Optional payment URL attached to reply." },
+        "photoUrl": { "type": "string", "description": "Optional image URL attached to reply." },
+        "active": { "type": "boolean", "description": "Whether this auto-reply rule is enabled." },
+        "triggerCount": { "type": "integer", "description": "Total number of times this auto-reply was triggered." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "keywords", "matchType", "category", "replyText", "active", "triggerCount", "createdAt", "updatedAt"]
+    },
+    "PaymentLink": {
+      "title": "PaymentLink",
+      "description": "Payment link or Bale native invoice record for leather orders.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Invoice or payment link title." },
+        "customerName": { "type": "string", "description": "Customer full name." },
+        "customerChatId": { "type": "string", "description": "Bale chat ID for invoice delivery." },
+        "productName": { "type": "string", "description": "Linked leather product name." },
+        "amountToman": { "type": "integer", "description": "Amount in Iranian Toman." },
+        "gatewayType": { "type": "string", "enum": ["BALE_INVOICE", "ZARINPAL", "IDPAY", "CARD_TO_CARD", "CUSTOM_LINK"] },
+        "url": { "type": "string", "description": "Payment gateway URL or card info." },
+        "trackingCode": { "type": "string", "description": "Order or reference tracking code." },
+        "status": { "type": "string", "enum": ["PENDING", "PAID", "EXPIRED"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "customerName", "customerChatId", "productName", "amountToman", "gatewayType", "url", "trackingCode", "status", "createdAt", "updatedAt"]
+    },
+    "BroadcastCampaign": {
+      "title": "BroadcastCampaign",
+      "description": "Bulk message and photo dispatch log sent through the Bale Bot API.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Campaign title." },
+        "messageText": { "type": "string", "description": "Broadcast text or photo caption." },
+        "category": { "type": "string", "description": "Target audience segment." },
+        "hasPhoto": { "type": "boolean", "description": "Whether an image was attached." },
+        "photoLabel": { "type": "string", "description": "Image filename or URL description." },
+        "paymentUrl": { "type": "string", "description": "Optional inline button payment URL." },
+        "recipientCount": { "type": "integer", "description": "Total targeted recipients." },
+        "deliveredCount": { "type": "integer", "description": "Successfully delivered messages." },
+        "failedCount": { "type": "integer", "description": "Failed deliveries." },
+        "status": { "type": "string", "enum": ["DRAFT", "SENT", "PARTIAL", "FAILED"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "messageText", "category", "hasPhoto", "photoLabel", "paymentUrl", "recipientCount", "deliveredCount", "failedCount", "status", "createdAt", "updatedAt"]
+    },
+    "BotContact": {
+      "title": "BotContact",
+      "description": "Bale customer chat ID or channel saved for targeted broadcasts and messaging.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "chatId": { "type": "string", "description": "Bale numeric chat_id or @channel username." },
+        "displayName": { "type": "string", "description": "Customer or channel name." },
+        "username": { "type": "string", "description": "Optional Bale username." },
+        "segment": { "type": "string", "enum": ["VIP", "BAGS", "SHOES", "CHANNEL", "GENERAL"] },
+        "notes": { "type": "string", "description": "Optional notes about preferences or shoe size." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client must submit FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "chatId", "displayName", "username", "segment", "notes", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/LeatherProduct" },
+      "description": "User-scoped natural leather store catalog products."
+    },
+    "/users/{userId}/autoReplies/{ruleId}": {
+      "schema": { "$ref": "#/entities/AutoReplyRule" },
+      "description": "User-scoped Bale bot auto-reply rules and hit counters."
+    },
+    "/users/{userId}/paymentLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/PaymentLink" },
+      "description": "User-scoped payment links and Bale invoice records."
+    },
+    "/users/{userId}/broadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/BroadcastCampaign" },
+      "description": "User-scoped Bale bot bulk broadcast campaign logs."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/BotContact" },
+      "description": "User-scoped Bale subscribers and target channels."
+    }
+  }
+}
