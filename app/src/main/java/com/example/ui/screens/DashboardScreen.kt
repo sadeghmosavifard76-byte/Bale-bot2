@@ -75,7 +75,7 @@ fun DashboardScreen(
     onOpenHtmlExport: () -> Unit,
     onSeedTemplates: () -> Unit,
     onNavigateToTab: (Int) -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: (() -> Unit)? = null
 ) {
     val totalAutoReplyHits = autoReplies.sumOf { it.triggerCount }
     val activeRules = autoReplies.count { it.active }
@@ -131,19 +131,21 @@ fun DashboardScreen(
                             )
                         }
                     }
-                    Surface(
-                        color = Color(0xAA21140E),
-                        shape = CircleShape
-                    ) {
-                        IconButton(
-                            onClick = onSignOut,
-                            modifier = Modifier.testTag("sign_out_btn")
+                    if (onSignOut != null) {
+                        Surface(
+                            color = Color(0xAA21140E),
+                            shape = CircleShape
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Logout,
-                                contentDescription = stringResource(id = R.string.sign_out),
-                                tint = Color.White
-                            )
+                            IconButton(
+                                onClick = onSignOut,
+                                modifier = Modifier.testTag("sign_out_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Logout,
+                                    contentDescription = stringResource(id = R.string.sign_out),
+                                    tint = Color.White
+                                )
+                            }
                         }
                     }
                 }

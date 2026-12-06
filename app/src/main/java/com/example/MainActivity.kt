@@ -353,10 +353,8 @@ private fun AuthenticatedBotWorkspace(
                             },
                             onSeedTemplates = { viewModel.seedStarterTemplates() },
                             onNavigateToTab = { selectedTab = it },
-                            onSignOut = {
-                                if (!useLocalStore) {
-                                    signOutUser(credentialManager, scope)
-                                }
+                            onSignOut = if (useLocalStore) null else {
+                                { signOutUser(credentialManager, scope) }
                             }
                         )
                         1 -> CatalogScreen(

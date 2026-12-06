@@ -107,7 +107,7 @@ class LeatherAiRepository {
         } catch (e: IllegalStateException) {
             if (e.message?.contains("FirebaseApp", ignoreCase = true) == true) {
                 throw IllegalStateException(
-                    "مشاور هوش مصنوعی برای اجرا نیازمند فایل google-services.json است. برای فعال‌سازی AI، فایل APK را از AI Studio دانلود کنید یا سکرت GOOGLE_SERVICES_JSON را در گیت‌هاب تنظیم نمایید."
+                    "مشاور هوش مصنوعی در نسخه گیت‌هاب فعال نیست. برای استفاده از مشاور هوشمند AI، لطفاً فایل نصب (APK) را مستقیم از منوی تنظیمات AI Studio دانلود و نصب کنید."
                 )
             }
             throw e
