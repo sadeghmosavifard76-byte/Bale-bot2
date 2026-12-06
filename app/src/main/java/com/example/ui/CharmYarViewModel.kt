@@ -27,7 +27,7 @@ import com.example.data.model.RuleCategory
 import com.example.data.model.formatToman
 import com.example.data.remote.BaleBotService
 import com.example.data.repository.LeatherAiRepository
-import com.example.data.repository.ShopRepository
+import com.example.data.repository.ShopDataSource
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -78,7 +78,7 @@ data class BroadcastProgress(
 
 class CharmYarViewModel(
     private val appContext: Context,
-    private val shopRepository: ShopRepository,
+    private val shopRepository: ShopDataSource,
     private val aiRepository: LeatherAiRepository,
     private val baleService: BaleBotService,
     private val preferencesRepository: BotPreferencesRepository

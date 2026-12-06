@@ -32,7 +32,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
-class ShopRepository(private val db: FirebaseFirestore) {
+class ShopRepository(private val db: FirebaseFirestore) : ShopDataSource {
 
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -73,14 +73,14 @@ class ShopRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeProducts(): Flow<List<LeatherProduct>> = observeUserSubcollection("products")
-    fun observeAutoReplies(): Flow<List<AutoReplyRule>> = observeUserSubcollection("autoReplies")
-    fun observePaymentLinks(): Flow<List<PaymentLink>> = observeUserSubcollection("paymentLinks")
-    fun observeBroadcasts(): Flow<List<BroadcastCampaign>> = observeUserSubcollection("broadcasts")
-    fun observeContacts(): Flow<List<BotContact>> = observeUserSubcollection("contacts")
+    override fun observeProducts(): Flow<List<LeatherProduct>> = observeUserSubcollection("products")
+    override fun observeAutoReplies(): Flow<List<AutoReplyRule>> = observeUserSubcollection("autoReplies")
+    override fun observePaymentLinks(): Flow<List<PaymentLink>> = observeUserSubcollection("paymentLinks")
+    override fun observeBroadcasts(): Flow<List<BroadcastCampaign>> = observeUserSubcollection("broadcasts")
+    override fun observeContacts(): Flow<List<BotContact>> = observeUserSubcollection("contacts")
 
     // --- Products CRUD ---
-    suspend fun saveProduct(product: LeatherProduct): Result<Unit> {
+    override suspend fun saveProduct(product: LeatherProduct): Result<Unit> {
         val isEdit = product.id.isNotBlank()
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/products/${product.id}"
         return try {
@@ -138,7 +138,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteProduct(productId: String): Result<Unit> {
+    override suspend fun deleteProduct(productId: String): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/products/$productId"
         return try {
             val uid = requireUserId()
@@ -156,7 +156,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
     }
 
     // --- Auto-Reply Rules CRUD ---
-    suspend fun saveAutoReply(rule: AutoReplyRule): Result<Unit> {
+    override suspend fun saveAutoReply(rule: AutoReplyRule): Result<Unit> {
         val isEdit = rule.id.isNotBlank()
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/autoReplies/${rule.id}"
         return try {
@@ -211,7 +211,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun toggleAutoReply(ruleId: String, active: Boolean): Result<Unit> {
+    override suspend fun toggleAutoReply(ruleId: String, active: Boolean): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/autoReplies/$ruleId"
         return try {
             val uid = requireUserId()
@@ -232,7 +232,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun incrementAutoReplyCount(ruleId: String): Result<Unit> {
+    override suspend fun incrementAutoReplyCount(ruleId: String): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/autoReplies/$ruleId"
         return try {
             val uid = requireUserId()
@@ -253,7 +253,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteAutoReply(ruleId: String): Result<Unit> {
+    override suspend fun deleteAutoReply(ruleId: String): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/autoReplies/$ruleId"
         return try {
             val uid = requireUserId()
@@ -270,7 +270,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
     }
 
     // --- Payment Links CRUD ---
-    suspend fun createPaymentLink(link: PaymentLink): Result<String> {
+    override suspend fun createPaymentLink(link: PaymentLink): Result<String> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/paymentLinks"
         return try {
             val uid = requireUserId()
@@ -302,7 +302,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun updatePaymentStatus(linkId: String, status: PaymentStatus): Result<Unit> {
+    override suspend fun updatePaymentStatus(linkId: String, status: PaymentStatus): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/paymentLinks/$linkId"
         return try {
             val uid = requireUserId()
@@ -323,7 +323,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deletePaymentLink(linkId: String): Result<Unit> {
+    override suspend fun deletePaymentLink(linkId: String): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/paymentLinks/$linkId"
         return try {
             val uid = requireUserId()
@@ -340,7 +340,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
     }
 
     // --- Broadcast Campaigns ---
-    suspend fun logBroadcastCampaign(campaign: BroadcastCampaign): Result<Unit> {
+    override suspend fun logBroadcastCampaign(campaign: BroadcastCampaign): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/broadcasts"
         return try {
             val uid = requireUserId()
@@ -372,7 +372,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
     }
 
     // --- Contacts / Bale Channels ---
-    suspend fun addContact(contact: BotContact): Result<Unit> {
+    override suspend fun addContact(contact: BotContact): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/contacts"
         return try {
             val uid = requireUserId()
@@ -402,7 +402,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteContact(contactId: String): Result<Unit> {
+    override suspend fun deleteContact(contactId: String): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/contacts/$contactId"
         return try {
             val uid = requireUserId()
@@ -419,7 +419,7 @@ class ShopRepository(private val db: FirebaseFirestore) {
     }
 
     // Optional starter templates triggered explicitly by user action
-    suspend fun seedStarterLeatherTemplates(): Result<Unit> {
+    override suspend fun seedStarterLeatherTemplates(): Result<Unit> {
         return try {
             val starterProducts = listOf(
                 LeatherProduct(

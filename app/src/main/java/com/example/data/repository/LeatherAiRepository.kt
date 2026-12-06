@@ -104,6 +104,13 @@ class LeatherAiRepository {
             Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("FirebaseApp", ignoreCase = true) == true) {
+                throw IllegalStateException(
+                    "مشاور هوش مصنوعی برای اجرا نیازمند فایل google-services.json است. برای فعال‌سازی AI، فایل APK را از AI Studio دانلود کنید یا سکرت GOOGLE_SERVICES_JSON را در گیت‌هاب تنظیم نمایید."
+                )
+            }
+            throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) {
                 throw e

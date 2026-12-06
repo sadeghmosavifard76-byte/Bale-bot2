@@ -64,6 +64,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.local.BotPreferencesRepository
 import com.example.data.remote.BaleBotService
 import com.example.data.repository.LeatherAiRepository
+import com.example.data.repository.LocalShopRepository
 import com.example.data.repository.ShopRepository
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutUser
@@ -80,6 +81,7 @@ import com.example.ui.screens.HtmlExportDialog
 import com.example.ui.screens.PaymentsScreen
 import com.example.ui.theme.CharmYarTheme
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 
@@ -122,6 +124,21 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun CharmYarAppRoot() {
+    val context = LocalContext.current
+    val isFirebaseInitialized = remember(context) {
+        FirebaseApp.getApps(context.applicationContext).isNotEmpty()
+    }
+
+    if (!isFirebaseInitialized) {
+        key("local_device_mode") {
+            AuthenticatedBotWorkspace(
+                currentUserId = "local_device_mode",
+                useLocalStore = true
+            )
+        }
+        return
+    }
+
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -139,14 +156,20 @@ private fun CharmYarAppRoot() {
     } else {
         val uid = currentUser!!.uid
         key(uid) {
-            AuthenticatedBotWorkspace(currentUserId = uid)
+            AuthenticatedBotWorkspace(
+                currentUserId = uid,
+                useLocalStore = false
+            )
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AuthenticatedBotWorkspace(currentUserId: String) {
+private fun AuthenticatedBotWorkspace(
+    currentUserId: String,
+    useLocalStore: Boolean = false
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -155,9 +178,14 @@ private fun AuthenticatedBotWorkspace(currentUserId: String) {
         key = currentUserId,
         factory = viewModelFactory {
             initializer {
+                val repo = if (useLocalStore) {
+                    LocalShopRepository(context.applicationContext)
+                } else {
+                    ShopRepository(context.applicationContext)
+                }
                 CharmYarViewModel(
                     appContext = context.applicationContext,
-                    shopRepository = ShopRepository(context.applicationContext),
+                    shopRepository = repo,
                     aiRepository = LeatherAiRepository(),
                     baleService = BaleBotService(),
                     preferencesRepository = BotPreferencesRepository(context.applicationContext)
@@ -325,7 +353,11 @@ private fun AuthenticatedBotWorkspace(currentUserId: String) {
                             },
                             onSeedTemplates = { viewModel.seedStarterTemplates() },
                             onNavigateToTab = { selectedTab = it },
-                            onSignOut = { signOutUser(credentialManager, scope) }
+                            onSignOut = {
+                                if (!useLocalStore) {
+                                    signOutUser(credentialManager, scope)
+                                }
+                            }
                         )
                         1 -> CatalogScreen(
                             products = products,
