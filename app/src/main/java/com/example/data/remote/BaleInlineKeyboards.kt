@@ -23,6 +23,7 @@ sealed interface BaleCallbackAction {
     data object OpenShippingWarranty : BaleCallbackAction
     data object OpenConsultant : BaleCallbackAction
     data object OpenPayments : BaleCallbackAction
+    data class RequestVoiceReply(val replyKey: String) : BaleCallbackAction
     data class Invalid(val reason: String) : BaleCallbackAction
 }
 
@@ -96,6 +97,11 @@ object BaleInlineKeyboards {
                 if (gw.isBlank()) BaleCallbackAction.Invalid("کد درگاه نامعتبر است.")
                 else BaleCallbackAction.SelectGateway(gw, trk)
             }
+            "voc" -> {
+                val key = parts.getOrNull(1).orEmpty()
+                if (key.isBlank()) BaleCallbackAction.Invalid("شناسه پیام صوتی خالی است.")
+                else BaleCallbackAction.RequestVoiceReply(key)
+            }
             else -> BaleCallbackAction.Invalid("الگوی callback_data پشتیبانی نمی‌شود.")
         }
     }
@@ -133,6 +139,33 @@ object BaleInlineKeyboards {
         val url = buttonUrl?.trim().orEmpty()
         if (text.isBlank() || url.isBlank()) return null
         return toReplyMarkupJson(listOf(listOf(BaleInlineButton(text = text, url = url))))
+    }
+
+    /**
+     * Appends an on-demand "🔊 دریافت پاسخ صوتی" inline button row to an existing InlineKeyboardMarkup
+     * (or creates a single-button InlineKeyboardMarkup if [existingMarkup] is null).
+     */
+    fun appendVoiceReplyButton(existingMarkup: JSONObject?, replyKey: String): JSONObject {
+        val safeCallback = buildValidCallbackData("voc", replyKey.ifBlank { "last" })
+        val voiceBtnObj = JSONObject()
+            .put("text", "🔊 دریافت پاسخ صوتی")
+            .put("callback_data", safeCallback)
+
+        val rowsArray = JSONArray()
+        val existingRows = existingMarkup?.optJSONArray("inline_keyboard")
+        if (existingRows != null) {
+            for (i in 0 until existingRows.length()) {
+                val row = existingRows.optJSONArray(i) ?: continue
+                val clonedRow = JSONArray()
+                for (j in 0 until row.length()) {
+                    val item = row.optJSONObject(j) ?: continue
+                    clonedRow.put(JSONObject(item.toString()))
+                }
+                if (clonedRow.length() > 0) rowsArray.put(clonedRow)
+            }
+        }
+        rowsArray.put(JSONArray().put(voiceBtnObj))
+        return JSONObject().put("inline_keyboard", rowsArray)
     }
 
     /** 1) Main store inline menu keyboard */

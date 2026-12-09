@@ -203,4 +203,124 @@ class BroadcastAndPollingTest {
         freshFile.delete()
         helper.release()
     }
+
+    @Test
+    fun broadcastRecipientResolver_resolvesPrivateUsernameToCrmChatIdAndNormalizesChannel() {
+        val crmThreads = listOf(
+            com.example.data.model.CrmCustomerThread(
+                chatId = "636166861",
+                displayName = "سید",
+                username = "newsasan2",
+                totalMessageCount = 12,
+                incomingCount = 6,
+                outgoingCount = 6,
+                photoCount = 0,
+                voiceCount = 0,
+                autoRepliedCount = 4,
+                lastMessageText = "سلام",
+                lastMessageEpoch = 1_750_000_000L,
+                primaryTopic = com.example.data.model.CrmTopic.GENERAL,
+                leadStage = com.example.data.model.CrmLeadStage.REPEAT_VIP,
+                extractedInsights = emptyList(),
+                messages = emptyList()
+            )
+        )
+
+        val resolved = BroadcastRecipientResolver.resolveRecipients(
+            rawTargets = listOf("@newsasan2", "636166861", "https://ble.ir/charm_emperator", "@charm_emperator"),
+            crmThreads = crmThreads
+        )
+        assertEquals(listOf("636166861", "@charm_emperator"), resolved)
+    }
+
+    @Test
+    fun broadcastEngine_capturesAndSurfacesPerRecipientFailureReasons() = runBlocking {
+        val engine = BroadcastEngine(
+            sender = { chatId, _ ->
+                if (chatId == "@charm_emperator") {
+                    Result.failure(IllegalStateException("ربات مجوز ارسال به این کانال را ندارد (۴۰۳)"))
+                } else {
+                    Result.success(99L)
+                }
+            },
+            delayFn = { }
+        )
+
+        val outcome = engine.startNewCampaign(
+            BroadcastRequest(
+                title = "تست خطا",
+                messageText = "سلام",
+                segmentLabel = "همه",
+                recipients = listOf("636166861", "@charm_emperator"),
+                rateLimitDelayMs = 200L
+            )
+        )
+
+        assertTrue(outcome.completed)
+        assertEquals(1L, outcome.campaignLog?.deliveredCount)
+        assertEquals(1L, outcome.campaignLog?.failedCount)
+        assertTrue(outcome.failureReasons["@charm_emperator"].orEmpty().contains("۴۰۳"))
+        assertTrue(engine.state.value.lastNoteFa.contains("@charm_emperator"))
+    }
+
+    @Test
+    fun baleBotService_getUpdatesBatch_routesChannelTypeMessageToChannelPostsAndSkipsBots() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """
+                        {
+                          "ok": true,
+                          "result": [
+                            {
+                              "update_id": 1001,
+                              "message": {
+                                "message_id": 55,
+                                "date": 1750000000,
+                                "chat": {"id": -100999, "type": "channel", "title": "امپراطور چرم", "username": "charm_emperator"},
+                                "text": "کیف دوشی چرم گاوی قیمت ۳,۵۰۰,۰۰۰ تومان"
+                              }
+                            },
+                            {
+                              "update_id": 1002,
+                              "message": {
+                                "message_id": 56,
+                                "date": 1750000001,
+                                "from": {"id": 777, "is_bot": true, "first_name": "OtherBot"},
+                                "chat": {"id": 777, "type": "private"},
+                                "text": "bot ping"
+                              }
+                            },
+                            {
+                              "update_id": 1003,
+                              "message": {
+                                "message_id": 57,
+                                "date": 1750000002,
+                                "from": {"id": 636166861, "is_bot": false, "first_name": "سید", "username": "newsasan2"},
+                                "chat": {"id": 636166861, "type": "private"},
+                                "text": "سلام"
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+            )
+            val service = BaleBotService(baseUrl = server.url("/").toString(), retryBackoffBaseMs = 5L)
+            val batchRes = service.getUpdatesBatch("123456:ABCDEF_valid_token_9876543210")
+            assertTrue(batchRes is BaleApiResult.Success)
+            val batch = (batchRes as BaleApiResult.Success).data
+            assertEquals(1, batch.channelPosts.size)
+            assertEquals("charm_emperator", batch.channelPosts.first().channelUsername)
+            assertEquals(1, batch.messages.size)
+            assertEquals("636166861", batch.messages.first().chatId)
+            assertEquals("سلام", batch.messages.first().text)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

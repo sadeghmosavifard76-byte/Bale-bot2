@@ -212,6 +212,41 @@ class CustomerIntentAnalyzerAndKnowledgeMatcherTest {
     }
 
     @Test
+    fun `SmartCustomerReplyPayload parseWithLenientFallback handles fenced JSON partial JSON and external plain text`() {
+        val fenced = """
+            ```json
+            {"replyText": "سلام! کیف اداری دیپلمات موجود است.", "matchedProductId": "prod_bag_01", "sendProductPhoto": true}
+            ```
+        """.trimIndent()
+        val fencedRes = SmartCustomerReplyPayload.parseWithLenientFallback(
+            rawOutput = fenced,
+            catalogProducts = sampleCatalog,
+            allowPlainTextFallback = true
+        )
+        assertTrue(fencedRes.isSuccess)
+        val parsed = fencedRes.getOrThrow()
+        assertEquals("prod_bag_01", parsed.matchedProductId)
+        assertTrue(parsed.sendProductPhoto)
+
+        val plainRes = SmartCustomerReplyPayload.parseWithLenientFallback(
+            rawOutput = "سلام وقت بخیر! در خدمتم، چه مدل کیف یا کفش چرمی مد نظرتان است؟",
+            catalogProducts = sampleCatalog,
+            allowPlainTextFallback = true
+        )
+        assertTrue(plainRes.isSuccess)
+        assertNull(plainRes.getOrThrow().matchedProductId)
+        assertFalse(plainRes.getOrThrow().sendProductPhoto)
+
+        // Plain text fallback must reject HTML error pages
+        val htmlErr = SmartCustomerReplyPayload.parseWithLenientFallback(
+            rawOutput = "<!DOCTYPE html><html><body>403 Forbidden</body></html>",
+            catalogProducts = sampleCatalog,
+            allowPlainTextFallback = true
+        )
+        assertTrue(htmlErr.isFailure)
+    }
+
+    @Test
     fun `AiModelCatalog uses official Firebase AI Logic models with safe ThinkingLevel`() {
         assertEquals("gemini-4-hydrogen", AiModelCatalog.DEFAULT_PRIMARY)
         assertEquals("gemini-3.5-flash-lite", AiModelCatalog.FALLBACK_FAST)

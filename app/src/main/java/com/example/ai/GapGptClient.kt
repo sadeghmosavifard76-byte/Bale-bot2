@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import com.example.data.model.AiProvider
 import com.example.data.model.BotSettings
@@ -351,78 +352,102 @@ class GapGptClient(
         }
 
         val shouldStream = onPartialText != null && !expectJson
-        val payload = JSONObject()
-            .put("model", modelId)
-            .put("messages", messagesArray)
-            .put("temperature", if (expectJson) 0.25 else 0.6)
-            .put("stream", shouldStream)
+        var includeResponseFormat = expectJson
+        var attempt = 0
+        val maxAttempts = 2
 
-        if (expectJson) {
-            payload.put("response_format", JSONObject().put("type", "json_object"))
-        }
+        while (attempt < maxAttempts) {
+            currentCoroutineContext().ensureActive()
+            val payload = JSONObject()
+                .put("model", modelId)
+                .put("messages", messagesArray)
+                .put("temperature", if (expectJson) 0.25 else 0.6)
+                .put("stream", shouldStream)
 
-        val request = Request.Builder()
-            .url("$validBase/chat/completions")
-            .header("Authorization", "Bearer $apiKey")
-            .header("Accept", if (shouldStream) "text/event-stream" else "application/json")
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
+            if (includeResponseFormat) {
+                payload.put("response_format", JSONObject().put("type", "json_object"))
+            }
 
-        return try {
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    val errBody = response.body?.string().orEmpty()
-                    throw mapHttpError(response.code, errBody, providerLabel, validBase)
-                }
+            val request = Request.Builder()
+                .url("$validBase/chat/completions")
+                .header("Authorization", "Bearer $apiKey")
+                .header("Accept", if (shouldStream) "text/event-stream" else "application/json")
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+                .build()
 
-                val body = response.body
-                    ?: throw IllegalStateException("پاسخ سرور $providerLabel خالی بود.")
-                val contentType = response.header("Content-Type").orEmpty().lowercase()
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val errBody = response.body?.string().orEmpty()
+                        // Some gateways/models reject response_format: json_object with HTTP 400 -> retry once without it
+                        if (response.code == 400 && includeResponseFormat && attempt + 1 < maxAttempts) {
+                            includeResponseFormat = false
+                            attempt++
+                            return@use
+                        }
+                        if ((response.code == 429 || response.code in 500..599) && attempt + 1 < maxAttempts) {
+                            attempt++
+                            kotlinx.coroutines.delay(900L)
+                            return@use
+                        }
+                        throw mapHttpError(response.code, errBody, providerLabel, validBase)
+                    }
 
-                if (shouldStream && ("text/event-stream" in contentType || "event-stream" in contentType)) {
-                    val accumulated = StringBuilder()
-                    body.charStream().buffered().use { reader ->
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val line = reader.readLine() ?: break
-                            val trimmed = line.trim()
-                            if (!trimmed.startsWith("data:")) continue
-                            val dataPayload = trimmed.removePrefix("data:").trim()
-                            if (dataPayload == "[DONE]") break
-                            if (dataPayload.isEmpty()) continue
-                            val deltaText = extractStreamDelta(dataPayload)
-                            if (deltaText.isNotEmpty()) {
-                                accumulated.append(deltaText)
-                                onPartialText?.invoke(accumulated.toString())
+                    val body = response.body
+                        ?: throw IllegalStateException("پاسخ سرور $providerLabel خالی بود.")
+                    val contentType = response.header("Content-Type").orEmpty().lowercase()
+
+                    if (shouldStream && ("text/event-stream" in contentType || "event-stream" in contentType)) {
+                        val accumulated = StringBuilder()
+                        body.charStream().buffered().use { reader ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val line = reader.readLine() ?: break
+                                val trimmed = line.trim()
+                                if (!trimmed.startsWith("data:")) continue
+                                val dataPayload = trimmed.removePrefix("data:").trim()
+                                if (dataPayload == "[DONE]") break
+                                if (dataPayload.isEmpty()) continue
+                                val deltaText = extractStreamDelta(dataPayload)
+                                if (deltaText.isNotEmpty()) {
+                                    accumulated.append(deltaText)
+                                    onPartialText?.invoke(accumulated.toString())
+                                }
                             }
                         }
+                        val finalText = accumulated.toString().trim()
+                        if (finalText.isEmpty()) {
+                            throw IllegalStateException("مدل $providerLabel پاسخ خالی برگرداند.")
+                        }
+                        return finalText
                     }
-                    val finalText = accumulated.toString().trim()
-                    if (finalText.isEmpty()) {
-                        throw IllegalStateException("مدل $providerLabel پاسخ خالی برگرداند.")
-                    }
-                    return finalText
-                }
 
-                val rawBody = body.string()
-                val text = extractChatCompletionText(rawBody)
-                    ?: throw IllegalStateException("پاسخ دریافتی از $providerLabel خالی یا نامعتبر بود.")
-                val result = if (expectJson) stripMarkdownJsonFence(text) else text
-                if (onPartialText != null && result.isNotEmpty()) {
-                    onPartialText(result)
+                    val rawBody = body.string()
+                    val text = extractChatCompletionText(rawBody)
+                        ?: throw IllegalStateException("پاسخ دریافتی از $providerLabel خالی یا نامعتبر بود.")
+                    val result = if (expectJson) stripMarkdownJsonFence(text) else text
+                    if (onPartialText != null && result.isNotEmpty()) {
+                        onPartialText(result)
+                    }
+                    return result
                 }
-                result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IllegalStateException) {
+                throw e
+            } catch (e: Exception) {
+                if (attempt + 1 < maxAttempts) {
+                    attempt++
+                    kotlinx.coroutines.delay(900L)
+                    continue
+                }
+                throw IllegalStateException(
+                    "خطا در ارتباط با $providerLabel: ${SecretMasker.safeMessage(e, "خطای شبکه")}",
+                    e
+                )
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IllegalStateException) {
-            throw e
-        } catch (e: Exception) {
-            throw IllegalStateException(
-                "خطا در ارتباط با $providerLabel: ${SecretMasker.safeMessage(e, "خطای شبکه")}",
-                e
-            )
         }
+        throw IllegalStateException("خطا در ارتباط با $providerLabel. لطفاً دوباره تلاش کنید.")
     }
 
     private suspend fun executeAnthropicMessages(
@@ -602,6 +627,190 @@ class GapGptClient(
             }
         }.trim()
         return text.ifBlank { null }
+    }
+
+    /**
+     * Synthesizes natural Persian speech (MP3) via OpenAI-compatible `POST {baseUrl}/audio/speech`
+     * (works with GapGPT, OpenAI ChatGPT, AvalAI, Liara, MetisAI, and custom OpenAI gateways).
+     */
+    suspend fun generateSpeechMp3(
+        config: AiRequestConfig,
+        text: String,
+        voice: String = "nova"
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        val label = config.provider.faLabel
+        val cleanKey = config.gapGptApiKey.trim().replace(Regex("\\s+"), "")
+        if (cleanKey.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("کلید API برای $label تنظیم نشده است.")
+            )
+        }
+        val effectiveBase = config.gapGptBaseUrl.trim().ifBlank {
+            config.provider.defaultBaseUrl.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
+        }
+        val validBase = normalizeAndValidateBaseUrl(effectiveBase, enforcePublicHttpsHost)
+            ?: return@withContext Result.failure(
+                IllegalStateException("آدرس پایه API برای $label نامعتبر است.")
+            )
+
+        if (usesNativeAnthropicProtocol(config.provider, validBase)) {
+            return@withContext Result.failure(
+                IllegalStateException("سرویس مستقیم Claude از تبدیل متن به صوت پشتیبانی نمی‌کند؛ برای ویس هوشمند از GapGPT، ChatGPT یا درگاه ایرانی OpenAI استفاده کنید.")
+            )
+        }
+
+        val cleanText = text.trim().take(900)
+        if (cleanText.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("متن برای تبدیل به صوت خالی است."))
+        }
+
+        val candidateModels = listOf("gpt-4o-mini-tts", "tts-1")
+        var lastError: IllegalStateException? = null
+
+        for (ttsModel in candidateModels) {
+            currentCoroutineContext().ensureActive()
+            val payload = JSONObject()
+                .put("model", ttsModel)
+                .put("voice", voice)
+                .put("input", cleanText)
+                .put("response_format", "mp3")
+
+            val request = Request.Builder()
+                .url("$validBase/audio/speech")
+                .header("Authorization", "Bearer $cleanKey")
+                .header("Accept", "audio/mpeg, application/octet-stream")
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+                .build()
+
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    val bytes = response.body?.bytes() ?: ByteArray(0)
+                    if (response.isSuccessful) {
+                        val contentType = response.header("Content-Type").orEmpty().lowercase()
+                        if (bytes.size > 256 && "application/json" !in contentType) {
+                            return@withContext Result.success(bytes)
+                        }
+                        val errSnippet = bytes.decodeToString().take(180)
+                        lastError = IllegalStateException(
+                            "پاسخ صوتی سرور $label نامعتبر بود: ${SecretMasker.sanitizeText(errSnippet)}"
+                        )
+                    } else {
+                        val errBody = bytes.decodeToString()
+                        val mapped = mapHttpError(response.code, errBody, label, validBase)
+                        if (response.code == 400 || response.code == 404) {
+                            lastError = mapped
+                        } else {
+                            return@withContext Result.failure(mapped)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = IllegalStateException(
+                    "خطا در تبدیل متن به صوت در $label: ${SecretMasker.safeMessage(e, "خطای شبکه")}",
+                    e
+                )
+            }
+        }
+
+        Result.failure(
+            lastError ?: IllegalStateException("سرویس تبدیل متن به صوت روی $label در دسترس نبود.")
+        )
+    }
+
+    /**
+     * Generates a studio product image via OpenAI-compatible `POST {baseUrl}/images/generations`
+     * (works with GapGPT, OpenAI ChatGPT, AvalAI, Liara, MetisAI, and custom OpenAI gateways).
+     */
+    suspend fun generateImage(
+        config: AiRequestConfig,
+        prompt: String
+    ): Bitmap = withContext(Dispatchers.IO) {
+        val label = config.provider.faLabel
+        val cleanKey = config.gapGptApiKey.trim().replace(Regex("\\s+"), "")
+        if (cleanKey.isBlank()) {
+            throw IllegalStateException("کلید API برای $label تنظیم نشده است. ابتدا در تنظیمات کلید خود را وارد کنید.")
+        }
+        val effectiveBase = config.gapGptBaseUrl.trim().ifBlank {
+            config.provider.defaultBaseUrl.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
+        }
+        val validBase = normalizeAndValidateBaseUrl(effectiveBase, enforcePublicHttpsHost)
+            ?: throw IllegalStateException("آدرس پایه API برای $label نامعتبر است.")
+
+        if (usesNativeAnthropicProtocol(config.provider, validBase)) {
+            throw IllegalStateException("سرویس مستقیم Claude از تصویرسازی پشتیبانی نمی‌کند. برای ساخت تصویر AI، در تنظیمات GapGPT، ChatGPT، درگاه ایرانی یا Gemini را انتخاب کنید.")
+        }
+
+        val candidateModels = listOf("gpt-image-1", "dall-e-3", "dall-e-2")
+        var lastError: IllegalStateException? = null
+
+        for (imageModel in candidateModels) {
+            currentCoroutineContext().ensureActive()
+            val payload = JSONObject()
+                .put("model", imageModel)
+                .put("prompt", prompt.take(1000))
+                .put("n", 1)
+                .put("size", "1024x1024")
+            if (imageModel != "gpt-image-1") {
+                payload.put("response_format", "b64_json")
+            }
+
+            val request = Request.Builder()
+                .url("$validBase/images/generations")
+                .header("Authorization", "Bearer $cleanKey")
+                .header("Accept", "application/json")
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+                .build()
+
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val mapped = mapHttpError(response.code, raw, label, validBase)
+                        if (response.code == 400 || response.code == 404) {
+                            lastError = mapped
+                            return@use
+                        }
+                        throw mapped
+                    }
+
+                    val root = runCatching { JSONObject(raw) }.getOrNull()
+                    val first = root?.optJSONArray("data")?.optJSONObject(0)
+                    val b64 = first?.optString("b64_json", "").orEmpty()
+                    val imageBytes: ByteArray? = when {
+                        b64.isNotBlank() -> runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                        else -> {
+                            val imageUrl = first?.optString("url", "").orEmpty()
+                            val validImageUrl = normalizeAndValidateBaseUrl(imageUrl, enforcePublicHttpsHost)
+                            if (validImageUrl != null) {
+                                val dlReq = Request.Builder().url(validImageUrl).get().build()
+                                httpClient.newCall(dlReq).execute().use { dlRes ->
+                                    if (dlRes.isSuccessful) dlRes.body?.bytes() else null
+                                }
+                            } else null
+                        }
+                    }
+
+                    if (imageBytes != null && imageBytes.isNotEmpty()) {
+                        val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+                        if (bmp != null) return@withContext bmp
+                    }
+                    lastError = IllegalStateException("خروجی تصویر از $label قابل خواندن نبود.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IllegalStateException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = IllegalStateException(
+                    "خطا در تصویرسازی با $label: ${SecretMasker.safeMessage(e, "خطای شبکه")}",
+                    e
+                )
+            }
+        }
+
+        throw lastError ?: IllegalStateException("مدل تصویرسازی در $label در دسترس نبود.")
     }
 
     private fun mapHttpError(

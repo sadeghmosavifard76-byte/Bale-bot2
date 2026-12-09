@@ -119,6 +119,125 @@ data class SmartCustomerReplyPayload(
                 )
             )
         }
+
+        /**
+         * Resilient parser for live customer auto-replies across all AI providers (Firebase Gemini,
+         * direct Gemini API key, GapGPT, ChatGPT, Claude, and Iranian OpenAI-compatible gateways):
+         * 1. First attempts strict `parseAndValidate` on stripped/extracted JSON.
+         * 2. If valid JSON contains a non-empty `replyText` but omits optional boolean/insight keys,
+         *    applies safe defaults while still verifying `matchedProductId` strictly against real catalog.
+         * 3. If an external provider returns clean plain-text Persian advice (no HTML/error noise),
+         *    wraps that real AI output into a safe payload so valid replies are never dropped.
+         */
+        fun parseWithLenientFallback(
+            rawOutput: String,
+            catalogProducts: List<LeatherProduct>,
+            allowPlainTextFallback: Boolean
+        ): Result<SmartCustomerReplyPayload> {
+            val cleaned = stripCodeFences(rawOutput)
+            val strictDirect = parseAndValidate(cleaned, catalogProducts)
+            if (strictDirect.isSuccess) return strictDirect
+
+            val extractedJson = extractFirstJsonObject(cleaned)
+            if (extractedJson != null) {
+                val strictExtracted = parseAndValidate(extractedJson, catalogProducts)
+                if (strictExtracted.isSuccess) return strictExtracted
+
+                val partialObj = runCatching { JSONObject(extractedJson) }.getOrNull()
+                if (partialObj != null) {
+                    val replyText = (
+                        partialObj.optString("replyText", "").ifBlank {
+                            partialObj.optString("reply", "").ifBlank {
+                                partialObj.optString("message", "").ifBlank {
+                                    partialObj.optString("text", "")
+                                }
+                            }
+                        }
+                        ).trim()
+                    if (replyText.isNotEmpty()) {
+                        val validIds = catalogProducts.map { it.id }.toSet()
+                        val rawProductId = if (partialObj.isNull("matchedProductId")) {
+                            null
+                        } else {
+                            partialObj.optString("matchedProductId", "").trim()
+                        }
+                        val verifiedProductId = rawProductId?.takeIf { it.isNotEmpty() && it in validIds }
+                        val sendPhoto = parseFlexibleBoolean(partialObj.opt("sendProductPhoto")) && verifiedProductId != null
+                        val sendVoice = parseFlexibleBoolean(partialObj.opt("sendVoiceReply"))
+                        val suggestPay = parseFlexibleBoolean(partialObj.opt("suggestPayment"))
+                        val voiceScript = if (partialObj.isNull("voiceScript")) {
+                            null
+                        } else {
+                            partialObj.optString("voiceScript", "").trim().takeIf { it.isNotEmpty() }
+                        }
+                        val insight = partialObj.optString("extractedInsight", "").trim()
+                            .ifBlank { "استعلام مشتری در بله" }
+
+                        return Result.success(
+                            SmartCustomerReplyPayload(
+                                replyText = replyText,
+                                sendProductPhoto = sendPhoto,
+                                matchedProductId = verifiedProductId,
+                                sendVoiceReply = sendVoice,
+                                voiceScript = voiceScript,
+                                suggestPayment = suggestPay,
+                                extractedInsight = insight
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (allowPlainTextFallback && isUsablePlainTextReply(cleaned)) {
+                return Result.success(
+                    SmartCustomerReplyPayload(
+                        replyText = cleaned.take(1600),
+                        sendProductPhoto = false,
+                        matchedProductId = null,
+                        sendVoiceReply = false,
+                        voiceScript = null,
+                        suggestPayment = false,
+                        extractedInsight = "پاسخ متنی مشاور هوشمند در بله"
+                    )
+                )
+            }
+
+            return strictDirect
+        }
+
+        private fun stripCodeFences(raw: String): String {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("```")) return trimmed
+            val firstNewline = trimmed.indexOf('\n')
+            val lastFence = trimmed.lastIndexOf("```")
+            return if (firstNewline in 0 until lastFence) {
+                trimmed.substring(firstNewline + 1, lastFence).trim()
+            } else {
+                trimmed
+            }
+        }
+
+        private fun extractFirstJsonObject(text: String): String? {
+            val start = text.indexOf('{')
+            val end = text.lastIndexOf('}')
+            if (start < 0 || end <= start) return null
+            return text.substring(start, end + 1).trim()
+        }
+
+        private fun parseFlexibleBoolean(value: Any?): Boolean = when (value) {
+            is Boolean -> value
+            is String -> value.trim().equals("true", ignoreCase = true) || value.trim() == "1"
+            is Number -> value.toInt() != 0
+            else -> false
+        }
+
+        private fun isUsablePlainTextReply(text: String): Boolean {
+            if (text.length < 3) return false
+            val lower = text.lowercase()
+            if ("<!doctype" in lower || "<html" in lower) return false
+            if (text.startsWith("{") || text.startsWith("[")) return false
+            return true
+        }
     }
 }
 
@@ -130,7 +249,7 @@ data class SmartResponderResult(
 
 /**
  * Orchestrates Intent Analysis + Priority 1..4 Knowledge Matching + Prompt Injection Defense +
- * Multimodal Voice Input + Strict Structured JSON Response via Firebase AI Logic.
+ * Multimodal Voice Input + Structured JSON Response across Firebase Gemini & external AI providers.
  */
 class SmartCustomerResponder(
     private val aiRepository: LeatherAiRepository
@@ -170,7 +289,8 @@ class SmartCustomerResponder(
             appendLine(contextBlock)
             appendLine("\nتحلیل اولیه نیت مشتری: ${analysis.primaryIntent.faLabel} | درخواست عکس: ${analysis.wantsPhoto} | درخواست پرداخت: ${analysis.wantsPayment} | درخواست ویس: ${analysis.wantsVoice}")
             appendLine(injectionNote)
-            appendLine("\nقوانین الزامی خروجی JSON:")
+            appendLine("\nقوانین الزامی خروجی JSON (دقیقاً با این کلیدها بدون متن اضافه یا مارک‌داون):")
+            appendLine("""{"replyText":"پاسخ کوتاه و گرم فارسی (حداکثر ۲ تا ۳ خط)","sendProductPhoto":false,"matchedProductId":null,"sendVoiceReply":false,"voiceScript":null,"suggestPayment":false,"extractedInsight":"خلاصه یک خطی نیاز مشتری"}""")
             appendLine("1. replyText کوتاه (حداکثر ۲ تا ۳ خط فارسی روان و محترمانه).")
             appendLine("2. قیمت و موجودی را فقط و فقط از لیست «اولویت ۲ — کاتالوگ واقعی فروشگاه» اعلام کن؛ هرگز عدد، قیمت یا تخفیف نساز.")
             appendLine("3. اگر محصولی دقیقاً از کاتالوگ منطبق است، id دقیق آن را در matchedProductId بگذار؛ در غیر این صورت null بگذار.")
@@ -195,10 +315,17 @@ class SmartCustomerResponder(
             return Result.failure(err)
         }
 
-        val validated = SmartCustomerReplyPayload.parseAndValidate(rawJson, products)
-            .getOrElse { parseErr ->
-                return Result.failure(parseErr)
-            }
+        val usesNonSchemaBackend = (aiConfig?.provider?.usesExternalApi == true) ||
+            customApiKey.isNotBlank() ||
+            (aiConfig?.customGeminiApiKey?.isNotBlank() == true)
+
+        val validated = SmartCustomerReplyPayload.parseWithLenientFallback(
+            rawOutput = rawJson,
+            catalogProducts = products,
+            allowPlainTextFallback = usesNonSchemaBackend
+        ).getOrElse { parseErr ->
+            return Result.failure(parseErr)
+        }
 
         return Result.success(
             SmartResponderResult(

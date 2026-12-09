@@ -201,6 +201,7 @@ fun BroadcastMediaScreen(
             )
             1 -> BulkBroadcastTab(
                 contacts = contacts,
+                crmThreads = crmThreads,
                 broadcasts = broadcasts,
                 broadcastState = broadcastState,
                 rateLimitMs = broadcastRateLimitMs,
@@ -342,19 +343,25 @@ private fun CrmInboxTab(
                         )
                     }
 
+                    val hasPollingError = pollingServiceState.lastErrorFa.isNotBlank()
                     if (pollingServiceState.running ||
                         pollingServiceState.timedOutByAndroid15 ||
                         pollingServiceState.workManagerFallbackActive ||
-                        pollingServiceState.statusNoteFa.isNotBlank()
+                        pollingServiceState.statusNoteFa.isNotBlank() ||
+                        hasPollingError
                     ) {
                         val containerColor = when {
-                            pollingServiceState.timedOutByAndroid15 -> MaterialTheme.colorScheme.errorContainer
-                            pollingServiceState.workManagerFallbackActive -> MaterialTheme.colorScheme.secondaryContainer
+                            pollingServiceState.timedOutByAndroid15 || hasPollingError ->
+                                MaterialTheme.colorScheme.errorContainer
+                            pollingServiceState.workManagerFallbackActive ->
+                                MaterialTheme.colorScheme.secondaryContainer
                             else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                         }
                         val contentColor = when {
-                            pollingServiceState.timedOutByAndroid15 -> MaterialTheme.colorScheme.onErrorContainer
-                            pollingServiceState.workManagerFallbackActive -> MaterialTheme.colorScheme.onSecondaryContainer
+                            pollingServiceState.timedOutByAndroid15 || hasPollingError ->
+                                MaterialTheme.colorScheme.onErrorContainer
+                            pollingServiceState.workManagerFallbackActive ->
+                                MaterialTheme.colorScheme.onSecondaryContainer
                             else -> MaterialTheme.colorScheme.onPrimaryContainer
                         }
                         Surface(
@@ -373,7 +380,7 @@ private fun CrmInboxTab(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (pollingServiceState.timedOutByAndroid15) Icons.Default.Info else Icons.Default.Shield,
+                                        imageVector = if (pollingServiceState.timedOutByAndroid15 || hasPollingError) Icons.Default.Info else Icons.Default.Shield,
                                         contentDescription = null,
                                         tint = contentColor,
                                         modifier = Modifier.size(16.dp)
@@ -382,6 +389,8 @@ private fun CrmInboxTab(
                                         text = when {
                                             pollingServiceState.timedOutByAndroid15 ->
                                                 "سقف زمانی dataSync اندروید ۱۵ — ادامه با WorkManager"
+                                            hasPollingError ->
+                                                "هشدار پاسخگوی خودکار • بررسی‌شده: ${pollingServiceState.processedCount} | پاسخ‌داده‌شده: ${pollingServiceState.autoRepliedCount}"
                                             pollingServiceState.workManagerFallbackActive ->
                                                 "حالت پشتیبان WorkManager فعال است"
                                             else ->
@@ -854,6 +863,7 @@ private fun CrmCustomerCard(
 @Composable
 private fun BulkBroadcastTab(
     contacts: List<BotContact>,
+    crmThreads: List<CrmCustomerThread>,
     broadcasts: List<BroadcastCampaign>,
     broadcastState: BroadcastEngineState,
     rateLimitMs: Long,
@@ -971,8 +981,24 @@ private fun BulkBroadcastTab(
                             Text(
                                 text = broadcastState.lastNoteFa,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (broadcastState.failed > 0 && !broadcastState.running) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
+                        }
+
+                        if (broadcastState.failureReasons.isNotEmpty() && !broadcastState.running) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                broadcastState.failureReasons.entries.take(3).forEach { (target, reason) ->
+                                    Text(
+                                        text = "• $target: $reason",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
                         }
 
                         if (broadcastState.running || broadcastState.canResume) {
@@ -1272,11 +1298,40 @@ private fun BulkBroadcastTab(
                         value = extraChatIds,
                         onValueChange = { extraChatIds = it },
                         label = { Text("شناسه‌های چت یا @کانال اضافی (با کاما جدا کنید)") },
+                        supportingText = {
+                            Text(
+                                "برای کاربر شخصی از شناسه عددی chat_id (یا @آیدی مشتری موجود در CRM) و برای کانال از @آیدی کانال با مجوز «ارسال پیام» ربات استفاده کنید.",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("broadcast_extra_chatids_input"),
                         singleLine = true
                     )
+
+                    if (crmThreads.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = {
+                                val existing = extraChatIds.split(",", "،", "\n", " ")
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                val merged = (existing + crmThreads.map { it.chatId.trim() })
+                                    .filter { it.isNotBlank() }
+                                    .distinct()
+                                extraChatIds = merged.joinToString("، ")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("broadcast_add_crm_customers_btn"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("افزودن خودکار ${crmThreads.size} مشتری صندوق CRM با chat_id عددی")
+                        }
+                    }
 
                     // Configurable Rate Limiter
                     Row(

@@ -45,7 +45,8 @@ data class PollingServiceState(
     val autoRepliedCount: Int = 0,
     val timedOutByAndroid15: Boolean = false,
     val workManagerFallbackActive: Boolean = false,
-    val statusNoteFa: String = ""
+    val statusNoteFa: String = "",
+    val lastErrorFa: String = ""
 )
 
 /**
@@ -186,12 +187,17 @@ class BalePollingService : Service() {
             return
         }
 
+        // Schedule periodic WorkManager safety watchdog in case the OS terminates the foreground service
+        runCatching { BaleSyncWorker.schedulePeriodicWatchdog(applicationContext) }
+
         pollingJob = serviceScope.launch {
             var totalProcessed = _serviceState.value.processedCount
             var totalAutoReplied = _serviceState.value.autoRepliedCount
+            var consecutiveFailures = 0
             runCatching { container.voiceAudioHelper.cleanupOldMediaFiles() }
 
             while (isActive) {
+                var nextDelayMs = POLL_INTERVAL_MS
                 try {
                     val settings = container.preferencesRepository.settingsFlow.firstOrNull()
                     if (settings == null || !settings.liveAutoPollingEnabled || settings.botToken.isBlank()) {
@@ -207,30 +213,66 @@ class BalePollingService : Service() {
                         settingsOverride = settings
                     )
                     result.onSuccess { sync ->
+                        consecutiveFailures = 0
                         val newlyProcessed = sync.processedMessages.size
                         val newlyReplied = sync.aiReplies + sync.ruleReplies
                         val newlyImported = sync.importedChannelDrafts
-                        if (newlyProcessed > 0 || newlyReplied > 0 || newlyImported > 0) {
+                        val aiErr = sync.lastAiError.orEmpty()
+
+                        if (newlyProcessed > 0 || newlyReplied > 0 || newlyImported > 0 || aiErr.isNotBlank()) {
                             totalProcessed += newlyProcessed
                             totalAutoReplied += newlyReplied
                             val importNote = if (newlyImported > 0) " • $newlyImported محصول جدید از کانال در صف تایید." else ""
+                            val note = if (aiErr.isNotBlank()) {
+                                "خطای پاسخ خودکار AI: $aiErr (در تلاش بعدی مجدداً بررسی می‌شود)"
+                            } else {
+                                "سرویس زنده فعال است • $totalProcessed پیام بررسی و $totalAutoReplied پاسخ ارسال شد.$importNote"
+                            }
                             _serviceState.value = _serviceState.value.copy(
                                 running = true,
                                 processedCount = totalProcessed,
                                 autoRepliedCount = totalAutoReplied,
-                                statusNoteFa = "سرویس زنده فعال است • $totalProcessed پیام بررسی و $totalAutoReplied پاسخ ارسال شد.$importNote"
+                                statusNoteFa = note,
+                                lastErrorFa = aiErr
                             )
                             updateNotification(totalProcessed, totalAutoReplied)
+                        } else if (_serviceState.value.lastErrorFa.isNotBlank()) {
+                            // Clear transient connection error once polling succeeds again
+                            _serviceState.value = _serviceState.value.copy(
+                                running = true,
+                                statusNoteFa = getString(R.string.notif_bale_sync_text),
+                                lastErrorFa = ""
+                            )
                         }
                     }.onFailure { err ->
-                        if (BuildConfig.DEBUG) Log.w(TAG, "Background poll failed: ${SecretMasker.safeMessage(err)}")
+                        consecutiveFailures++
+                        val safeErr = SecretMasker.safeMessage(err, "اختلال موقت در ارتباط با سرور بله")
+                        if (BuildConfig.DEBUG) Log.w(TAG, "Background poll failed ($consecutiveFailures): $safeErr")
+                        _serviceState.value = _serviceState.value.copy(
+                            running = true,
+                            lastErrorFa = safeErr,
+                            statusNoteFa = "اختلال موقت در اتصال به بله: $safeErr (تلاش مجدد خودکار…)"
+                        )
+                        nextDelayMs = when {
+                            consecutiveFailures >= 3 -> 12_000L
+                            consecutiveFailures == 2 -> 8_000L
+                            else -> POLL_INTERVAL_MS
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (BuildConfig.DEBUG) Log.w(TAG, "Unexpected background poll error: ${SecretMasker.safeMessage(e)}")
+                    consecutiveFailures++
+                    val safeErr = SecretMasker.safeMessage(e, "خطای غیرمنتظره در پایش پیام‌ها")
+                    if (BuildConfig.DEBUG) Log.w(TAG, "Unexpected background poll error: $safeErr")
+                    _serviceState.value = _serviceState.value.copy(
+                        running = true,
+                        lastErrorFa = safeErr,
+                        statusNoteFa = "خطا در سرویس پایش: $safeErr (تلاش مجدد خودکار…)"
+                    )
+                    nextDelayMs = 8_000L
                 }
-                delay(POLL_INTERVAL_MS)
+                delay(nextDelayMs)
             }
         }
     }

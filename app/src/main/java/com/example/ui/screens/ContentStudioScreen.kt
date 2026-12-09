@@ -628,7 +628,7 @@ fun ContentStudioScreen(
 
                     HorizontalDivider()
 
-                    Text("تصویرسازی هوش مصنوعی (Firebase AI Logic):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text("تصویرسازی هوش مصنوعی (بر اساس ارائه‌دهنده فعال AI):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = aiImagePrompt,
                         onValueChange = { aiImagePrompt = it },

@@ -44,6 +44,7 @@ import com.example.service.BaleAutoResponderEngine
 import com.example.service.BalePollingService
 import com.example.service.BroadcastEngine
 import com.example.service.BroadcastEngineState
+import com.example.service.BroadcastRecipientResolver
 import com.example.service.BroadcastRequest
 import com.example.service.PollingServiceState
 import com.example.studio.ContentPolicyGuard
@@ -460,6 +461,11 @@ class CharmYarViewModel(
                 showNotice("ابتدا توکن ربات بله را در تنظیمات ربات وارد کنید.")
                 return@launch
             }
+            val resolvedChatId = BroadcastRecipientResolver.normalizeSingleTarget(
+                rawTarget = chatId,
+                crmThreads = crmThreads.value,
+                contacts = currentContacts()
+            )
             val caption = buildString {
                 append("👜 ${product.title}\n")
                 append("دسته: ${product.categoryEnum().faLabel} | جنس: ${product.leatherTypeEnum().faLabel}\n")
@@ -475,7 +481,7 @@ class CharmYarViewModel(
                     baleService.sendPhotoByUri(
                         context = appContext,
                         token = token,
-                        chatId = chatId,
+                        chatId = resolvedChatId,
                         photoUri = Uri.parse(img),
                         caption = caption,
                         inlineButtonText = if (payUrl != null) "💳 خرید و پرداخت آنلاین" else null,
@@ -485,7 +491,7 @@ class CharmYarViewModel(
                 img.startsWith("https://", ignoreCase = true) || img.startsWith("http://", ignoreCase = true) -> {
                     baleService.sendPhotoByUrl(
                         token = token,
-                        chatId = chatId,
+                        chatId = resolvedChatId,
                         photoUrl = img,
                         caption = caption,
                         inlineButtonText = if (payUrl != null) "💳 خرید و پرداخت آنلاین" else null,
@@ -495,7 +501,7 @@ class CharmYarViewModel(
                 else -> {
                     baleService.sendMessage(
                         token = token,
-                        chatId = chatId,
+                        chatId = resolvedChatId,
                         text = caption,
                         inlineButtonText = if (payUrl != null) "💳 خرید و پرداخت آنلاین" else null,
                         inlineButtonUrl = payUrl
@@ -505,14 +511,14 @@ class CharmYarViewModel(
             result
                 .onSuccess {
                     crmStore.appendOutgoing(
-                        chatId = chatId,
-                        customerName = "مشتری $chatId",
+                        chatId = resolvedChatId,
+                        customerName = "مشتری $resolvedChatId",
                         customerUsername = "",
                         text = caption,
                         replySource = "SELLER_MANUAL",
                         photoUrl = product.imageUrl
                     )
-                    showNotice("کارت محصول با موفقیت به چت $chatId در بله ارسال شد.")
+                    showNotice("کارت محصول با موفقیت به چت $resolvedChatId در بله ارسال شد.")
                 }
                 .onFailure { showNotice("خطا در ارسال به بله: ${SecretMasker.safeMessage(it)}") }
         }
@@ -706,7 +712,11 @@ class CharmYarViewModel(
             val extraIds = extraChatIdsRaw.split(",", "،", "\n", " ")
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-            val recipients = (savedIds + extraIds).distinct()
+            val recipients = BroadcastRecipientResolver.resolveRecipients(
+                rawTargets = savedIds + extraIds,
+                crmThreads = crmThreads.value,
+                contacts = currentContacts()
+            )
 
             if (recipients.isEmpty()) {
                 showNotice("هیچ شناسه چت یا مخاطبی برای ارسال انبوه انتخاب نشده است.")
@@ -732,7 +742,10 @@ class CharmYarViewModel(
                     _recordedVoicePreviewPath.value = null
                     voiceAudioHelper.consumePendingPreviewFile()
                 }
-                showNotice("ارسال انبوه پایان یافت: ${outcome.campaignLog.deliveredCount} موفق، ${outcome.campaignLog.failedCount} ناموفق.")
+                val failHint = outcome.failureReasons.entries.firstOrNull()?.let { (id, reason) ->
+                    " | علت ($id): $reason"
+                }.orEmpty()
+                showNotice("ارسال انبوه پایان یافت: ${outcome.campaignLog.deliveredCount} موفق، ${outcome.campaignLog.failedCount} ناموفق.$failHint")
             } else if (outcome.paused) {
                 showNotice("ارسال انبوه موقتاً متوقف شد. هر زمان خواستید دکمه «ادامه ارسال» را بزنید.")
             }
@@ -748,7 +761,10 @@ class CharmYarViewModel(
             val outcome = appContainer.broadcastEngine.resumeCampaign(botSettings.value.broadcastRateLimitMs)
             if (outcome.completed && outcome.campaignLog != null) {
                 shopRepository.logBroadcastCampaign(outcome.campaignLog)
-                showNotice("ادامه ارسال انبوه تکمیل شد: ${outcome.campaignLog.deliveredCount} موفق، ${outcome.campaignLog.failedCount} ناموفق.")
+                val failHint = outcome.failureReasons.entries.firstOrNull()?.let { (id, reason) ->
+                    " | علت ($id): $reason"
+                }.orEmpty()
+                showNotice("ادامه ارسال انبوه تکمیل شد: ${outcome.campaignLog.deliveredCount} موفق، ${outcome.campaignLog.failedCount} ناموفق.$failHint")
             }
         }
     }
@@ -1045,6 +1061,28 @@ class CharmYarViewModel(
                 return@launch
             }
             _playingAudioKey.value = key
+            val aiConfig = com.example.ai.AiRequestConfig.fromSettings(botSettings.value)
+            val synthRes = voiceAudioHelper.synthesizePersianSpeechToFile(
+                text = text,
+                cloudSynthesizer = { cleanText ->
+                    aiRepository.synthesizePersianSpeech(cleanText, aiConfig)
+                }
+            )
+            val audioFile = synthRes.getOrNull()
+            if (audioFile != null) {
+                voiceAudioHelper.playUrlOrFile(
+                    source = audioFile.absolutePath,
+                    onComplete = {
+                        if (_playingAudioKey.value == key) _playingAudioKey.value = null
+                    },
+                    onError = { err ->
+                        if (_playingAudioKey.value == key) _playingAudioKey.value = null
+                        showNotice(err)
+                    }
+                )
+                return@launch
+            }
+
             val ok = voiceAudioHelper.speakShortAdvice(text) {
                 if (_playingAudioKey.value == key) {
                     _playingAudioKey.value = null
@@ -1052,7 +1090,11 @@ class CharmYarViewModel(
             }
             if (!ok) {
                 _playingAudioKey.value = null
-                showNotice("موتور پخش صوتی گوشی (TTS) آماده نیست.")
+                val reason = SecretMasker.safeMessage(
+                    synthRes.exceptionOrNull(),
+                    "تبدیل متن فارسی به صوت ناموفق بود. ارائه‌دهنده هوش مصنوعی (مثل GapGPT یا کلید Gemini) را در تنظیمات بررسی کنید."
+                )
+                showNotice(reason)
             }
         }
     }
@@ -1064,16 +1106,29 @@ class CharmYarViewModel(
         text: String
     ) {
         viewModelScope.launch {
-            val token = botSettings.value.botToken
+            val settings = botSettings.value
+            val token = settings.botToken
             if (token.isBlank()) {
                 showNotice("ابتدا توکن ربات بله را تنظیم کنید.")
                 return@launch
             }
             _isBusyAction.value = true
-            val audioFile = voiceAudioHelper.synthesizeAdviceToAudioFile(text)
+            val aiConfig = com.example.ai.AiRequestConfig.fromSettings(settings)
+            val synthRes = voiceAudioHelper.synthesizePersianSpeechToFile(
+                text = text,
+                cloudSynthesizer = { cleanText ->
+                    aiRepository.synthesizePersianSpeech(cleanText, aiConfig)
+                }
+            )
+            val audioFile = synthRes.getOrNull()
             if (audioFile == null) {
                 _isBusyAction.value = false
-                showNotice("تبدیل متن به فایل صوتی روی این گوشی پشتیبانی نشد؛ متن پاسخ را به صورت متنی بفرستید.")
+                showNotice(
+                    SecretMasker.safeMessage(
+                        synthRes.exceptionOrNull(),
+                        "تبدیل متن فارسی به فایل صوتی ناموفق بود؛ تنظیمات ارائه‌دهنده AI را بررسی کنید."
+                    )
+                )
                 return@launch
             }
             val res = baleService.sendVoiceFile(
@@ -1092,7 +1147,7 @@ class CharmYarViewModel(
                     replySource = "VOICE",
                     voiceFilePath = audioFile.absolutePath
                 )
-                showNotice("مشاوره صوتی هوشمند در بله برای مشتری ارسال شد.")
+                showNotice("مشاوره صوتی فارسی در بله برای مشتری ارسال شد.")
             }.onFailure {
                 showNotice("خطا در ارسال صوت به بله: ${SecretMasker.safeMessage(it)}")
             }
@@ -1247,7 +1302,8 @@ class CharmYarViewModel(
             try {
                 val bitmap = aiRepository.generateLeatherStudioImage(
                     subjectPrompt = subjectPrompt,
-                    styleHint = styleHint
+                    styleHint = styleHint,
+                    aiConfig = com.example.ai.AiRequestConfig.fromSettings(botSettings.value)
                 )
                 _studioImageState.value = StudioImageState.Ready(bitmap = bitmap, generatedByAi = true)
                 showNotice("تصویر تبلیغاتی با هوش مصنوعی تولید شد. می‌توانید آن را در پوسترساز اعمال کنید.")
@@ -1308,7 +1364,11 @@ class CharmYarViewModel(
                 showNotice("برای انتشار در بله ابتدا توکن ربات را در تنظیمات ذخیره کنید.")
                 return@launch
             }
-            val cleanChatId = targetChatId.trim()
+            val cleanChatId = BroadcastRecipientResolver.normalizeSingleTarget(
+                rawTarget = targetChatId,
+                crmThreads = crmThreads.value,
+                contacts = currentContacts()
+            )
             if (cleanChatId.isBlank()) {
                 showNotice("شناسه کانال یا مخاطب هدف در بله را انتخاب یا وارد کنید.")
                 return@launch
@@ -1839,17 +1899,22 @@ class CharmYarViewModel(
                 baleService.getChat(token, queryId)
                     .onSuccess { info ->
                         val title = info.title.ifBlank { info.username.ifBlank { info.id } }
-                        val msg = "کانال «$title» (شناسه: ${info.id}) با موفقیت شناسایی شد! برای دریافت پست‌ها، ربات را ادمین کانال کنید."
+                        val membersText = baleService.getChatMembersCount(token, info.id.ifBlank { queryId })
+                            .getOrNull()
+                            ?.let { " • $it عضو" }
+                            .orEmpty()
+                        val msg = "کانال «$title» (شناسه عددی: ${info.id}$membersText) شناسایی شد! حتماً در صفحه «مجوز مدیر» بله، گزینه‌های «ارسال پیام» و «ارسال رسانه» را روشن کنید و «تایید» را بزنید."
                         showNotice(msg)
                         onResult(true, msg)
                     }
                     .onFailure { err ->
-                        val safe = SecretMasker.safeMessage(
+                        val base = SecretMasker.safeMessage(
                             err,
-                            "دسترسی به کانال ممکن نشد. مطمئن شوید ربات عضو/ادمین کانال است."
+                            "دسترسی به کانال ممکن نشد."
                         )
-                        showNotice(safe)
-                        onResult(false, safe)
+                        val msg = "$base\nراهنما: ۱) در @BotFather بله امکان عضویت ربات در کانال/گروه را فعال کنید. ۲) در تنظیمات کانال بله ربات را مدیر کنید و در صفحه «مجوز مدیر» حتماً «ارسال پیام» و «ارسال رسانه» را روشن کرده و دکمه «تایید» را بزنید."
+                        showNotice(base)
+                        onResult(false, msg)
                     }
             } finally {
                 _isBusyAction.value = false

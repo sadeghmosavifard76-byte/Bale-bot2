@@ -112,7 +112,8 @@ data class BaleCallbackQuery(
     val senderName: String,
     val senderUsername: String,
     val data: String,
-    val messageId: Long
+    val messageId: Long,
+    val messageText: String = ""
 )
 
 data class BaleChannelPost(

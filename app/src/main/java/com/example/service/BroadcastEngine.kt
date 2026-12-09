@@ -2,9 +2,11 @@ package com.example.service
 
 import android.content.Context
 import android.net.Uri
+import com.example.data.model.BotContact
 import com.example.data.model.BroadcastCampaign
 import com.example.data.model.BroadcastStatus
 import com.example.data.model.ContactSegment
+import com.example.data.model.CrmCustomerThread
 import com.example.data.remote.BaleBotService
 import com.example.data.remote.BaleRateLimitException
 import com.example.util.SecretMasker
@@ -40,7 +42,8 @@ data class BroadcastEngineState(
     val failed: Int = 0,
     val rateLimitDelayMs: Long = 500L,
     val rateLimitHits: Int = 0,
-    val lastNoteFa: String = ""
+    val lastNoteFa: String = "",
+    val failureReasons: Map<String, String> = emptyMap()
 ) {
     val canResume: Boolean
         get() = paused && !running && (sent + failed) < total
@@ -49,8 +52,55 @@ data class BroadcastEngineState(
 data class BroadcastRunOutcome(
     val completed: Boolean,
     val paused: Boolean,
-    val campaignLog: BroadcastCampaign?
+    val campaignLog: BroadcastCampaign?,
+    val failureReasons: Map<String, String> = emptyMap()
 )
+
+object BroadcastRecipientResolver {
+    fun normalizeSingleTarget(
+        rawTarget: String,
+        crmThreads: List<CrmCustomerThread>,
+        contacts: List<BotContact> = emptyList()
+    ): String {
+        val cleaned = rawTarget.trim()
+            .removePrefix("https://ble.ir/")
+            .removePrefix("http://ble.ir/")
+            .removePrefix("ble.ir/")
+            .trimEnd('/')
+        if (cleaned.isBlank()) return ""
+        if (cleaned.startsWith("-") || cleaned.all(Char::isDigit)) return cleaned
+
+        val handle = cleaned.removePrefix("@").trim()
+        if (handle.isBlank()) return cleaned
+
+        // Resolve private user @username to numeric chat_id from CRM threads (Bale requires numeric chat_id for users)
+        val matchedThread = crmThreads.firstOrNull { thread ->
+            thread.username.removePrefix("@").equals(handle, ignoreCase = true)
+        }
+        if (matchedThread != null && matchedThread.chatId.isNotBlank()) {
+            return matchedThread.chatId.trim()
+        }
+
+        // Also check saved contacts if displayName or chatId matches
+        val matchedContact = contacts.firstOrNull { contact ->
+            contact.chatId.removePrefix("@").equals(handle, ignoreCase = true)
+        }
+        if (matchedContact != null && matchedContact.chatId.isNotBlank()) {
+            return matchedContact.chatId.trim()
+        }
+
+        return if (cleaned.startsWith("@")) cleaned else "@$handle"
+    }
+
+    fun resolveRecipients(
+        rawTargets: List<String>,
+        crmThreads: List<CrmCustomerThread>,
+        contacts: List<BotContact> = emptyList()
+    ): List<String> = rawTargets
+        .map { normalizeSingleTarget(it, crmThreads, contacts) }
+        .filter { it.isNotBlank() }
+        .distinct()
+}
 
 /**
  * Resumable, deduplicated, rate-limited Bulk Broadcast engine for Bale.
@@ -72,6 +122,7 @@ class BroadcastEngine(
     private var orderedUniqueRecipients: List<String> = emptyList()
     private val deliveredIds = linkedSetOf<String>()
     private val failedIds = linkedSetOf<String>()
+    private val failureReasonsByRecipient = linkedMapOf<String, String>()
     private var nextIndex: Int = 0
     private var totalRateLimitHits: Int = 0
 
@@ -96,6 +147,7 @@ class BroadcastEngine(
         orderedUniqueRecipients = emptyList()
         deliveredIds.clear()
         failedIds.clear()
+        failureReasonsByRecipient.clear()
         nextIndex = 0
         totalRateLimitHits = 0
         _state.value = BroadcastEngineState()
@@ -120,6 +172,7 @@ class BroadcastEngine(
         orderedUniqueRecipients = uniqueRecipients
         deliveredIds.clear()
         failedIds.clear()
+        failureReasonsByRecipient.clear()
         nextIndex = 0
         totalRateLimitHits = 0
 
@@ -181,8 +234,13 @@ class BroadcastEngine(
                 if (sendOutcome.isSuccess) {
                     deliveredIds.add(chatId)
                     failedIds.remove(chatId)
+                    failureReasonsByRecipient.remove(chatId)
                 } else {
                     failedIds.add(chatId)
+                    failureReasonsByRecipient[chatId] = SecretMasker.safeMessage(
+                        sendOutcome.exceptionOrNull(),
+                        "ارسال به این شناسه ناموفق بود"
+                    )
                 }
                 nextIndex++
 
@@ -191,7 +249,8 @@ class BroadcastEngine(
                     paused = false,
                     sent = deliveredIds.size,
                     failed = failedIds.size,
-                    rateLimitHits = totalRateLimitHits
+                    rateLimitHits = totalRateLimitHits,
+                    failureReasons = failureReasonsByRecipient.toMap()
                 )
 
                 if (nextIndex < total && !pauseRequested.get() && !cancelRequested.get()) {
@@ -269,10 +328,14 @@ class BroadcastEngine(
             status = status.name
         )
 
+        val reasonsSnapshot = failureReasonsByRecipient.toMap()
+        val firstReasonHint = reasonsSnapshot.entries.firstOrNull()?.let { (id, reason) ->
+            " | علت ($id): $reason"
+        }.orEmpty()
         val summaryNote = if (cancelled) {
-            "ارسال انبوه لغو شد: $delivered موفق، $failed ارسال‌نشده/ناموفق."
+            "ارسال انبوه لغو شد: $delivered موفق، $failed ارسال‌نشده/ناموفق.$firstReasonHint"
         } else {
-            "ارسال انبوه تکمیل شد: $delivered موفق، $failed ناموفق از $total مخاطب."
+            "ارسال انبوه تکمیل شد: $delivered موفق، $failed ناموفق از $total مخاطب.$firstReasonHint"
         }
 
         activeRequest = null
@@ -289,10 +352,16 @@ class BroadcastEngine(
             failed = failed,
             rateLimitDelayMs = req.rateLimitDelayMs,
             rateLimitHits = totalRateLimitHits,
-            lastNoteFa = summaryNote
+            lastNoteFa = summaryNote,
+            failureReasons = reasonsSnapshot
         )
 
-        return BroadcastRunOutcome(completed = true, paused = false, campaignLog = log)
+        return BroadcastRunOutcome(
+            completed = true,
+            paused = false,
+            campaignLog = log,
+            failureReasons = reasonsSnapshot
+        )
     }
 
     companion object {

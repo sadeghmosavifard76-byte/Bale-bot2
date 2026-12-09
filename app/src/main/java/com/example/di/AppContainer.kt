@@ -135,8 +135,15 @@ class AppContainer(context: Context) {
         )
     }
 
+    private data class PendingAutoReplyRetry(
+        val message: IncomingBaleMessage,
+        val attempts: Int = 1,
+        val queuedAtMs: Long = System.currentTimeMillis()
+    )
+
     private val syncMutex = Mutex()
     private val processedUpdateIds: MutableSet<Long> = Collections.synchronizedSet(HashSet())
+    private val pendingAutoReplyRetries = LinkedHashMap<Long, PendingAutoReplyRetry>()
     @Volatile
     private var lastUpdateOffset: Long? = null
 
@@ -166,7 +173,15 @@ class AppContainer(context: Context) {
             }
         }
 
-        val batchRes = baleService.getUpdatesBatch(token = token, offset = lastUpdateOffset).toKotlinResult()
+        var batchRes = baleService.getUpdatesBatch(token = token, offset = lastUpdateOffset).toKotlinResult()
+        val initialErrMsg = batchRes.exceptionOrNull()?.message.orEmpty().lowercase()
+        if (batchRes.isFailure && ("webhook" in initialErrMsg || "وبهوک" in initialErrMsg || "409" in initialErrMsg)) {
+            // Automatically clear stale webhook blocking getUpdates and retry once
+            val cleared = baleService.deleteWebhook(token)
+            if (cleared.isSuccess) {
+                batchRes = baleService.getUpdatesBatch(token = token, offset = lastUpdateOffset).toKotlinResult()
+            }
+        }
         val batch = batchRes.getOrElse { return Result.failure(it) }
         val updates = batch.messages
         val callbacks = batch.callbackQueries
@@ -177,7 +192,15 @@ class AppContainer(context: Context) {
             preferencesRepository.saveBaleOffset(batch.nextOffset)
         }
 
-        if (updates.isEmpty() && callbacks.isEmpty() && channelPosts.isEmpty()) {
+        // Prune expired retry entries (> 15 minutes old)
+        val nowMs = System.currentTimeMillis()
+        pendingAutoReplyRetries.entries.removeAll { (_, entry) ->
+            nowMs - entry.queuedAtMs > 15 * 60_000L
+        }
+
+        if (updates.isEmpty() && callbacks.isEmpty() && channelPosts.isEmpty() &&
+            (!autoRespondMatches || pendingAutoReplyRetries.isEmpty())
+        ) {
             return Result.success(
                 BaleSyncResult(
                     processedMessages = emptyList(),
@@ -228,6 +251,46 @@ class AppContainer(context: Context) {
             }
         }
 
+        // First retry any recent incoming message whose previous auto-reply failed transiently
+        if (autoRespondMatches && pendingAutoReplyRetries.isNotEmpty()) {
+            val retrySnapshot = pendingAutoReplyRetries.values.toList()
+            for (retryEntry in retrySnapshot) {
+                val incoming = retryEntry.message
+                val sellerAlreadyReplied = crmStore.threads.value
+                    .firstOrNull { it.chatId == incoming.chatId }
+                    ?.messages
+                    ?.any { it.fromSeller && it.dateEpochSeconds >= incoming.dateEpochSeconds } == true
+                if (sellerAlreadyReplied) {
+                    pendingAutoReplyRetries.remove(incoming.updateId)
+                    continue
+                }
+                val outcome = autoResponderEngine.handleIncomingMessage(
+                    incoming = incoming,
+                    settings = settings,
+                    rules = rules,
+                    products = products,
+                    trainingItems = training,
+                    autoRespondEnabled = true
+                )
+                if (outcome.repliedByRule || outcome.repliedByAi) {
+                    if (outcome.repliedByRule) ruleReplies++
+                    if (outcome.repliedByAi) aiReplies++
+                    pendingAutoReplyRetries.remove(incoming.updateId)
+                    processed.add(outcome.updatedMessage)
+                    crmStore.upsertMessages(listOf(outcome.updatedMessage))
+                } else {
+                    if (outcome.errorNote != null) lastAiErr = outcome.errorNote
+                    if (retryEntry.attempts >= 2) {
+                        pendingAutoReplyRetries.remove(incoming.updateId)
+                    } else {
+                        pendingAutoReplyRetries[incoming.updateId] = retryEntry.copy(
+                            attempts = retryEntry.attempts + 1
+                        )
+                    }
+                }
+            }
+        }
+
         for (incoming in updates.sortedBy { it.updateId }) {
             val isFresh = processedUpdateIds.add(incoming.updateId)
             crmStore.upsertMessages(listOf(incoming))
@@ -242,7 +305,16 @@ class AppContainer(context: Context) {
                 )
                 if (outcome.repliedByRule) ruleReplies++
                 if (outcome.repliedByAi) aiReplies++
-                if (outcome.errorNote != null) lastAiErr = outcome.errorNote
+                if (outcome.errorNote != null) {
+                    lastAiErr = outcome.errorNote
+                    if (pendingAutoReplyRetries.size < 10) {
+                        pendingAutoReplyRetries[incoming.updateId] = PendingAutoReplyRetry(
+                            message = incoming,
+                            attempts = 1,
+                            queuedAtMs = nowMs
+                        )
+                    }
+                }
                 processed.add(outcome.updatedMessage)
                 crmStore.upsertMessages(listOf(outcome.updatedMessage))
             } else {

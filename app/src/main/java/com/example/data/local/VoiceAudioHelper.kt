@@ -45,9 +45,6 @@ class VoiceAudioHelper(private val appContext: Context) {
     private var currentRecordFile: File? = null
     private var pendingPreviewFile: File? = null
     private var exoPlayer: ExoPlayer? = null
-    private var tts: TextToSpeech? = null
-    private var ttsReadyDeferred = CompletableDeferred<Boolean>()
-    private var ttsInitialized = false
 
     init {
         ensureMediaDirs()
@@ -276,6 +273,14 @@ class VoiceAudioHelper(private val appContext: Context) {
         exoPlayer = null
     }
 
+    private var tts: TextToSpeech? = null
+    private var ttsReadyDeferred = CompletableDeferred<Boolean>()
+    private var ttsInitialized = false
+    @Volatile
+    private var hasPersianLocale: Boolean = false
+
+    fun isPersianDeviceTtsAvailable(): Boolean = hasPersianLocale
+
     private suspend fun ensureTtsReady(): Boolean {
         if (ttsInitialized && ttsReadyDeferred.isCompleted) {
             return ttsReadyDeferred.await()
@@ -288,13 +293,23 @@ class VoiceAudioHelper(private val appContext: Context) {
                     val engine = tts
                     if (engine != null) {
                         val faResult = engine.setLanguage(Locale.forLanguageTag("fa-IR"))
-                        if (faResult == TextToSpeech.LANG_MISSING_DATA || faResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        hasPersianLocale =
+                            faResult != TextToSpeech.LANG_MISSING_DATA &&
+                                faResult != TextToSpeech.LANG_NOT_SUPPORTED
+                        if (!hasPersianLocale) {
+                            val faGeneric = engine.setLanguage(Locale.forLanguageTag("fa"))
+                            hasPersianLocale =
+                                faGeneric != TextToSpeech.LANG_MISSING_DATA &&
+                                    faGeneric != TextToSpeech.LANG_NOT_SUPPORTED
+                        }
+                        if (!hasPersianLocale) {
                             engine.setLanguage(Locale.getDefault())
                         }
                         engine.setSpeechRate(0.95f)
                     }
                     ttsReadyDeferred.complete(true)
                 } else {
+                    hasPersianLocale = false
                     ttsReadyDeferred.complete(false)
                 }
             }
@@ -309,7 +324,7 @@ class VoiceAudioHelper(private val appContext: Context) {
         val clean = sanitizeForSpeech(text)
         if (clean.isBlank()) return false
         val ready = ensureTtsReady()
-        if (!ready) return false
+        if (!ready || !hasPersianLocale) return false
         val utteranceId = "speak_${System.currentTimeMillis()}"
         return withContext(Dispatchers.Main) {
             val engine = tts ?: return@withContext false
@@ -332,12 +347,62 @@ class VoiceAudioHelper(private val appContext: Context) {
         }
     }
 
+    /**
+     * Converts Persian text to a real playable voice file (MP3/WAV) stored in app-internal storage.
+     * Strategy:
+     * 1) Cloud AI Persian TTS (GapGPT/OpenAI `/audio/speech` MP3, Gemini TTS WAV) — works on all phones in natural Persian.
+     * 2) On-device Android `TextToSpeech` ONLY when a Persian (`fa-IR`/`fa`) voice pack is actually installed.
+     */
+    suspend fun synthesizePersianSpeechToFile(
+        text: String,
+        cloudSynthesizer: (suspend (String) -> Result<Pair<ByteArray, String>>)? = null
+    ): Result<File> {
+        ensureMediaDirs()
+        val clean = sanitizeForSpeech(text)
+        if (clean.isBlank()) {
+            return Result.failure(IllegalArgumentException("متن برای تبدیل به صوت خالی است."))
+        }
+
+        var cloudFailureMessage: String? = null
+        if (cloudSynthesizer != null) {
+            val cloudResult = runCatching { cloudSynthesizer(clean) }.getOrElse { Result.failure(it) }
+            cloudResult.onSuccess { (bytes, ext) ->
+                if (bytes.size > 256) {
+                    val saved = runCatching {
+                        saveDownloadedMedia(prefix = "ai_voice", extension = ext, bytes = bytes)
+                    }.getOrNull()
+                    if (saved != null && saved.exists() && saved.length() > 256L) {
+                        return Result.success(saved)
+                    }
+                }
+                cloudFailureMessage = "خروجی صوتی هوش مصنوعی خالی بود."
+            }.onFailure { err ->
+                cloudFailureMessage = err.message
+            }
+        }
+
+        // Fallback to local Android TTS ONLY if Persian locale is genuinely installed
+        val localFile = synthesizeAdviceToAudioFile(clean)
+        if (localFile != null) {
+            return Result.success(localFile)
+        }
+
+        val reason = buildString {
+            if (!cloudFailureMessage.isNullOrBlank()) {
+                append(cloudFailureMessage)
+                append(" ")
+            }
+            append("بسته صدای فارسی (fa-IR) روی این گوشی نصب نیست؛ برای تبدیل متن فارسی به صوت، ارائه‌دهنده GapGPT / OpenAI یا کلید Gemini را در تنظیمات فعال کنید.")
+        }.trim()
+        return Result.failure(IllegalStateException(reason))
+    }
+
     suspend fun synthesizeAdviceToAudioFile(text: String): File? {
         ensureMediaDirs()
         val clean = sanitizeForSpeech(text)
         if (clean.isBlank()) return null
         val ready = ensureTtsReady()
-        if (!ready) return null
+        if (!ready || !hasPersianLocale) return null
 
         val outFile = File(recordingsDir, "ai_advice_${System.currentTimeMillis()}.wav")
         val utteranceId = "synth_${UUID.randomUUID()}"
@@ -379,12 +444,12 @@ class VoiceAudioHelper(private val appContext: Context) {
         }
     }
 
-    private fun sanitizeForSpeech(raw: String): String =
-        raw.replace(Regex("[*#`_~•▪▫🔹🔸✅❌💳🧾👜👞✨🔥👑🤖]"), " ")
+    fun sanitizeForSpeech(raw: String): String =
+        raw.replace(Regex("[*#`_~•▪▫🔹🔸✅❌💳🧾👜👞✨🔥👑🤖🎙🔊📏🛡📋🛒🏦📱🏠▶◀]"), " ")
             .replace(Regex("https?://\\S+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(550)
+            .take(650)
 
     fun release() {
         stopRecordingInternal(discard = true)

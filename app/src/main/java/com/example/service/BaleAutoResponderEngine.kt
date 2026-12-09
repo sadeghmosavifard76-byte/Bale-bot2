@@ -44,6 +44,26 @@ class BaleAutoResponderEngine(
     private val smartResponder: SmartCustomerResponder = SmartCustomerResponder(aiRepository),
     private val appContext: Context? = null
 ) {
+    private val voiceReplyLock = Any()
+    private val recentVoiceReplies = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 60
+    }
+
+    private fun rememberVoiceScript(chatId: String, text: String): String {
+        val clean = text.trim()
+        val suffix = (System.currentTimeMillis() and 0xFFFFFFL).toString(36)
+        val chatHash = (chatId.hashCode() and 0xFFFF).toString(36)
+        val key = "${chatHash}_$suffix".take(18)
+        if (clean.isNotBlank()) {
+            synchronized(voiceReplyLock) {
+                recentVoiceReplies[key] = clean
+            }
+        }
+        return key
+    }
+
+    private fun lookupVoiceScript(replyKey: String): String? =
+        synchronized(voiceReplyLock) { recentVoiceReplies[replyKey] }
 
     suspend fun handleCallbackQuery(
         callback: BaleCallbackQuery,
@@ -181,6 +201,68 @@ class BaleAutoResponderEngine(
                     )
                 ).isSuccess
             }
+            is BaleCallbackAction.RequestVoiceReply -> {
+                baleService.answerCallbackQuery(
+                    token = token,
+                    callbackQueryId = callback.id,
+                    text = "در حال تبدیل متن فارسی به پیام صوتی…"
+                )
+                val sourceText = lookupVoiceScript(action.replyKey)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: callback.messageText.takeIf { it.isNotBlank() }
+                    ?: crmStore.threads.value
+                        .firstOrNull { it.chatId == callback.chatId }
+                        ?.messages
+                        ?.lastOrNull { it.fromSeller && it.text.isNotBlank() }
+                        ?.text
+                        .orEmpty()
+
+                if (sourceText.isBlank()) {
+                    baleService.sendMessage(
+                        token = token,
+                        chatId = callback.chatId,
+                        text = "متن این پیام برای تبدیل به صوت یافت نشد. لطفاً سؤال خود را دوباره ارسال کنید."
+                    )
+                    return false
+                }
+
+                val aiConfig = com.example.ai.AiRequestConfig.fromSettings(settings)
+                val synthRes = voiceAudioHelper.synthesizePersianSpeechToFile(
+                    text = sourceText,
+                    cloudSynthesizer = { cleanText ->
+                        aiRepository.synthesizePersianSpeech(cleanText, aiConfig)
+                    }
+                )
+                val audioFile = synthRes.getOrNull()
+                if (audioFile == null) {
+                    val errText = SecretMasker.safeMessage(synthRes.exceptionOrNull(), "امکان تبدیل متن به صوت وجود نداشت")
+                    if (BuildConfig.DEBUG) Log.w(TAG, "On-demand voice synthesis failed: $errText")
+                    baleService.sendMessage(
+                        token = token,
+                        chatId = callback.chatId,
+                        text = "در حال حاضر سرویس تبدیل متن به صوت در دسترس نیست؛ لطفاً متن پاسخ بالا را مطالعه بفرمایید."
+                    )
+                    return false
+                }
+
+                val sendVoiceRes = baleService.sendVoiceFile(
+                    token = token,
+                    chatId = callback.chatId,
+                    audioFile = audioFile,
+                    caption = "🎙 پاسخ صوتی ${settings.shopName}"
+                )
+                if (sendVoiceRes.isSuccess) {
+                    crmStore.appendOutgoing(
+                        chatId = callback.chatId,
+                        customerName = callback.senderName,
+                        customerUsername = callback.senderUsername,
+                        text = "🎙 پاسخ صوتی (درخواست مشتری): ${sourceText.take(160)}",
+                        replySource = "VOICE",
+                        voiceFilePath = audioFile.absolutePath
+                    )
+                }
+                sendVoiceRes.isSuccess
+            }
         }
     }
 
@@ -234,22 +316,30 @@ class BaleAutoResponderEngine(
             val payUrl = if (settings.autoSendPaymentInfoEnabled) {
                 matchedRule.paymentLink?.takeIf { it.startsWith("https://") }
             } else null
+            val baseRuleMarkup = BaleInlineKeyboards.singleUrlButton(
+                buttonText = if (payUrl != null) "💳 لینک پرداخت" else null,
+                buttonUrl = payUrl
+            )
+            val ruleReplyMarkup = if (settings.inlineButtonsEnabled && matchedRule.replyText.isNotBlank()) {
+                val ruleVoiceKey = rememberVoiceScript(incoming.chatId, matchedRule.replyText)
+                BaleInlineKeyboards.appendVoiceReplyButton(baseRuleMarkup, ruleVoiceKey)
+            } else {
+                baseRuleMarkup
+            }
             val sendRes = if (!matchedRule.photoUrl.isNullOrBlank()) {
                 baleService.sendPhotoByUrl(
                     token = token,
                     chatId = incoming.chatId,
                     photoUrl = matchedRule.photoUrl,
                     caption = matchedRule.replyText,
-                    inlineButtonText = if (payUrl != null) "💳 لینک پرداخت" else null,
-                    inlineButtonUrl = payUrl
+                    replyMarkup = ruleReplyMarkup
                 )
             } else {
                 baleService.sendMessage(
                     token = token,
                     chatId = incoming.chatId,
                     text = matchedRule.replyText,
-                    inlineButtonText = if (payUrl != null) "💳 لینک پرداخت" else null,
-                    inlineButtonUrl = payUrl
+                    replyMarkup = ruleReplyMarkup
                 )
             }
             if (sendRes.isSuccess) {
@@ -279,6 +369,9 @@ class BaleAutoResponderEngine(
 
         // 3. Structured AI Customer Responder (Priority 1..4 + Prompt Injection Defense + Multimodal Voice)
         if (!settings.aiAutoAssistEnabled) {
+            return AutoRespondOutcome(incoming)
+        }
+        if (incoming.text.isBlank() && incoming.voiceFileId.isNullOrBlank() && incoming.photoFileId.isNullOrBlank()) {
             return AutoRespondOutcome(incoming)
         }
 
@@ -337,7 +430,10 @@ class BaleAutoResponderEngine(
             }
             val rawProductPhoto = matchedProduct?.imageUrl?.trim().orEmpty()
             val productPhotoUrl = rawProductPhoto.takeIf { it.isNotBlank() }
-            val replyMarkup = if (settings.inlineButtonsEnabled) {
+            val aiConfig = com.example.ai.AiRequestConfig.fromSettings(settings)
+            val voiceScript = payload.voiceScript?.ifBlank { payload.replyText } ?: payload.replyText
+            val voiceReplyKey = rememberVoiceScript(incoming.chatId, voiceScript)
+            val baseReplyMarkup = if (settings.inlineButtonsEnabled) {
                 when {
                     matchedProduct != null -> BaleInlineKeyboards.productActionKeyboard(matchedProduct)
                     payload.suggestPayment && settings.autoSendPaymentInfoEnabled -> BaleInlineKeyboards.multiGatewayPaymentKeyboard(
@@ -347,6 +443,11 @@ class BaleAutoResponderEngine(
                     else -> null
                 }
             } else null
+            val replyMarkup = if (payload.replyText.isNotBlank()) {
+                BaleInlineKeyboards.appendVoiceReplyButton(baseReplyMarkup, voiceReplyKey)
+            } else {
+                baseReplyMarkup
+            }
 
             val sendRes = when {
                 settings.smartCatalogPhotoReplyEnabled && payload.sendProductPhoto &&
@@ -383,18 +484,25 @@ class BaleAutoResponderEngine(
 
             if (sendRes.isSuccess) {
                 var sentVoicePath: String? = null
-                if (settings.autoVoiceReplyEnabled || payload.sendVoiceReply) {
-                    val script = payload.voiceScript?.ifBlank { payload.replyText } ?: payload.replyText
-                    val voiceFile = voiceAudioHelper.synthesizeAdviceToAudioFile(script)
-                    if (voiceFile != null) {
+                val shouldSendAutoVoice = settings.autoVoiceReplyEnabled ||
+                    smartResult.analysis.wantsVoice ||
+                    payload.sendVoiceReply
+                if (shouldSendAutoVoice) {
+                    val voiceResFile = voiceAudioHelper.synthesizePersianSpeechToFile(
+                        text = voiceScript,
+                        cloudSynthesizer = { cleanText ->
+                            aiRepository.synthesizePersianSpeech(cleanText, aiConfig)
+                        }
+                    ).getOrNull()
+                    if (voiceResFile != null) {
                         val voiceRes = baleService.sendVoiceFile(
                             token = token,
                             chatId = incoming.chatId,
-                            audioFile = voiceFile,
+                            audioFile = voiceResFile,
                             caption = "🎙 مشاوره صوتی ${settings.shopName}"
                         )
                         if (voiceRes.isSuccess) {
-                            sentVoicePath = voiceFile.absolutePath
+                            sentVoicePath = voiceResFile.absolutePath
                         }
                     }
                 }

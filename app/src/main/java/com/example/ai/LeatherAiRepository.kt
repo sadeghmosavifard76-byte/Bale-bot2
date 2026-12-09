@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
@@ -14,6 +15,7 @@ import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.ImagePart
+import com.google.firebase.ai.type.InlineDataPart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
@@ -76,6 +78,7 @@ object AiModelCatalog {
     const val DEFAULT_PRIMARY = "gemini-4-hydrogen"
     const val FALLBACK_FAST = "gemini-3.5-flash-lite"
     const val IMAGE_GEN_MODEL = "gemini-nano-banana-2.1"
+    const val TTS_MODEL = "gemini-3.1-flash-tts-preview"
 
     val SUPPORTED_MODELS: List<AiModelOption> = listOf(
         AiModelOption(
@@ -849,13 +852,157 @@ class LeatherAiRepository(
     }
 
     /**
-     * Stage 9 Content Studio: Generates studio leather product imagery via Firebase AI Logic
-     * (`gemini-nano-banana-2.1`, `ResponseModality.IMAGE`, 60s timeout).
+     * Synthesizes natural Persian speech bytes + file extension (`mp3` or `wav`) using the active AI provider:
+     * 1) External OpenAI-compatible provider (GapGPT, OpenAI ChatGPT, AvalAI, Liara, MetisAI) -> `/audio/speech` MP3
+     * 2) Custom Gemini API key -> direct Gemini REST TTS (`responseModalities: ["AUDIO"]`)
+     * 3) Firebase AI Logic -> `gemini-3.1-flash-tts-preview` (`ResponseModality.AUDIO`)
+     */
+    suspend fun synthesizePersianSpeech(
+        text: String,
+        aiConfig: AiRequestConfig = AiRequestConfig()
+    ): Result<Pair<ByteArray, String>> {
+        val cleanText = text.trim().take(700)
+        if (cleanText.isBlank()) {
+            return Result.failure(IllegalArgumentException("متن برای تبدیل به صوت خالی است."))
+        }
+
+        if (aiConfig.provider.usesExternalApi) {
+            return gapGptClient.generateSpeechMp3(aiConfig, cleanText).map { it to "mp3" }
+        }
+
+        if (aiConfig.customGeminiApiKey.isNotBlank()) {
+            return callDirectGeminiTtsApi(aiConfig.customGeminiApiKey, cleanText)
+        }
+
+        return try {
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val ttsModel = Firebase.ai.generativeModel(
+                    modelName = AiModelCatalog.TTS_MODEL,
+                    generationConfig = generationConfig {
+                        responseModalities = listOf(ResponseModality.AUDIO)
+                    }
+                )
+                val prompt = "متن فارسی زیر را با صدای گرم، شمرده و کاملاً طبیعی بخوان و هیچ کلمه‌ای اضافه یا کم نکن:\n$cleanText"
+                val response = ttsModel.generateContent(prompt)
+                val audioPart = response.candidates
+                    .firstOrNull()
+                    ?.content
+                    ?.parts
+                    ?.filterIsInstance<InlineDataPart>()
+                    ?.firstOrNull { it.mimeType.startsWith("audio/", ignoreCase = true) }
+
+                if (audioPart != null && audioPart.inlineData.isNotEmpty()) {
+                    Result.success(normalizeAudioOutput(audioPart.inlineData, audioPart.mimeType))
+                } else {
+                    Result.failure(IllegalStateException("مدل صوتی هوش مصنوعی خروجی صوتی برنگرداند."))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(IllegalStateException("زمان تولید پاسخ صوتی به پایان رسید. دوباره تلاش کنید.", e))
+        } catch (e: Exception) {
+            Result.failure(toUserFriendlyAiException(e))
+        }
+    }
+
+    private suspend fun callDirectGeminiTtsApi(
+        apiKey: String,
+        persianText: String
+    ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
+        val ttsPrompt = "متن فارسی زیر را با صدای گرم، شمرده و کاملاً طبیعی بخوان و هیچ کلمه‌ای اضافه یا کم نکن:\n$persianText"
+        val payload = JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", ttsPrompt)))
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put(
+                        "speechConfig",
+                        JSONObject().put(
+                            "voiceConfig",
+                            JSONObject().put(
+                                "prebuiltVoiceConfig",
+                                JSONObject().put("voiceName", "Kore")
+                            )
+                        )
+                    )
+            )
+
+        val candidateModels = listOf(
+            "gemini-2.5-flash-preview-tts",
+            AiModelCatalog.TTS_MODEL
+        )
+        var lastError: String? = null
+
+        for (modelName in candidateModels) {
+            currentCoroutineContext().ensureActive()
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+                .header("x-goog-api-key", cleanKey)
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+                .build()
+            try {
+                httpClient.newCall(req).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    if (!res.isSuccessful) {
+                        val apiMsg = SecretMasker.sanitizeText(
+                            runCatching { JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty() }.getOrDefault("")
+                        )
+                        lastError = apiMsg.ifBlank { "خطای سرویس صوتی Gemini (کد ${res.code})" }
+                        return@use
+                    }
+                    val root = JSONObject(raw)
+                    val parts = root.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            val inlineObj = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
+                            if (inlineObj != null) {
+                                val mime = inlineObj.optString("mimeType", "").ifBlank { inlineObj.optString("mime_type", "audio/L16;rate=24000") }
+                                val b64 = inlineObj.optString("data", "")
+                                if (b64.isNotBlank()) {
+                                    val rawBytes = Base64.decode(b64, Base64.DEFAULT)
+                                    if (rawBytes.isNotEmpty()) {
+                                        return@withContext Result.success(normalizeAudioOutput(rawBytes, mime))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    lastError = "مدل صوتی Gemini داده صوتی برنگرداند."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = SecretMasker.safeMessage(e, "خطای شبکه در سرویس صوتی Gemini")
+            }
+        }
+        Result.failure(IllegalStateException(lastError ?: "سرویس تبدیل متن به صوت Gemini در دسترس نبود."))
+    }
+
+    /**
+     * Stage 9 Content Studio: Generates studio leather product imagery using the active AI provider:
+     * 1) External OpenAI-compatible provider (GapGPT, ChatGPT, AvalAI, Liara, MetisAI) -> `/images/generations`
+     * 2) Custom Gemini API key -> direct Gemini REST image generation (`x-goog-api-key`)
+     * 3) Firebase AI Logic -> `gemini-nano-banana-2.1` (`ResponseModality.IMAGE`, 60s timeout)
      * Never returns fake/procedural images on error — always surfaces the real AI error.
      */
     suspend fun generateLeatherStudioImage(
         subjectPrompt: String,
-        styleHint: String = "editorial luxury studio lighting"
+        styleHint: String = "editorial luxury studio lighting",
+        aiConfig: AiRequestConfig = AiRequestConfig()
     ): Bitmap {
         val cleanSubject = subjectPrompt.trim().take(400)
         require(cleanSubject.isNotEmpty()) { "شرح تصویر برای تصویرسازی هوش مصنوعی خالی است." }
@@ -865,6 +1012,26 @@ class LeatherAiRepository(
             Subject: $cleanSubject.
             Style: $styleHint, rich natural full-grain leather texture, warm brass hardware, subtle saddle-stitch detail, clean luxury composition with soft studio shadows, no embedded text, no watermarks, no logos.
         """.trimIndent()
+
+        if (aiConfig.provider.usesExternalApi) {
+            return try {
+                withTimeout(IMAGE_GEN_TIMEOUT_MS) {
+                    gapGptClient.generateImage(aiConfig, fullPrompt)
+                }
+            } catch (e: TimeoutCancellationException) {
+                throw IllegalStateException("زمان تصویرسازی هوش مصنوعی (۶۰ ثانیه) به پایان رسید. لطفاً دوباره تلاش کنید.", e)
+            }
+        }
+
+        if (aiConfig.customGeminiApiKey.isNotBlank()) {
+            return try {
+                withTimeout(IMAGE_GEN_TIMEOUT_MS) {
+                    callDirectGeminiImageApi(aiConfig.customGeminiApiKey, fullPrompt)
+                }
+            } catch (e: TimeoutCancellationException) {
+                throw IllegalStateException("زمان تصویرسازی هوش مصنوعی (۶۰ ثانیه) به پایان رسید. لطفاً دوباره تلاش کنید.", e)
+            }
+        }
 
         val imageModel = Firebase.ai.generativeModel(
             modelName = AiModelCatalog.IMAGE_GEN_MODEL,
@@ -893,6 +1060,152 @@ class LeatherAiRepository(
             throw e
         } catch (e: Exception) {
             throw toUserFriendlyAiException(e)
+        }
+    }
+
+    private suspend fun callDirectGeminiImageApi(
+        apiKey: String,
+        prompt: String
+    ): Bitmap = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
+        val payload = JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject().put("responseModalities", JSONArray().put("IMAGE"))
+            )
+
+        val candidateModels = listOf(
+            "gemini-2.5-flash-image",
+            AiModelCatalog.IMAGE_GEN_MODEL,
+            "gemini-2.0-flash-exp-image-generation"
+        ).distinct()
+
+        var lastError: String? = null
+        for (modelName in candidateModels) {
+            currentCoroutineContext().ensureActive()
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+                .header("x-goog-api-key", cleanKey)
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+                .build()
+            try {
+                httpClient.newCall(req).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    if (!res.isSuccessful) {
+                        val apiMsg = SecretMasker.sanitizeText(
+                            runCatching { JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty() }.getOrDefault("")
+                        )
+                        if (res.code == 400 && ("api key" in apiMsg.lowercase() || "api_key" in raw.lowercase())) {
+                            throw IllegalStateException("کلید اختصاصی Gemini API نامعتبر است.")
+                        }
+                        lastError = apiMsg.ifBlank { "خطای تصویرسازی Gemini (کد ${res.code})" }
+                        return@use
+                    }
+                    val root = JSONObject(raw)
+                    val parts = root.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            val inlineObj = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
+                            val b64 = inlineObj?.optString("data", "").orEmpty()
+                            if (b64.isNotBlank()) {
+                                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                if (bmp != null) return@withContext bmp
+                            }
+                        }
+                    }
+                    lastError = "مدل تصویرسازی Gemini خروجی تصویری برنگرداند."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IllegalStateException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = SecretMasker.safeMessage(e, "خطای شبکه در تصویرسازی Gemini")
+            }
+        }
+        throw IllegalStateException(lastError ?: "تصویرسازی با کلید Gemini ناموفق بود.")
+    }
+
+    companion object {
+        fun normalizeAudioOutput(rawBytes: ByteArray, mimeType: String): Pair<ByteArray, String> {
+            val lower = mimeType.lowercase()
+            return when {
+                "mpeg" in lower || "mp3" in lower -> rawBytes to "mp3"
+                "ogg" in lower || "opus" in lower -> rawBytes to "ogg"
+                "wav" in lower -> rawBytes to "wav"
+                "l16" in lower || "pcm" in lower || rawBytes.size >= 4 && !hasKnownAudioMagic(rawBytes) -> {
+                    val sampleRate = Regex("rate=(\\d+)").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24_000
+                    wrapPcm16ToWav(rawBytes, sampleRate = sampleRate, channels = 1, bitsPerSample = 16) to "wav"
+                }
+                else -> rawBytes to "mp3"
+            }
+        }
+
+        private fun hasKnownAudioMagic(bytes: ByteArray): Boolean {
+            if (bytes.size < 4) return false
+            // RIFF (WAV), OggS (OGG), ID3 (MP3), 0xFF 0xFB/0xF3/0xF2 (MP3 frame sync)
+            val isRiff = bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()
+            val isOgg = bytes[0] == 'O'.code.toByte() && bytes[1] == 'g'.code.toByte() && bytes[2] == 'g'.code.toByte() && bytes[3] == 'S'.code.toByte()
+            val isId3 = bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()
+            val isMp3Frame = (bytes[0].toInt() and 0xFF) == 0xFF && ((bytes[1].toInt() and 0xE0) == 0xE0)
+            return isRiff || isOgg || isId3 || isMp3Frame
+        }
+
+        /** Wraps raw little-endian 16-bit PCM bytes in a standard 44-byte RIFF/WAVE header. */
+        fun wrapPcm16ToWav(
+            pcmBytes: ByteArray,
+            sampleRate: Int = 24_000,
+            channels: Int = 1,
+            bitsPerSample: Int = 16
+        ): ByteArray {
+            val byteRate = sampleRate * channels * bitsPerSample / 8
+            val blockAlign = channels * bitsPerSample / 8
+            val dataSize = pcmBytes.size
+            val chunkSize = 36 + dataSize
+            val out = ByteArray(44 + dataSize)
+
+            fun putAscii(offset: Int, text: String) {
+                for (i in text.indices) out[offset + i] = text[i].code.toByte()
+            }
+            fun putIntLE(offset: Int, v: Int) {
+                out[offset] = (v and 0xFF).toByte()
+                out[offset + 1] = ((v ushr 8) and 0xFF).toByte()
+                out[offset + 2] = ((v ushr 16) and 0xFF).toByte()
+                out[offset + 3] = ((v ushr 24) and 0xFF).toByte()
+            }
+            fun putShortLE(offset: Int, v: Int) {
+                out[offset] = (v and 0xFF).toByte()
+                out[offset + 1] = ((v ushr 8) and 0xFF).toByte()
+            }
+
+            putAscii(0, "RIFF")
+            putIntLE(4, chunkSize)
+            putAscii(8, "WAVE")
+            putAscii(12, "fmt ")
+            putIntLE(16, 16) // PCM fmt chunk size
+            putShortLE(20, 1) // AudioFormat = 1 (PCM)
+            putShortLE(22, channels)
+            putIntLE(24, sampleRate)
+            putIntLE(28, byteRate)
+            putShortLE(32, blockAlign)
+            putShortLE(34, bitsPerSample)
+            putAscii(36, "data")
+            putIntLE(40, dataSize)
+            System.arraycopy(pcmBytes, 0, out, 44, dataSize)
+            return out
         }
     }
 }

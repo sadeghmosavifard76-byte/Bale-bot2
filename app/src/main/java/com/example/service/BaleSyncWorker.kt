@@ -41,6 +41,11 @@ class BaleSyncWorker(
             return Result.success()
         }
 
+        // Foreground service is already actively polling every few seconds; avoid redundant work
+        if (BalePollingService.isRunning.value) {
+            return Result.success()
+        }
+
         val syncRes = container.syncBaleUpdates(
             autoRespondMatches = true,
             settingsOverride = settings
@@ -86,6 +91,23 @@ class BaleSyncWorker(
             wm.enqueueUniquePeriodicWork(
                 UNIQUE_PERIODIC_WORK,
                 ExistingPeriodicWorkPolicy.UPDATE,
+                periodic
+            )
+        }
+
+        fun schedulePeriodicWatchdog(context: Context) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+            val periodic = PeriodicWorkRequestBuilder<BaleSyncWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .build()
+
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.enqueueUniquePeriodicWork(
+                UNIQUE_PERIODIC_WORK,
+                ExistingPeriodicWorkPolicy.KEEP,
                 periodic
             )
         }

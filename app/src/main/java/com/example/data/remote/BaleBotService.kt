@@ -64,11 +64,16 @@ class BaleBotService(
         retryAfterSeconds: Int? = null
     ): BaleApiResult.Error {
         val safeDesc = SecretMasker.sanitizeText(rawDescription)
+        val lower = safeDesc.lowercase()
         val message = when {
-            code == 401 || safeDesc.contains("Unauthorized", ignoreCase = true) ->
+            code == 401 || "unauthorized" in lower ->
                 "توکن ربات بله معتبر نیست (۴۰۱). لطفاً توکن را دقیقاً از @BotFather کپی کنید."
-            code == 403 ->
-                "ربات مجوز ارسال به این مخاطب یا کانال را ندارد (۴۰۳) یا توسط کاربر مسدود شده است."
+            code == 409 || "webhook" in lower ->
+                "تداخل وبهوک در بله (۴۰۹): یک وبهوک قدیمی روی ربات فعال است و مانع دریافت پیام‌ها می‌شود. وبهوک باید حذف شود."
+            code == 403 || "not enough rights" in lower || "have no rights" in lower || "forbidden" in lower ->
+                "ربات مجوز ارسال به این کانال یا مخاطب را ندارد (۴۰۳). برای کانال در صفحه «مجوز مدیر» بله، گزینه‌های «ارسال پیام» و «ارسال رسانه» را روشن کرده و «تایید» را بزنید."
+            code == 400 && ("chat not found" in lower || "peer" in lower || "not found" in lower || "invalid chat" in lower) ->
+                "شناسه چت یا کانال در بله پیدا نشد (۴۰۰). برای کاربر شخصی باید شناسه عددی chat_id وارد شود (نه @آیدی)، و برای کانال باید ربات ادمین کانال باشد."
             code == 404 ->
                 "متد یا شناسه درخواست‌شده در سرور بله یافت نشد (۴۰۴)."
             code == 429 -> {
@@ -299,6 +304,8 @@ class BaleBotService(
                             val senderName = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
                                 .ifBlank { "کاربر بله $chatId" }
                             if (cbId.isNotBlank() && chatId.isNotBlank()) {
+                                val cbMsgText = cbMsg?.optString("text", "").orEmpty()
+                                    .ifBlank { cbMsg?.optString("caption", "").orEmpty() }
                                 callbacks.add(
                                     BaleCallbackQuery(
                                         id = cbId,
@@ -307,7 +314,8 @@ class BaleBotService(
                                         senderName = senderName,
                                         senderUsername = from?.optString("username", "").orEmpty(),
                                         data = cbObj.optString("data", ""),
-                                        messageId = cbMsg?.optLong("message_id", 0L) ?: 0L
+                                        messageId = cbMsg?.optLong("message_id", 0L) ?: 0L,
+                                        messageText = cbMsgText
                                     )
                                 )
                             }
@@ -360,6 +368,44 @@ class BaleBotService(
                         val from = msg.optJSONObject("from")
                         val chatId = chat.opt("id")?.toString().orEmpty()
                         if (chatId.isBlank()) continue
+
+                        // Bale may deliver channel posts inside `message` with chat.type == "channel"
+                        val chatType = chat.optString("type", "")
+                        if (chatType.equals("channel", ignoreCase = true)) {
+                            val postText = msg.optString("text", "")
+                                .ifBlank { msg.optString("caption", "") }
+                            val postPhotos = msg.optJSONArray("photo")
+                            var postPhotoFileId: String? = null
+                            if (postPhotos != null && postPhotos.length() > 0) {
+                                postPhotoFileId = postPhotos.optJSONObject(postPhotos.length() - 1)
+                                    ?.optString("file_id", "")
+                                    ?.takeIf { it.isNotBlank() }
+                            }
+                            val postPhotoUrl = if (postPhotoFileId != null) {
+                                getFileDownloadUrl(cleanToken, postPhotoFileId)
+                            } else {
+                                null
+                            }
+                            if (postText.isNotBlank() || postPhotoFileId != null) {
+                                channelPosts.add(
+                                    BaleChannelPost(
+                                        updateId = updateId,
+                                        messageId = msg.optLong("message_id", 0L),
+                                        chatId = chatId,
+                                        channelUsername = chat.optString("username", ""),
+                                        channelTitle = chat.optString("title", ""),
+                                        text = postText,
+                                        photoFileId = postPhotoFileId,
+                                        photoDownloadUrl = postPhotoUrl,
+                                        dateEpochSeconds = msg.optLong("date", 0L)
+                                    )
+                                )
+                            }
+                            continue
+                        }
+
+                        // Skip bot-authored messages to avoid self-reply loops
+                        if (from?.optBoolean("is_bot", false) == true) continue
 
                         val firstName = from?.optString("first_name", "").orEmpty()
                         val lastName = from?.optString("last_name", "").orEmpty()
