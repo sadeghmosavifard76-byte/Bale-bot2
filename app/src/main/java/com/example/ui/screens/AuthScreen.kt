@@ -20,10 +20,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CreditCard
-import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
@@ -118,7 +118,7 @@ fun AuthScreen(
                         .clip(MaterialTheme.shapes.large)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_leather_hero_1796491864075),
+                        painter = painterResource(id = R.drawable.img_bot_hero),
                         contentDescription = stringResource(id = R.string.cd_hero_banner),
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -138,13 +138,13 @@ fun AuthScreen(
                             .padding(18.dp)
                     ) {
                         Surface(
-                            color = MaterialTheme.colorScheme.secondary,
+                            color = MaterialTheme.colorScheme.tertiary,
                             shape = RoundedCornerShape(99.dp)
                         ) {
                             Text(
-                                text = "نسخه حرفه‌ای فروشگاه چرم طبیعی",
+                                text = "دستیار هوشمند مدیریت فروشگاه و ربات بله",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onTertiary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
@@ -240,7 +240,7 @@ fun AuthScreen(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Default.Login,
+                            imageVector = Icons.AutoMirrored.Filled.Login,
                             contentDescription = null,
                             modifier = Modifier.size(20.dp)
                         )

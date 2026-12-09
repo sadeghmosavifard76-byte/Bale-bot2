@@ -331,59 +331,7 @@ class OfflineFirstShopRepository(
         runCatching {
             val now = System.currentTimeMillis()
             val uid = currentUserId()
-            val starterProducts = listOf(
-                LeatherProductEntity(
-                    id = "seed_prod_briefcase",
-                    userId = uid,
-                    title = "کیف اداری دست‌دوز چرم گاوی کلاسیک",
-                    category = ProductCategory.BAGS_MEN.name,
-                    leatherType = LeatherType.COWHIDE.name,
-                    priceToman = 6_850_000L,
-                    stockCount = 7L,
-                    sizes = "۴۰×۳۰ سانتی‌متر (مناسب لپ‌تاپ ۱۵.۶)",
-                    colors = "عسلی کهنه، قهوه‌ای سوخته، مشکی",
-                    description = "چرم گاوی تمام‌رخ تبریز با یراق برنجی آنتیک، دوخت موم‌زده و گارانتی ۲۴ ماهه چرم و دوخت.",
-                    imageUrl = null,
-                    paymentUrl = null,
-                    featured = true,
-                    createdAt = now,
-                    updatedAt = now
-                ),
-                LeatherProductEntity(
-                    id = "seed_prod_oxford",
-                    userId = uid,
-                    title = "کفش آکسفورد مجلسی چرم طبیعی",
-                    category = ProductCategory.SHOES_FORMAL.name,
-                    leatherType = LeatherType.COWHIDE.name,
-                    priceToman = 5_400_000L,
-                    stockCount = 12L,
-                    sizes = "۴۰، ۴۱، ۴۲، ۴۳، ۴۴، ۴۵",
-                    colors = "قهوه‌ای گردویی، مشکی",
-                    description = "رویه چرم گاوی طبیعی، آستر کامل چرم بزی تنفس‌پذیر و کفی طبی ضدلغزش.",
-                    imageUrl = null,
-                    paymentUrl = null,
-                    featured = true,
-                    createdAt = now,
-                    updatedAt = now
-                ),
-                LeatherProductEntity(
-                    id = "seed_prod_shoulder",
-                    userId = uid,
-                    title = "کیف دوشی کلاسیک زنانه چرم بزی",
-                    category = ProductCategory.BAGS_WOMEN.name,
-                    leatherType = LeatherType.GOATSKIN.name,
-                    priceToman = 4_250_000L,
-                    stockCount = 9L,
-                    sizes = "۲۷×۲۰ سانتی‌متر",
-                    colors = "عسلی، زرشکی، شتری، مشکی",
-                    description = "سبک، لطیف و مقاوم؛ چرم بزی میلینگ طبیعی با قفل برنجی کلاسیک و بند قابل تنظیم.",
-                    imageUrl = null,
-                    paymentUrl = null,
-                    featured = true,
-                    createdAt = now,
-                    updatedAt = now
-                )
-            )
+            val starterProducts = StarterProductCatalog.buildRoomEntities(userId = uid, nowMs = now)
             val starterRules = listOf(
                 AutoReplyRuleEntity(
                     id = "seed_rule_warranty",

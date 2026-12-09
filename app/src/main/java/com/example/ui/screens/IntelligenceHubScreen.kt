@@ -58,6 +58,7 @@ import android.graphics.Bitmap
 import com.example.data.model.AiTrainingItem
 import com.example.data.model.AutoReplyRule
 import com.example.data.model.BotContact
+import com.example.data.model.BotSettings
 import com.example.data.model.ContentDraft
 import com.example.data.model.CrmCustomerThread
 import com.example.data.model.LeatherProduct
@@ -76,13 +77,17 @@ import com.example.ui.components.leatherStitchBorder
 /**
  * Tab 4 — Intelligence & Content Hub:
  * 0: AI Consultant + AI Knowledge Training
- * 1: Auto-Replies & Simulator
+ * 1: Auto-Replies, 5 Bazoyar Control Switches & Simulator
  * 2: Message Templates (Room table: message_templates)
- * 3: Content Studio (Coming Soon placeholder backed by content_drafts table)
+ * 3: Content Studio (AI Post + Poster + Drafts)
  */
 @Composable
 fun IntelligenceHubScreen(
     shopName: String,
+    botSettings: BotSettings = BotSettings(),
+    isLiveAutoResponderActive: Boolean = false,
+    onToggleLiveAutoResponder: (Boolean) -> Unit = {},
+    onUpdateAutoReplyToggles: (Boolean?, Boolean?, Boolean?, Boolean?) -> Unit = { _, _, _, _ -> },
     messages: List<AiChatMessage>,
     streamState: AiStreamState,
     contacts: List<BotContact>,
@@ -195,6 +200,10 @@ fun IntelligenceHubScreen(
                 )
                 1 -> AutoReplyScreen(
                     rules = rules,
+                    botSettings = botSettings,
+                    isLiveAutoResponderActive = isLiveAutoResponderActive,
+                    onToggleLiveAutoResponder = onToggleLiveAutoResponder,
+                    onUpdateAutoReplyToggles = onUpdateAutoReplyToggles,
                     onSaveRule = onSaveRule,
                     onToggleRule = onToggleRule,
                     onDeleteRule = onDeleteRule,

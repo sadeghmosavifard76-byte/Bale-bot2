@@ -14,8 +14,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
@@ -49,7 +49,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -122,7 +121,8 @@ fun BotSettingsDialog(
     onSave: (BotSettings, Boolean) -> Unit,
     onRegisterCommands: () -> Unit,
     onRefreshWebhook: () -> Unit,
-    onUpdateWebhook: (String) -> Unit
+    onUpdateWebhook: (String) -> Unit,
+    onTestGapGptConnection: (String, String, String, com.example.data.model.AiProvider, (Boolean, String) -> Unit) -> Unit = { _, _, _, _, _ -> }
 ) {
     var botToken by remember(initial) { mutableStateOf(initial.botToken) }
     var shopName by remember(initial) { mutableStateOf(initial.shopName) }
@@ -141,8 +141,25 @@ fun BotSettingsDialog(
     var aiAutoAssist by remember(initial) { mutableStateOf(initial.aiAutoAssistEnabled) }
     var autoVoiceReply by remember(initial) { mutableStateOf(initial.autoVoiceReplyEnabled) }
     var liveAutoPolling by remember(initial) { mutableStateOf(initial.liveAutoPollingEnabled) }
+    var aiProvider by remember(initial) { mutableStateOf(initial.aiProviderEnum()) }
     var geminiApiKey by remember(initial) { mutableStateOf(initial.geminiApiKey) }
     var aiPrimaryModel by remember(initial) { mutableStateOf(AiModelCatalog.resolveModelId(initial.aiPrimaryModel)) }
+    var gapGptApiKey by remember(initial) { mutableStateOf(initial.gapGptApiKey) }
+    var gapGptBaseUrl by remember(initial) {
+        mutableStateOf(
+            initial.gapGptBaseUrl.ifBlank {
+                initial.aiProviderEnum().defaultBaseUrl.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
+            }
+        )
+    }
+    var gapGptModel by remember(initial) {
+        mutableStateOf(
+            initial.gapGptModel.ifBlank {
+                initial.aiProviderEnum().defaultModel.ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
+            }
+        )
+    }
+    var gapGptTestStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var webhookUrl by remember(webhookStatus) { mutableStateOf(webhookStatus?.url.orEmpty()) }
 
     LaunchedEffect(initial.botToken) {
@@ -202,7 +219,7 @@ fun BotSettingsDialog(
                 )
 
                 Text(
-                    text = "مدل هوش مصنوعی (Firebase AI Logic):",
+                    text = "سرویس‌دهنده هوش مصنوعی:",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -211,31 +228,233 @@ fun BotSettingsDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    AiModelCatalog.SUPPORTED_MODELS.forEach { option ->
+                    com.example.data.model.AiProvider.entries.forEach { providerOption ->
                         FilterChip(
-                            selected = aiPrimaryModel == option.modelId,
-                            onClick = { aiPrimaryModel = option.modelId },
-                            label = { Text(option.modelId, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.testTag("ai_model_chip_${option.modelId}")
+                            selected = aiProvider == providerOption,
+                            onClick = {
+                                val prevProvider = aiProvider
+                                aiProvider = providerOption
+                                gapGptTestStatus = null
+                                if (providerOption.usesExternalApi) {
+                                    val knownDefaults = com.example.data.model.AiProvider.entries
+                                        .map { it.defaultBaseUrl }.filter { it.isNotBlank() } +
+                                        com.example.ai.GapGptModelCatalog.GAPGPT_BASE_URL_PRESETS.map { it.baseUrl } +
+                                        com.example.ai.GapGptModelCatalog.IRANIAN_GATEWAY_PRESETS.map { it.baseUrl }
+                                    if (gapGptBaseUrl.isBlank() ||
+                                        prevProvider != providerOption && knownDefaults.any { it.equals(gapGptBaseUrl.trim().trimEnd('/'), ignoreCase = true) }
+                                    ) {
+                                        gapGptBaseUrl = providerOption.defaultBaseUrl
+                                    }
+                                    val knownModels = com.example.data.model.AiProvider.entries.map { it.defaultModel } +
+                                        com.example.ai.GapGptModelCatalog.PRESET_MODELS.map { it.modelId } +
+                                        com.example.ai.GapGptModelCatalog.OPENAI_MODELS.map { it.modelId } +
+                                        com.example.ai.GapGptModelCatalog.CLAUDE_MODELS.map { it.modelId }
+                                    if (gapGptModel.isBlank() ||
+                                        prevProvider != providerOption && knownModels.any { it.equals(gapGptModel.trim(), ignoreCase = true) }
+                                    ) {
+                                        gapGptModel = providerOption.defaultModel
+                                    }
+                                }
+                            },
+                            label = { Text(providerOption.faLabel, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("ai_provider_chip_${providerOption.name.lowercase()}")
                         )
                     }
                 }
-                val selectedOption = AiModelCatalog.SUPPORTED_MODELS.firstOrNull { it.modelId == aiPrimaryModel }
-                if (selectedOption != null) {
+
+                if (aiProvider.usesExternalApi) {
+                    val providerDesc = when (aiProvider) {
+                        com.example.data.model.AiProvider.GAPGPT ->
+                            "اتصال مستقیم به GapGPT (مسیر /chat/completions با Authorization: Bearer و پاسخ از choices[0].message.content)."
+                        com.example.data.model.AiProvider.OPENAI_CHATGPT ->
+                            "اتصال مستقیم به ChatGPT / OpenAI API (مسیر /chat/completions با هدر Bearer)."
+                        com.example.data.model.AiProvider.ANTHROPIC_CLAUDE ->
+                            "اتصال مستقیم به Claude Anthropic (/messages با هدر x-api-key) یا پروکسی سازگار با OpenAI."
+                        else ->
+                            "سرویس‌های هوش مصنوعی ایرانی و بین‌المللی سازگار با OpenAI (آوال‌ای‌آی، گپ جی پی تی، لیارا، متیس یا هر آدرس HTTPS دلخواه)."
+                    }
                     Text(
-                        text = "${selectedOption.titleFa}: ${selectedOption.subtitleFa}",
+                        text = providerDesc,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
 
-                MaskedSecretField(
-                    value = geminiApiKey,
-                    onValueChange = { geminiApiKey = it },
-                    label = stringResource(R.string.settings_gemini_key_label),
-                    testTagName = "settings_gemini_api_key_input",
-                    extraHint = stringResource(R.string.settings_gemini_key_hint)
-                )
+                    if (aiProvider == com.example.data.model.AiProvider.GAPGPT) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            com.example.ai.GapGptModelCatalog.GAPGPT_BASE_URL_PRESETS.forEach { preset ->
+                                FilterChip(
+                                    selected = gapGptBaseUrl.trim().trimEnd('/').equals(preset.baseUrl, ignoreCase = true),
+                                    onClick = {
+                                        gapGptBaseUrl = preset.baseUrl
+                                        gapGptTestStatus = null
+                                    },
+                                    label = { Text(preset.titleFa, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    } else if (aiProvider == com.example.data.model.AiProvider.IRANIAN_OPENAI) {
+                        Text(
+                            text = "سرویس‌های آماده ایرانی (تک‌ضرب):",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            com.example.ai.GapGptModelCatalog.IRANIAN_GATEWAY_PRESETS.forEach { preset ->
+                                FilterChip(
+                                    selected = gapGptBaseUrl.trim().trimEnd('/').equals(preset.baseUrl, ignoreCase = true),
+                                    onClick = {
+                                        gapGptBaseUrl = preset.baseUrl
+                                        gapGptModel = preset.defaultModel
+                                        gapGptTestStatus = null
+                                    },
+                                    label = { Text(preset.titleFa, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("iranian_gateway_${preset.baseUrl.hashCode()}")
+                                )
+                            }
+                        }
+                    }
+
+                    val keyLabel = when (aiProvider) {
+                        com.example.data.model.AiProvider.GAPGPT -> "کلید API گپ جی پی تی (GapGPT)"
+                        com.example.data.model.AiProvider.OPENAI_CHATGPT -> "کلید API چت جی پی تی (OpenAI sk-...)"
+                        com.example.data.model.AiProvider.ANTHROPIC_CLAUDE -> "کلید API کلاد (sk-ant-...)"
+                        else -> "کلید API سرویس هوش مصنوعی"
+                    }
+                    val keyExtraHint = when (aiProvider) {
+                        com.example.data.model.AiProvider.GAPGPT ->
+                            "راهنما: وارد پنل gapgpt.app یا gapgpt.ir شوید ← بخش API Keys ← کلید جدید بسازید و اینجا وارد کنید (ذخیره پوشیده و رمزنگاری‌شده AES-256)."
+                        com.example.data.model.AiProvider.OPENAI_CHATGPT ->
+                            "کلید ساخته‌شده در platform.openai.com/api-keys را وارد کنید (ذخیره پوشیده و رمزنگاری‌شده AES-256)."
+                        com.example.data.model.AiProvider.ANTHROPIC_CLAUDE ->
+                            "کلید ساخته‌شده در console.anthropic.com (یا کلید سرویس واسط) را وارد کنید (ذخیره پوشیده و رمزنگاری‌شده AES-256)."
+                        else ->
+                            "کلید API سرویس انتخاب‌شده (مثلاً آوال‌ای‌آی، لیارا، متیس یا گپ جی پی تی) را وارد کنید (ذخیره رمزنگاری‌شده AES-256)."
+                    }
+                    MaskedSecretField(
+                        value = gapGptApiKey,
+                        onValueChange = {
+                            gapGptApiKey = it
+                            gapGptTestStatus = null
+                        },
+                        label = keyLabel,
+                        testTagName = "settings_gapgpt_api_key_input",
+                        extraHint = keyExtraHint
+                    )
+                    OutlinedTextField(
+                        value = gapGptBaseUrl,
+                        onValueChange = {
+                            gapGptBaseUrl = it
+                            gapGptTestStatus = null
+                        },
+                        label = { Text("آدرس پایه (Base URL) — قابل تغییر") },
+                        placeholder = { Text(aiProvider.defaultBaseUrl.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_gapgpt_base_url_input"),
+                        singleLine = true
+                    )
+                    Text(
+                        text = "مدل انتخابی (${aiProvider.faLabel}):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        com.example.ai.GapGptModelCatalog.modelsFor(aiProvider).forEach { opt ->
+                            FilterChip(
+                                selected = gapGptModel.equals(opt.modelId, ignoreCase = true),
+                                onClick = {
+                                    gapGptModel = opt.modelId
+                                    gapGptTestStatus = null
+                                },
+                                label = { Text(opt.modelId, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("gapgpt_model_chip_${opt.modelId}")
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = gapGptModel,
+                        onValueChange = { gapGptModel = it },
+                        label = { Text("نام دقیق مدل (پیش‌فرض: ${aiProvider.defaultModel})") },
+                        placeholder = { Text(aiProvider.defaultModel) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_gapgpt_model_input"),
+                        singleLine = true
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            gapGptTestStatus = null
+                            onTestGapGptConnection(gapGptBaseUrl, gapGptApiKey, gapGptModel, aiProvider) { ok, msg ->
+                                gapGptTestStatus = ok to msg
+                            }
+                        },
+                        enabled = gapGptApiKey.isNotBlank() && !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("test_gapgpt_connection_btn"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("تست اتصال به ${aiProvider.faLabel}")
+                    }
+                    gapGptTestStatus?.let { (ok, msg) ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "مدل هوش مصنوعی (Firebase AI Logic):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AiModelCatalog.SUPPORTED_MODELS.forEach { option ->
+                            FilterChip(
+                                selected = aiPrimaryModel == option.modelId,
+                                onClick = { aiPrimaryModel = option.modelId },
+                                label = { Text(option.modelId, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("ai_model_chip_${option.modelId}")
+                            )
+                        }
+                    }
+                    val selectedOption = AiModelCatalog.SUPPORTED_MODELS.firstOrNull { it.modelId == aiPrimaryModel }
+                    if (selectedOption != null) {
+                        Text(
+                            text = "${selectedOption.titleFa}: ${selectedOption.subtitleFa}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    MaskedSecretField(
+                        value = geminiApiKey,
+                        onValueChange = { geminiApiKey = it },
+                        label = stringResource(R.string.settings_gemini_key_label),
+                        testTagName = "settings_gemini_api_key_input",
+                        extraHint = stringResource(R.string.settings_gemini_key_hint)
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -386,7 +605,7 @@ fun BotSettingsDialog(
                     modifier = Modifier.fillMaxWidth().testTag("register_bale_commands_btn"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("ثبت ۶ دستور منوی فروشگاه (/catalog, /sizes, /pay…)")
                 }
@@ -422,7 +641,7 @@ fun BotSettingsDialog(
                     onSave(
                         initial.copy(
                             botToken = botToken.trim(),
-                            shopName = shopName.trim().ifBlank { "چرم‌سرای اصیل" },
+                            shopName = shopName.trim().ifBlank { "بازویار" },
                             paymentProviderToken = providerToken.trim(),
                             defaultCardOrGateway = defaultGateway.trim(),
                             cardNumber = cardNumber.trim(),
@@ -439,7 +658,15 @@ fun BotSettingsDialog(
                             autoVoiceReplyEnabled = autoVoiceReply,
                             liveAutoPollingEnabled = liveAutoPolling,
                             geminiApiKey = geminiApiKey.trim(),
-                            aiPrimaryModel = aiPrimaryModel
+                            aiPrimaryModel = aiPrimaryModel,
+                            aiProvider = aiProvider.name,
+                            gapGptApiKey = gapGptApiKey.trim(),
+                            gapGptBaseUrl = gapGptBaseUrl.trim().trimEnd('/').ifBlank {
+                                aiProvider.defaultBaseUrl.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
+                            },
+                            gapGptModel = gapGptModel.trim().ifBlank {
+                                aiProvider.defaultModel.ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
+                            }
                         ),
                         botToken.isNotBlank()
                     )

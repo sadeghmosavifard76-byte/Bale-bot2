@@ -1,13 +1,19 @@
 package com.example.di
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import com.example.ai.AiRequestConfig
+import com.example.ai.ChannelProductAiExtractor
 import com.example.ai.LeatherAiRepository
 import com.example.data.local.BotPreferencesRepository
 import com.example.data.local.CrmStore
+import com.example.data.local.PendingChannelProductStore
 import com.example.data.local.SecretStore
 import com.example.data.local.VoiceAudioHelper
 import com.example.data.local.database.CharmYarDatabase
 import com.example.data.model.AutoReplyRule
+import com.example.data.model.BaleChannelPost
 import com.example.data.model.BotSettings
 import com.example.data.model.IncomingBaleMessage
 import com.example.data.model.LeatherProduct
@@ -18,16 +24,19 @@ import com.example.data.repository.ShopRepository
 import com.example.service.BaleAutoResponderEngine
 import com.example.util.BackupManager
 import com.google.firebase.FirebaseApp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.Collections
 
 data class BaleSyncResult(
     val processedMessages: List<IncomingBaleMessage>,
     val ruleReplies: Int,
     val aiReplies: Int,
-    val lastAiError: String?
+    val lastAiError: String?,
+    val importedChannelDrafts: Int = 0
 )
 
 /**
@@ -56,6 +65,14 @@ class AppContainer(context: Context) {
 
     val aiRepository: LeatherAiRepository by lazy {
         LeatherAiRepository()
+    }
+
+    val pendingChannelProductStore: PendingChannelProductStore by lazy {
+        PendingChannelProductStore(appContext)
+    }
+
+    val channelProductAiExtractor: ChannelProductAiExtractor by lazy {
+        ChannelProductAiExtractor(aiRepository)
     }
 
     val crmStore: CrmStore by lazy {
@@ -113,7 +130,8 @@ class AppContainer(context: Context) {
             aiRepository = aiRepository,
             shopRepositoryProvider = { offlineFirstShopRepository },
             crmStore = crmStore,
-            voiceAudioHelper = voiceAudioHelper
+            voiceAudioHelper = voiceAudioHelper,
+            appContext = appContext
         )
     }
 
@@ -152,19 +170,21 @@ class AppContainer(context: Context) {
         val batch = batchRes.getOrElse { return Result.failure(it) }
         val updates = batch.messages
         val callbacks = batch.callbackQueries
+        val channelPosts = batch.channelPosts
 
         if (batch.nextOffset != null) {
             lastUpdateOffset = batch.nextOffset
             preferencesRepository.saveBaleOffset(batch.nextOffset)
         }
 
-        if (updates.isEmpty() && callbacks.isEmpty()) {
+        if (updates.isEmpty() && callbacks.isEmpty() && channelPosts.isEmpty()) {
             return Result.success(
                 BaleSyncResult(
                     processedMessages = emptyList(),
                     ruleReplies = 0,
                     aiReplies = 0,
-                    lastAiError = null
+                    lastAiError = null,
+                    importedChannelDrafts = 0
                 )
             )
         }
@@ -181,6 +201,7 @@ class AppContainer(context: Context) {
 
         var ruleReplies = 0
         var aiReplies = 0
+        var importedDrafts = 0
         var lastAiErr: String? = null
         val processed = mutableListOf<IncomingBaleMessage>()
 
@@ -188,6 +209,22 @@ class AppContainer(context: Context) {
             if (processedUpdateIds.add(cb.updateId) && autoRespondMatches) {
                 val handled = autoResponderEngine.handleCallbackQuery(cb, settings, products)
                 if (handled) ruleReplies++
+            }
+        }
+
+        if (settings.autoImportChannelProductsEnabled && channelPosts.isNotEmpty()) {
+            val configuredChannels = settings.sourceChannelList()
+            for (post in channelPosts.sortedBy { it.updateId }) {
+                if (!processedUpdateIds.add(post.updateId)) continue
+                val matches = if (configuredChannels.isEmpty()) {
+                    true
+                } else {
+                    channelProductAiExtractor.matchesConfiguredChannel(post, configuredChannels)
+                }
+                if (!matches) continue
+                if (ingestSingleChannelPost(post, token, settings)) {
+                    importedDrafts++
+                }
             }
         }
 
@@ -218,8 +255,60 @@ class AppContainer(context: Context) {
                 processedMessages = processed,
                 ruleReplies = ruleReplies,
                 aiReplies = aiReplies,
-                lastAiError = lastAiErr
+                lastAiError = lastAiErr,
+                importedChannelDrafts = importedDrafts
             )
         )
+    }
+
+    private suspend fun ingestSingleChannelPost(
+        post: BaleChannelPost,
+        token: String,
+        settings: BotSettings
+    ): Boolean {
+        if (pendingChannelProductStore.hasSeenPost(post.chatId, post.messageId)) {
+            return false
+        }
+        var localPhotoUri: String? = null
+        var photoBitmap: android.graphics.Bitmap? = null
+        val photoFileId = post.photoFileId
+        if (!photoFileId.isNullOrBlank()) {
+            val dl = baleService.downloadFileBytes(token = token, fileId = photoFileId).toKotlinResult().getOrNull()
+            if (dl != null && dl.isNotEmpty()) {
+                val savedFile = withContext(Dispatchers.IO) {
+                    voiceAudioHelper.saveDownloadedMedia(
+                        prefix = "bale_ch_${post.messageId}",
+                        extension = "jpg",
+                        bytes = dl
+                    )
+                }
+                if (savedFile != null) {
+                    localPhotoUri = Uri.fromFile(savedFile).toString()
+                }
+                photoBitmap = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        BitmapFactory.decodeByteArray(dl, 0, dl.size, opts)
+                    }.getOrNull()
+                }
+            }
+        }
+
+        val draft = channelProductAiExtractor.extractProductDraft(
+            post = post,
+            shopName = settings.shopName,
+            aiConfig = AiRequestConfig.fromSettings(settings),
+            localPhotoUri = localPhotoUri,
+            attachedBitmap = photoBitmap,
+            forceIncludeAsProduct = false
+        )
+
+        return if (draft != null) {
+            pendingChannelProductStore.upsertPending(draft)
+            true
+        } else {
+            pendingChannelProductStore.markPostSeen(post.chatId, post.messageId)
+            false
+        }
     }
 }

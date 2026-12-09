@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <!-- Exclude all SharedPreferences (including AES-256-GCM SecretStore tokens & card data) -->
     <exclude domain="sharedpref" path="." />
+    <exclude domain="sharedpref" path="charmyar_isolated_secrets.xml" />
+    <!-- Exclude all Room SQLite databases -->
     <exclude domain="database" path="." />
+    <!-- Exclude Preferences DataStore, legacy stores, and private customer media -->
     <exclude domain="file" path="datastore/" />
+    <exclude domain="file" path="charmyar_media/" />
     <exclude domain="file" path="charmyar_local_store.json" />
     <exclude domain="file" path="charmyar_crm_v2.json" />
 </full-backup-content>

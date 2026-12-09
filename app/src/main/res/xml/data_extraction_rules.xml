@@ -2,14 +2,20 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="charmyar_isolated_secrets.xml" />
         <exclude domain="database" path="." />
         <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="charmyar_media/" />
         <exclude domain="file" path="charmyar_local_store.json" />
         <exclude domain="file" path="charmyar_crm_v2.json" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="charmyar_isolated_secrets.xml" />
         <exclude domain="database" path="." />
         <exclude domain="file" path="datastore/" />
+        <exclude domain="file" path="charmyar_media/" />
+        <exclude domain="file" path="charmyar_local_store.json" />
+        <exclude domain="file" path="charmyar_crm_v2.json" />
     </device-transfer>
 </data-extraction-rules>

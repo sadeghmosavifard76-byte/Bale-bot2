@@ -33,86 +33,92 @@ data class AtelierColors(
     val onBannerSubtitle: Color,
     val onBannerMuted: Color,
     val goldIconTint: Color,
-    val success: Color
+    val success: Color,
+    val navBadgeRed: Color
 )
 
-private val DefaultAtelierColors = AtelierColors(
-    bannerGradientStart = AtelierBannerStart,
-    bannerGradientEnd = AtelierBannerEnd,
-    scrimTop = AtelierScrimTop,
-    scrimBottom = AtelierScrimBottom,
-    scrimAuthBottom = AtelierScrimAuthBottom,
-    scrimPill = AtelierScrimPill,
-    goldSpotlight = AtelierGoldSpotlight,
-    goldGrain = AtelierGoldGrain,
-    stitchGoldStrong = AtelierStitchGoldStrong,
-    stitchGoldSoft = AtelierStitchGoldSoft,
-    medallionStart = BrassGoldBright,
-    medallionEnd = LeatherCognac,
-    badgeBg = AtelierGoldSpotlight,
-    badgeText = AtelierBadgeGoldText,
-    onBannerTitle = AtelierOnDarkBanner,
-    onBannerSubtitle = AtelierBannerSubtitle,
-    onBannerMuted = AtelierBannerMuted,
-    goldIconTint = AtelierGoldIconTint,
-    success = SuccessEmerald
+private val LightBazoyarExtendedColors = AtelierColors(
+    bannerGradientStart = BazoyarHeroStart,
+    bannerGradientEnd = BazoyarHeroEnd,
+    scrimTop = BazoyarScrimTop,
+    scrimBottom = BazoyarScrimBottom,
+    scrimAuthBottom = BazoyarScrimAuthBottom,
+    scrimPill = BazoyarScrimPill,
+    goldSpotlight = BazoyarGoldSpotlight,
+    goldGrain = BazoyarTealGrain,
+    stitchGoldStrong = BazoyarBorderHighlight,
+    stitchGoldSoft = BazoyarBorderSoft,
+    medallionStart = SaffronGoldDark,
+    medallionEnd = EmeraldPrimaryLight,
+    badgeBg = BazoyarGoldSpotlight,
+    badgeText = BazoyarBadgeGoldText,
+    onBannerTitle = BazoyarOnDarkBanner,
+    onBannerSubtitle = BazoyarBannerSubtitle,
+    onBannerMuted = BazoyarBannerMuted,
+    goldIconTint = BazoyarGoldIconTint,
+    success = OnlineGreenLight,
+    navBadgeRed = BazoyarBadgeRed
 )
 
-val LocalAtelierColors = staticCompositionLocalOf { DefaultAtelierColors }
+private val DarkBazoyarExtendedColors = LightBazoyarExtendedColors.copy(
+    success = OnlineGreenDark
+)
+
+val LocalAtelierColors = staticCompositionLocalOf { LightBazoyarExtendedColors }
 
 val MaterialTheme.atelierColors: AtelierColors
     @Composable
     @ReadOnlyComposable
     get() = LocalAtelierColors.current
 
-private val LightLeatherColors = lightColorScheme(
-    primary = LeatherCognac,
-    onPrimary = AtelierOnDarkBanner,
-    primaryContainer = LeatherSandContainer,
-    onPrimaryContainer = OnLeatherSandContainer,
-    secondary = AntiqueBrass,
-    onSecondary = AtelierOnDarkBanner,
-    secondaryContainer = BrassContainer,
-    onSecondaryContainer = OnBrassContainer,
-    tertiary = BaleTeal,
-    onTertiary = AtelierOnDarkBanner,
-    tertiaryContainer = BaleTealContainer,
-    onTertiaryContainer = OnBaleTealContainer,
-    background = ParchmentBg,
-    onBackground = EspressoInk,
-    surface = AlabasterSurface,
-    onSurface = EspressoInk,
-    surfaceVariant = WarmLinenSurface,
-    onSurfaceVariant = WalnutMuted,
-    outline = LeatherBorder,
-    outlineVariant = LeatherBorderSubtle,
-    error = ErrorCrimson,
+private val LightBazoyarColors = lightColorScheme(
+    primary = EmeraldPrimaryLight,
+    onPrimary = BazoyarOnDarkBanner,
+    primaryContainer = EmeraldPrimaryContainerLight,
+    onPrimaryContainer = OnEmeraldPrimaryContainerLight,
+    secondary = EmeraldSecondaryLight,
+    onSecondary = BazoyarOnDarkBanner,
+    secondaryContainer = EmeraldSecondaryContainerLight,
+    onSecondaryContainer = OnEmeraldSecondaryContainerLight,
+    tertiary = SaffronGoldLight,
+    onTertiary = BazoyarOnDarkBanner,
+    tertiaryContainer = SaffronGoldContainerLight,
+    onTertiaryContainer = OnSaffronGoldContainerLight,
+    background = EmeraldBgLight,
+    onBackground = EmeraldInkLight,
+    surface = EmeraldSurfaceLight,
+    onSurface = EmeraldInkLight,
+    surfaceVariant = EmeraldSurfaceVariantLight,
+    onSurfaceVariant = EmeraldMutedLight,
+    outline = EmeraldOutlineLight,
+    outlineVariant = EmeraldOutlineVariantLight,
+    error = ErrorLight,
     errorContainer = ErrorContainerLight
 )
 
-private val DarkLeatherColors = darkColorScheme(
-    primary = DarkCognacLight,
-    onPrimary = DarkOnPrimary,
-    primaryContainer = DarkCognacContainer,
-    onPrimaryContainer = LeatherSandContainer,
-    secondary = DarkGoldAccent,
-    onSecondary = DarkOnSecondary,
-    secondaryContainer = DarkGoldContainer,
-    onSecondaryContainer = BrassContainer,
-    tertiary = DarkTealAccent,
-    onTertiary = DarkOnTertiary,
-    tertiaryContainer = DarkTealContainer,
-    onTertiaryContainer = BaleTealContainer,
-    background = DarkEspressoBg,
-    onBackground = DarkParchmentText,
-    surface = DarkMahoganySurface,
-    onSurface = DarkParchmentText,
-    surfaceVariant = DarkMahoganyHigh,
-    onSurfaceVariant = DarkWarmMuted,
-    outline = DarkLeatherBorder,
-    outlineVariant = DarkOutlineVariant,
-    error = DarkErrorRed,
-    errorContainer = DarkErrorContainer
+private val DarkBazoyarColors = darkColorScheme(
+    primary = EmeraldPrimaryDark,
+    onPrimary = OnEmeraldPrimaryDark,
+    primaryContainer = EmeraldPrimaryContainerDark,
+    onPrimaryContainer = OnEmeraldPrimaryContainerDark,
+    secondary = EmeraldSecondaryDark,
+    onSecondary = OnEmeraldSecondaryDark,
+    secondaryContainer = EmeraldSecondaryContainerDark,
+    onSecondaryContainer = OnEmeraldSecondaryContainerDark,
+    tertiary = SaffronGoldDark,
+    onTertiary = OnSaffronGoldDark,
+    tertiaryContainer = SaffronGoldContainerDark,
+    onTertiaryContainer = OnSaffronGoldContainerDark,
+    background = EmeraldBgDark,
+    onBackground = EmeraldInkDark,
+    surface = EmeraldSurfaceDark,
+    onSurface = EmeraldInkDark,
+    surfaceVariant = EmeraldSurfaceVariantDark,
+    onSurfaceVariant = EmeraldMutedDark,
+    outline = EmeraldOutlineDark,
+    outlineVariant = EmeraldOutlineVariantDark,
+    error = ErrorDark,
+    errorContainer = ErrorContainerDark
 )
 
 @Composable
@@ -120,10 +126,11 @@ fun CharmYarTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) DarkLeatherColors else LightLeatherColors
+    val colorScheme = if (darkTheme) DarkBazoyarColors else LightBazoyarColors
+    val extendedColors = if (darkTheme) DarkBazoyarExtendedColors else LightBazoyarExtendedColors
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Rtl,
-        LocalAtelierColors provides DefaultAtelierColors
+        LocalAtelierColors provides extendedColors
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

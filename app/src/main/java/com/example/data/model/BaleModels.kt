@@ -115,17 +115,111 @@ data class BaleCallbackQuery(
     val messageId: Long
 )
 
+data class BaleChannelPost(
+    val updateId: Long,
+    val messageId: Long,
+    val chatId: String,
+    val channelUsername: String = "",
+    val channelTitle: String = "",
+    val text: String = "",
+    val photoFileId: String? = null,
+    val photoDownloadUrl: String? = null,
+    val dateEpochSeconds: Long = 0L
+)
+
+data class PendingChannelProduct(
+    val id: String,
+    val sourceChannelId: String = "",
+    val sourceChannelUsername: String = "",
+    val sourceChannelTitle: String = "",
+    val sourceMessageId: Long = 0L,
+    val rawPostText: String = "",
+    val title: String = "",
+    val category: String = ProductCategory.BAGS_MEN.name,
+    val leatherType: String = LeatherType.COWHIDE.name,
+    val priceToman: Long = 0L,
+    val stockCount: Long = 5L,
+    val sizes: String = "",
+    val colors: String = "",
+    val description: String = "",
+    val imageUrl: String? = null,
+    val paymentUrl: String? = null,
+    val aiCompleted: Boolean = false,
+    val aiConfidence: Int = 70,
+    val aiNote: String = "",
+    val capturedAtEpochMs: Long = System.currentTimeMillis()
+) {
+    fun categoryEnum(): ProductCategory = ProductCategory.fromRaw(category)
+    fun leatherTypeEnum(): LeatherType = LeatherType.fromRaw(leatherType)
+
+    fun toLeatherProduct(): LeatherProduct = LeatherProduct(
+        id = "",
+        title = title.trim().ifBlank { "محصول واردشده از کانال بله" },
+        category = categoryEnum().name,
+        leatherType = leatherTypeEnum().name,
+        priceToman = priceToman.coerceAtLeast(0L),
+        stockCount = stockCount.coerceAtLeast(0L),
+        sizes = sizes.trim(),
+        colors = colors.trim(),
+        description = description.trim(),
+        imageUrl = imageUrl?.takeIf { it.isNotBlank() },
+        paymentUrl = paymentUrl?.takeIf { it.isNotBlank() },
+        featured = false
+    )
+}
+
 data class BaleUpdatesBatch(
     val messages: List<IncomingBaleMessage>,
     val callbackQueries: List<BaleCallbackQuery>,
+    val channelPosts: List<BaleChannelPost> = emptyList(),
     val nextOffset: Long?
 )
+
+enum class AiProvider(
+    val faLabel: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String
+) {
+    FIREBASE_GEMINI(
+        faLabel = "Gemini (Firebase)",
+        defaultBaseUrl = "",
+        defaultModel = "gemini-4-hydrogen"
+    ),
+    GAPGPT(
+        faLabel = "GapGPT (گپ جی پی تی)",
+        defaultBaseUrl = "https://api.gapgpt.app/v1",
+        defaultModel = "gpt-4o"
+    ),
+    OPENAI_CHATGPT(
+        faLabel = "ChatGPT (OpenAI)",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultModel = "gpt-4o"
+    ),
+    ANTHROPIC_CLAUDE(
+        faLabel = "Claude (Anthropic)",
+        defaultBaseUrl = "https://api.anthropic.com/v1",
+        defaultModel = "claude-sonnet-4-20250514"
+    ),
+    IRANIAN_OPENAI(
+        faLabel = "هوش مصنوعی ایرانی / دلخواه",
+        defaultBaseUrl = "https://api.avalai.ir/v1",
+        defaultModel = "gpt-4o-mini"
+    );
+
+    val usesExternalApi: Boolean
+        get() = this != FIREBASE_GEMINI
+
+    companion object {
+        fun fromRaw(raw: String?): AiProvider =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: FIREBASE_GEMINI
+    }
+}
 
 data class BotSettings(
     val botToken: String = "",
     val botUsername: String = "",
     val botDisplayName: String = "",
-    val shopName: String = "چرم‌سرای اصیل",
+    val shopName: String = "بازویار",
     val paymentProviderToken: String = "",
     val defaultCardOrGateway: String = "",
     val cardNumber: String = "",
@@ -137,14 +231,56 @@ data class BotSettings(
     val idpayApiKey: String = "",
     val zarinpalManualUrl: String = "",
     val idpayManualUrl: String = "",
-    val welcomeMessage: String = "سلام! به فروشگاه کیف، کفش و محصولات چرم طبیعی خوش آمدید. برای دریافت کاتالوگ، مشاوره سایز یا لینک پرداخت پیام بدهید.",
+    val welcomeMessage: String = "سلام! به فروشگاه محصولات چرم طبیعی خوش آمدید. برای دریافت کاتالوگ، مشاوره سایز یا لینک پرداخت پیام بدهید.",
     val aiAutoAssistEnabled: Boolean = true,
     val autoVoiceReplyEnabled: Boolean = false,
     val liveAutoPollingEnabled: Boolean = false,
+    val customRulesEnabled: Boolean = true,
+    val smartCatalogPhotoReplyEnabled: Boolean = true,
+    val inlineButtonsEnabled: Boolean = true,
+    val autoSendPaymentInfoEnabled: Boolean = true,
+    val websiteApiUrl: String = "",
+    val websiteApiKey: String = "",
+    val websiteApiSecret: String = "",
+    val productSourceChannels: String = "",
+    val autoImportChannelProductsEnabled: Boolean = true,
     val geminiApiKey: String = "",
     val aiPrimaryModel: String = "gemini-4-hydrogen",
+    val aiProvider: String = AiProvider.FIREBASE_GEMINI.name,
+    val gapGptApiKey: String = "",
+    val gapGptBaseUrl: String = DEFAULT_GAPGPT_BASE_URL,
+    val gapGptModel: String = DEFAULT_GAPGPT_MODEL,
     val broadcastRateLimitMs: Long = 500L
 ) {
     val isConfigured: Boolean
         get() = botToken.isNotBlank()
+
+    fun aiProviderEnum(): AiProvider = AiProvider.fromRaw(aiProvider)
+
+    fun activeAiModelLabel(): String = when (aiProviderEnum()) {
+        AiProvider.FIREBASE_GEMINI -> aiPrimaryModel.ifBlank { AiProvider.FIREBASE_GEMINI.defaultModel }
+        else -> gapGptModel.ifBlank { aiProviderEnum().defaultModel }
+    }
+
+    fun isAiReady(): Boolean = when (aiProviderEnum()) {
+        AiProvider.FIREBASE_GEMINI -> true
+        else -> gapGptApiKey.isNotBlank()
+    }
+
+    fun sourceChannelList(): List<String> = productSourceChannels
+        .split(",", "،", "\n", " ")
+        .map { raw ->
+            raw.trim()
+                .removePrefix("https://ble.ir/")
+                .removePrefix("http://ble.ir/")
+                .removePrefix("ble.ir/")
+                .trimEnd('/')
+        }
+        .filter { it.isNotBlank() }
+        .distinct()
+
+    companion object {
+        const val DEFAULT_GAPGPT_BASE_URL = "https://api.gapgpt.app/v1"
+        const val DEFAULT_GAPGPT_MODEL = "gpt-4o"
+    }
 }

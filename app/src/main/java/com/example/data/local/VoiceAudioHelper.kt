@@ -149,6 +149,10 @@ class VoiceAudioHelper(private val appContext: Context) {
         val safeExt = extension.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "ogg" }
         val safePrefix = prefix.replace(Regex("[^a-zA-Z0-9_-]"), "").take(24).ifBlank { "media" }
         val target = File(downloadsDir, "${safePrefix}_${System.currentTimeMillis()}.$safeExt")
+        val canonicalBase = downloadsDir.canonicalPath + File.separator
+        require(target.canonicalPath.startsWith(canonicalBase)) {
+            "Media target escaped internal downloads directory"
+        }
         target.writeBytes(bytes)
         return target
     }
@@ -282,11 +286,13 @@ class VoiceAudioHelper(private val appContext: Context) {
             tts = TextToSpeech(appContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     val engine = tts
-                    val faResult = engine?.setLanguage(Locale("fa", "IR"))
-                    if (faResult == TextToSpeech.LANG_MISSING_DATA || faResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        engine?.setLanguage(Locale.getDefault())
+                    if (engine != null) {
+                        val faResult = engine.setLanguage(Locale.forLanguageTag("fa-IR"))
+                        if (faResult == TextToSpeech.LANG_MISSING_DATA || faResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            engine.setLanguage(Locale.getDefault())
+                        }
+                        engine.setSpeechRate(0.95f)
                     }
-                    engine?.setSpeechRate(0.95f)
                     ttsReadyDeferred.complete(true)
                 } else {
                     ttsReadyDeferred.complete(false)

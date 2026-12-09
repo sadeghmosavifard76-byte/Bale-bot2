@@ -143,6 +143,7 @@ class SmartCustomerResponder(
         singleCustomerHistory: String,
         primaryModelName: String,
         customApiKey: String = "",
+        aiConfig: AiRequestConfig? = null,
         incomingAudioBytes: ByteArray? = null,
         incomingAudioMimeType: String = "audio/ogg"
     ): Result<SmartResponderResult> {
@@ -185,7 +186,8 @@ class SmartCustomerResponder(
                 primaryModelName = primaryModelName,
                 customApiKey = customApiKey,
                 audioBytes = incomingAudioBytes,
-                audioMimeType = incomingAudioMimeType
+                audioMimeType = incomingAudioMimeType,
+                aiConfig = aiConfig
             )
         }
 

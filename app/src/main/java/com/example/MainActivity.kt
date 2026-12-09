@@ -30,8 +30,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -51,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -85,6 +88,7 @@ import com.example.ui.screens.FinanceAndSettingsScreen
 import com.example.ui.screens.HtmlExportDialog
 import com.example.ui.screens.IntelligenceHubScreen
 import com.example.ui.theme.CharmYarTheme
+import com.example.ui.theme.atelierColors
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -270,6 +274,7 @@ private fun AuthenticatedBotWorkspace(
     val studioPostState by viewModel.studioPostState.collectAsStateWithLifecycle()
     val studioImageState by viewModel.studioImageState.collectAsStateWithLifecycle()
     val crmThreads by viewModel.crmThreads.collectAsStateWithLifecycle()
+    val pendingChannelProducts by viewModel.pendingChannelProducts.collectAsStateWithLifecycle()
     val customerAnalysisMap by viewModel.customerAnalysisMap.collectAsStateWithLifecycle()
     val isLiveAutoResponderActive by viewModel.isLiveAutoResponderActive.collectAsStateWithLifecycle()
     val pollingServiceState by viewModel.pollingServiceState.collectAsStateWithLifecycle()
@@ -334,7 +339,7 @@ private fun AuthenticatedBotWorkspace(
     val badgeCountFor: (AppRoute) -> Int = { route ->
         when (route) {
             AppRoute.Dashboard -> 0
-            AppRoute.Catalog -> products.size
+            AppRoute.Catalog -> pendingChannelProducts.size.takeIf { it > 0 } ?: products.size
             AppRoute.Messaging -> crmThreads.count { it.isUnread }.takeIf { it > 0 } ?: crmThreads.size
             AppRoute.Intelligence -> autoReplies.count { it.active }
             AppRoute.FinanceSettings -> paymentLinks.count { it.statusEnum() == PaymentStatus.PENDING }
@@ -415,6 +420,13 @@ private fun AuthenticatedBotWorkspace(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 modifier = Modifier.testTag(dest.testTag)
                             )
                         }
@@ -448,6 +460,13 @@ private fun AuthenticatedBotWorkspace(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 modifier = Modifier.testTag(dest.testTag)
                             )
                         }
@@ -483,9 +502,22 @@ private fun AuthenticatedBotWorkspace(
                                 broadcasts = broadcasts,
                                 contacts = contacts,
                                 crmThreads = crmThreads,
+                                pendingChannelProductsCount = pendingChannelProducts.size,
                                 isLiveAutoResponderActive = isLiveAutoResponderActive,
                                 isBusy = isBusy,
                                 onToggleLiveAutoResponder = toggleLivePollingWithPermission,
+                                onToggleBotModule = { aiAuto, autoVoice, customRules, smartPhoto, inlineBtns, autoPay, autoChannel ->
+                                    viewModel.toggleBotModuleStatus(
+                                        aiAutoAssistEnabled = aiAuto,
+                                        autoVoiceReplyEnabled = autoVoice,
+                                        customRulesEnabled = customRules,
+                                        smartCatalogPhotoReplyEnabled = smartPhoto,
+                                        inlineButtonsEnabled = inlineBtns,
+                                        autoSendPaymentInfoEnabled = autoPay,
+                                        autoImportChannelProductsEnabled = autoChannel
+                                    )
+                                },
+                                onFetchUpdatesNow = { viewModel.fetchBaleUpdates(autoRespondMatches = true) },
                                 onOpenSettings = { showSettingsDialog = true },
                                 onOpenHtmlExport = {
                                     exportedHtml = viewModel.buildHtmlReport()
@@ -509,13 +541,41 @@ private fun AuthenticatedBotWorkspace(
                                 is DataState.Success -> CatalogScreen(
                                     products = state.data,
                                     contacts = contacts,
+                                    pendingChannelProducts = pendingChannelProducts,
+                                    productSourceChannelsRaw = botSettings.productSourceChannels,
+                                    configuredSourceChannels = botSettings.sourceChannelList(),
+                                    autoImportChannelProductsEnabled = botSettings.autoImportChannelProductsEnabled,
                                     generatedCaption = generatedCaption,
                                     isBusy = isBusy,
+                                    websiteApiUrl = botSettings.websiteApiUrl,
+                                    hasWebsiteApiKey = botSettings.websiteApiKey.isNotBlank(),
                                     onSaveProduct = { viewModel.saveProduct(it) },
                                     onDeleteProduct = { viewModel.deleteProduct(it) },
                                     onGenerateCaption = { viewModel.generateCaptionForProduct(it) },
                                     onClearCaption = { viewModel.clearGeneratedCaption() },
-                                    onSendToBale = { prod, chatId -> viewModel.sendProductCardToBale(prod, chatId) }
+                                    onSendToBale = { prod, chatId -> viewModel.sendProductCardToBale(prod, chatId) },
+                                    onSyncWebsiteApi = { url, key, secret ->
+                                        viewModel.syncCatalogFromWebsiteApi(url, key, secret)
+                                    },
+                                    onAttachProductPhoto = { prod, uri ->
+                                        viewModel.attachProductPhotoFromUri(prod, uri)
+                                    },
+                                    onSeedSampleProducts = { viewModel.seedStarterTemplates() },
+                                    onSaveProductSourceChannels = { raw, enabled ->
+                                        viewModel.saveProductSourceChannels(raw, enabled)
+                                    },
+                                    onVerifyBaleChannel = { ch, cb ->
+                                        viewModel.verifyBaleChannelAccess(ch, cb)
+                                    },
+                                    onScanBaleChannelsNow = { viewModel.scanBaleChannelsForProducts() },
+                                    onExtractFromChannelPost = { ch, text, uri ->
+                                        viewModel.extractProductFromPastedChannelPost(ch, text, uri)
+                                    },
+                                    onApprovePendingProduct = { draft, edited ->
+                                        viewModel.approvePendingChannelProduct(draft, edited)
+                                    },
+                                    onApproveAllPendingProducts = { viewModel.approveAllPendingChannelProducts() },
+                                    onRejectPendingProduct = { viewModel.rejectPendingChannelProduct(it) }
                                 )
                             }
                         }
@@ -572,6 +632,17 @@ private fun AuthenticatedBotWorkspace(
                         composable(AppRoute.Intelligence.route) {
                             IntelligenceHubScreen(
                                 shopName = botSettings.shopName,
+                                botSettings = botSettings,
+                                isLiveAutoResponderActive = isLiveAutoResponderActive,
+                                onToggleLiveAutoResponder = toggleLivePollingWithPermission,
+                                onUpdateAutoReplyToggles = { custom, catalog, buttons, payment ->
+                                    viewModel.updateAutoReplyBehaviorToggles(
+                                        customRulesEnabled = custom,
+                                        smartCatalogPhotoReplyEnabled = catalog,
+                                        inlineButtonsEnabled = buttons,
+                                        autoSendPaymentInfoEnabled = payment
+                                    )
+                                },
                                 messages = aiMessages,
                                 streamState = aiStreamState,
                                 contacts = contacts,
@@ -678,7 +749,10 @@ private fun AuthenticatedBotWorkspace(
             onSave = { updated, verify -> viewModel.saveBotSettings(updated, verify) },
             onRegisterCommands = { viewModel.registerDefaultBaleCommands() },
             onRefreshWebhook = { viewModel.refreshWebhookInfo() },
-            onUpdateWebhook = { url -> viewModel.updateWebhook(url) }
+            onUpdateWebhook = { url -> viewModel.updateWebhook(url) },
+            onTestGapGptConnection = { url, key, model, provider, cb ->
+                viewModel.testGapGptConnection(url, key, model, provider, cb)
+            }
         )
     }
 
@@ -699,16 +773,18 @@ private fun NavTabIconWithBadge(
     count: Int
 ) {
     val label = stringResource(dest.labelRes)
+    val badgeRed = MaterialTheme.atelierColors.navBadgeRed
     if (count > 0) {
         BadgedBox(
             badge = {
                 Badge(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary
+                    containerColor = badgeRed,
+                    contentColor = Color.White
                 ) {
                     Text(
                         text = if (count > 99) "99+" else count.toString(),
-                        style = MaterialTheme.typography.labelSmall
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }

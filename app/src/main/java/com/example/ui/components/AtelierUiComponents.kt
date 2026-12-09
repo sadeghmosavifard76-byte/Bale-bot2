@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -52,37 +51,23 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.theme.atelierColors
 
 /**
- * Custom Canvas saddle-stitch leather border giving cards an authentic handcrafted leather look.
+ * Subtle clean rounded outline border matching the Bazoyar card design system.
  */
 fun Modifier.leatherStitchBorder(
-    cornerRadius: Dp = 20.dp,
-    inset: Dp = 5.dp,
+    cornerRadius: Dp = 18.dp,
+    inset: Dp = 0.dp,
     stitchColor: Color? = null
 ): Modifier = composed {
-    val resolvedColor = stitchColor ?: MaterialTheme.colorScheme.secondary.copy(alpha = 0.38f)
-    this.drawBehind {
-        val insetPx = inset.toPx()
-        val radiusPx = (cornerRadius - inset).coerceAtLeast(4.dp).toPx()
-        val dash = 5.dp.toPx()
-        val gap = 4.dp.toPx()
-        drawRoundRect(
-            color = resolvedColor,
-            topLeft = Offset(insetPx, insetPx),
-            size = Size(
-                width = (size.width - insetPx * 2f).coerceAtLeast(1f),
-                height = (size.height - insetPx * 2f).coerceAtLeast(1f)
-            ),
-            cornerRadius = CornerRadius(radiusPx, radiusPx),
-            style = Stroke(
-                width = 1.1.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, gap), 0f)
-            )
-        )
-    }
+    val resolvedColor = stitchColor ?: MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    this.border(
+        width = 1.dp,
+        color = resolvedColor,
+        shape = RoundedCornerShape(cornerRadius)
+    )
 }
 
 /**
- * Subtle geometric Persian-atelier leather sheen drawn behind hero banners and headers
+ * Subtle emerald-teal circuit sheen drawn behind hero banners and headers
  * using theme tokens only (no hardcoded hex values).
  */
 fun Modifier.atelierLeatherBackdrop(
@@ -105,21 +90,21 @@ fun Modifier.atelierLeatherBackdrop(
             radius = size.maxDimension * 0.65f
         )
     )
-    val step = 28.dp.toPx()
+    val step = 30.dp.toPx()
     var x = -size.height
     while (x < size.width + size.height) {
         drawLine(
             color = grainColor,
             start = Offset(x, 0f),
             end = Offset(x + size.height, size.height),
-            strokeWidth = 0.8.dp.toPx()
+            strokeWidth = 0.7.dp.toPx()
         )
         x += step
     }
 }
 
 /**
- * HeroBanner — Editorial leather-atelier gradient banner with golden saddle-stitch border.
+ * HeroBanner — Bazoyar emerald-teal gradient banner (#072629 -> #0D5C54) with subtle border.
  */
 @Composable
 fun HeroBanner(
@@ -142,7 +127,7 @@ fun HeroBanner(
                 spotlightColor = atelier.goldSpotlight,
                 grainColor = atelier.goldGrain
             )
-            .leatherStitchBorder(cornerRadius = 26.dp, stitchColor = atelier.stitchGoldSoft)
+            .border(1.dp, atelier.stitchGoldSoft, shape)
             .padding(16.dp)
     ) {
         Row(
@@ -157,8 +142,8 @@ fun HeroBanner(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(
                             Brush.linearGradient(
                                 listOf(atelier.medallionStart, atelier.medallionEnd)
@@ -224,7 +209,7 @@ fun AtelierBannerHeader(
 ) = HeroBanner(badge, title, subtitle, icon, modifier, trailing)
 
 /**
- * KpiCard — Medallion KPI metric tile using theme colorScheme & medium 20dp shape.
+ * KpiCard — Bazoyar stat card with thin border and colored rounded-square icon box.
  */
 @Composable
 fun KpiCard(
@@ -239,23 +224,23 @@ fun KpiCard(
     Surface(
         modifier = modifier
             .clip(shape)
-            .border(1.dp, accent.copy(alpha = 0.28f), shape)
-            .leatherStitchBorder(cornerRadius = 20.dp, stitchColor = accent.copy(alpha = 0.22f)),
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), shape),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp
+        tonalElevation = 1.dp
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(accent.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -266,12 +251,14 @@ fun KpiCard(
                         modifier = Modifier.size(18.dp)
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
             }
             Text(
@@ -285,7 +272,7 @@ fun KpiCard(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = accent,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -503,66 +490,6 @@ fun AtelierErrorState(
                     Text("تلاش مجدد")
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun ComingSoonPlaceholderCard(
-    title: String,
-    description: String,
-    badgeLabel: String = "به‌زودی",
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .leatherStitchBorder(cornerRadius = 20.dp),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(99.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.HourglassTop,
-                        contentDescription = badgeLabel,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = badgeLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
         }
     }
 }

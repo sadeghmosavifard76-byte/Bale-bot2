@@ -306,9 +306,10 @@ fun PaymentsScreen(
                             context.startActivity(Intent.createChooser(intent, "اشتراک‌گذاری فاکتور"))
                         },
                         onOpenUrl = {
-                            if (link.url.startsWith("http://") || link.url.startsWith("https://")) {
+                            val safeUrl = com.example.util.HtmlExporter.safeHttpsUrl(link.url)
+                            if (safeUrl != null) {
                                 runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url)))
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
                                 }
                             }
                         },

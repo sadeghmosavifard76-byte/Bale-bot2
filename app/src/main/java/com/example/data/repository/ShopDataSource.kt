@@ -215,53 +215,9 @@ class LocalShopRepository(context: Context) : ShopDataSource {
 
     override suspend fun seedStarterLeatherTemplates(): Result<Unit> = runLocalMutation {
         val now = Timestamp.now()
-        val starterProducts = listOf(
-            LeatherProduct(
-                id = UUID.randomUUID().toString(),
-                userId = LOCAL_UID,
-                title = "کیف اداری دست‌دوز چرم گاوی کلاسیک",
-                category = ProductCategory.BAGS_MEN.name,
-                leatherType = LeatherType.COWHIDE.name,
-                priceToman = 4_850_000L,
-                stockCount = 7L,
-                sizes = "مناسب لپ‌تاپ ۱۵ اینچ",
-                colors = "عسلی، قهوه‌ای سوخته، مشکی",
-                description = "چرم گاوی تمام‌رخ تبریز با آستر جیر طبیعی، یراق‌آلات برنجی و ۱۲ ماه ضمانت اصالت چرم.",
-                featured = true,
-                createdAt = now,
-                updatedAt = now
-            ),
-            LeatherProduct(
-                id = UUID.randomUUID().toString(),
-                userId = LOCAL_UID,
-                title = "کفش رسمی آکسفورد چرم طبیعی",
-                category = ProductCategory.SHOES_FORMAL.name,
-                leatherType = LeatherType.COWHIDE.name,
-                priceToman = 3_690_000L,
-                stockCount = 14L,
-                sizes = "۴۰ تا ۴۵",
-                colors = "مشکی، قهوه‌ای گردویی",
-                description = "رویه و آستر تمام چرم طبیعی تنفس‌پذیر با کفی طبی ضدخستگی و زیره مقاوم.",
-                featured = true,
-                createdAt = now,
-                updatedAt = now
-            ),
-            LeatherProduct(
-                id = UUID.randomUUID().toString(),
-                userId = LOCAL_UID,
-                title = "کیف دوشی زنانه چرم بزی مینیمال",
-                category = ProductCategory.BAGS_WOMEN.name,
-                leatherType = LeatherType.GOATSKIN.name,
-                priceToman = 2_950_000L,
-                stockCount = 9L,
-                sizes = "۲۴ در ۱۸ سانتی‌متر",
-                colors = "زرشکی، عسلی، مشکی",
-                description = "سبک، لطیف و مقاوم مناسب استفاده روزمره و مجلسی با بند قابل تنظیم.",
-                featured = false,
-                createdAt = now,
-                updatedAt = now
-            )
-        )
+        val starterProducts = StarterProductCatalog.buildDomainProducts(LOCAL_UID).map {
+            it.copy(createdAt = now, updatedAt = now)
+        }
         val starterRules = listOf(
             AutoReplyRule(
                 id = UUID.randomUUID().toString(),

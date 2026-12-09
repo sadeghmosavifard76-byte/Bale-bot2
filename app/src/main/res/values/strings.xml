@@ -1,38 +1,26 @@
 <resources>
-    <string name="app_name">چرم‌یار بله</string>
-    <string name="app_subtitle">مدیریت هوشمند ربات بله و فروش چرم طبیعی</string>
+    <string name="app_name">بازویار</string>
 
-    <!-- 5-Tab Navigation -->
-    <string name="nav_dashboard">داشبورد</string>
-    <string name="nav_catalog">کاتالوگ</string>
-    <string name="nav_messaging">پیام‌رسانی</string>
-    <string name="nav_intelligence">هوشمند</string>
+    <!-- 5-Tab Navigation (Bazoyar Official Labels) -->
+    <string name="nav_dashboard">پیشخوان</string>
+    <string name="nav_catalog">محصولات</string>
+    <string name="nav_messaging">پیام و ارسال</string>
+    <string name="nav_intelligence">خودکار و AI</string>
     <string name="nav_finance_settings">مالی و تنظیمات</string>
 
-    <!-- Legacy labels kept for compatibility -->
-    <string name="nav_autoreply">پاسخ خودکار</string>
-    <string name="nav_broadcast">پیام و عکس</string>
-    <string name="nav_ai">مشاور AI</string>
-    <string name="nav_payments">پرداخت</string>
-
     <!-- Top Bar Titles -->
-    <string name="topbar_catalog">کاتالوگ محصولات چرم طبیعی</string>
-    <string name="topbar_messaging">پیام‌رسانی، صندوق CRM و ارسال انبوه</string>
-    <string name="topbar_intelligence">هوشمندسازی، پاسخ آماده و محتوا</string>
-    <string name="topbar_finance_settings">مالی، درگاه‌ها و تنظیمات ربات</string>
-    <string name="topbar_autoreply">پاسخ خودکار و شمارشگر</string>
-    <string name="topbar_broadcast">CRM چت، ویس و پیام انبوه بله</string>
-    <string name="topbar_ai">مشاور AI، ویس و آموزش هوشمند</string>
-    <string name="topbar_payments">پرداخت، کیف پول بله و اقساط</string>
+    <string name="topbar_catalog">کاتالوگ محصولات چرم</string>
+    <string name="topbar_messaging">آمار و پروفایل مشتریان (CRM)</string>
+    <string name="topbar_intelligence">پاسخ‌های آماده و هوش مصنوعی</string>
+    <string name="topbar_finance_settings">فاکتور، لینک پرداخت و تنظیمات</string>
 
     <!-- Hub Sub-Tabs -->
-    <string name="intel_tab_ai">مشاور AI و آموزش</string>
-    <string name="intel_tab_autoreply">پاسخ آماده و شبیه‌ساز</string>
+    <string name="intel_tab_ai">مشاور AI</string>
+    <string name="intel_tab_autoreply">پاسخ‌های من</string>
     <string name="intel_tab_templates">قالب‌های پیام</string>
     <string name="intel_tab_studio">استودیو محتوا</string>
-    <string name="finance_tab_payments">پرداخت و فاکتور</string>
-    <string name="finance_tab_settings_backup">تنظیمات و بکاپ</string>
-    <string name="badge_coming_soon">به‌زودی</string>
+    <string name="finance_tab_payments">فاکتور و پرداخت</string>
+    <string name="finance_tab_settings_backup">تنظیمات ربات</string>
 
     <!-- Backup & Restore (SAF - Zero Storage Permissions) -->
     <string name="backup_section_title">پشتیبان‌گیری و بازیابی JSON (امن و بدون مجوز حافظه)</string>
@@ -44,13 +32,12 @@
     <string name="sign_in_google">ورود با حساب گوگل (همگام‌سازی ابری)</string>
     <string name="continue_without_google">ورود مستقیم بدون جیمیل (ذخیره روی گوشی)</string>
     <string name="sign_out">خروج از حساب</string>
-    <string name="auth_title">چرم‌یار بله</string>
-    <string name="auth_description">پنل جامع مدیریت ربات پیام‌رسان بله، کاتالوگ کیف و کفش چرم طبیعی، پاسخگوی خودکار، پیام انبوه، لینک پرداخت و مشاور فروش هوش مصنوعی</string>
+    <string name="auth_title">بازویار</string>
+    <string name="auth_description">مدیریت هوشمند ربات پیام‌رسان بله، کاتالوگ محصولات چرم، همگام‌سازی API سایت، پاسخگوی خودکار، CRM، لینک پرداخت و مشاور فروش هوش مصنوعی</string>
 
     <!-- Common & Actions -->
-    <string name="search_placeholder">جستجو در عنوان، دسته‌بندی یا کلمه کلیدی…</string>
     <string name="export_html">خروجی HTML</string>
-    <string name="bot_settings">تنظیمات ربات بله</string>
+    <string name="bot_settings">تنظیمات</string>
     <string name="action_close">بستن</string>
     <string name="action_save_and_test">ذخیره و تست اتصال</string>
     <string name="action_copy_html">کپی HTML</string>
@@ -63,7 +50,7 @@
     <string name="settings_section_ai">هوش مصنوعی و پاسخگویی خودکار</string>
     <string name="settings_section_gateways">درگاه‌های پرداخت و اقساط ایرانی</string>
     <string name="settings_section_advanced">امکانات پیشرفته ربات بله</string>
-    <string name="settings_shop_name_label">نام فروشگاه چرم</string>
+    <string name="settings_shop_name_label">نام فروشگاه</string>
     <string name="settings_bot_token_label">توکن ربات بله (دریافتی از @BotFather)</string>
     <string name="settings_welcome_label">پیام خوش‌آمدگویی ربات (/start)</string>
     <string name="settings_gemini_key_label">کلید اختصاصی هوش مصنوعی (Gemini API Key)</string>
@@ -71,7 +58,7 @@
     <string name="settings_provider_token_label">توکن کیف پول / فاکتور بومی بله (provider_token)</string>
     <string name="settings_secret_saved_masked">مقدار ذخیره‌شده (پوشانده): %1$s</string>
     <string name="settings_toggle_ai_auto">پاسخگویی خودکار AI به مشتریان بله</string>
-    <string name="settings_toggle_live_polling">سرویس پس‌زمینه پاسخ اتومات بله (هر ۵ ثانیه)</string>
+    <string name="settings_toggle_live_polling">پاسخگویی ۲۴ ساعته در پس‌زمینه (حتی وقتی نیستید)</string>
     <string name="settings_toggle_auto_voice">ارسال خودکار صوت کوتاه همراه پاسخ AI</string>
     <string name="cd_show_secret">نمایش مقدار محرمانه</string>
     <string name="cd_hide_secret">مخفی کردن مقدار محرمانه</string>
@@ -79,13 +66,12 @@
     <!-- Background Foreground Service Notifications -->
     <string name="notif_channel_bale_sync">پاسخگوی خودکار ربات بله</string>
     <string name="notif_channel_bale_sync_desc">همگام‌سازی و پاسخ خودکار به پیام‌های مشتریان بله در پس‌زمینه</string>
-    <string name="notif_bale_sync_title">چرم‌یار بله • پاسخگوی خودکار فعال</string>
+    <string name="notif_bale_sync_title">بازویار • پاسخگوی خودکار فعال</string>
     <string name="notif_bale_sync_text">در حال پایش پیام‌های جدید مشتریان بله…</string>
-    <string name="notif_bale_sync_replied">فعال در پس‌زمینه • %1$d پاسخ خودکار ارسال شد</string>
     <string name="notif_action_stop">توقف</string>
 
     <!-- Accessibility -->
-    <string name="cd_hero_banner">بنر کارگاه محصولات چرم طبیعی</string>
-    <string name="cd_ai_avatar">آواتار مشاور هوش مصنوعی چرم طبیعی</string>
-    <string name="cd_product_image">تصویر محصول چرم طبیعی</string>
+    <string name="cd_hero_banner">بنر ربات هوشمند بازویار</string>
+    <string name="cd_ai_avatar">آواتار مشاور هوش مصنوعی</string>
+    <string name="cd_product_image">تصویر محصول</string>
 </resources>

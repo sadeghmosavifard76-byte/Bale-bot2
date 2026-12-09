@@ -450,6 +450,88 @@ private fun CrmInboxTab(
             )
         }
 
+        // Bazoyar CRM Insight Card: Most Frequent Customer Message Reasons (Page 7)
+        if (threads.isNotEmpty()) {
+            item {
+                val topReasons = remember(threads) {
+                    threads
+                        .groupingBy { it.primaryTopic }
+                        .eachCount()
+                        .entries
+                        .sortedByDescending { it.value }
+                        .take(3)
+                }
+                val totalThreads = threads.size.coerceAtLeast(1)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .leatherStitchBorder(cornerRadius = 18.dp)
+                        .testTag("crm_top_reasons_card"),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "پرتکرارترین دلیل پیام مشتریان",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                shape = RoundedCornerShape(99.dp)
+                            ) {
+                                Text(
+                                    text = "${threads.size} گفتگو",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        topReasons.forEach { (topic, count) ->
+                            val ratio = count.toFloat() / totalThreads.toFloat()
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = topic.faLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "$count مشتری (${(ratio * 100).toInt()}٪)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { ratio.coerceIn(0.05f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(99.dp)),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.primaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Six CRM Inbox Folders
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

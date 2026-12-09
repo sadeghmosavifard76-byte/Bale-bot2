@@ -220,4 +220,84 @@ class CrmIntelligenceTest {
         assertEquals(listOf("1"), CrmIntelligence.filterByFolder(all, CrmFolder.PAYMENT_ORDERS).map { it.chatId })
         assertEquals(listOf("1", "3"), CrmIntelligence.filterByFolder(all, CrmFolder.MEDIA_VOICE).map { it.chatId })
     }
+
+    // --- 6. Extended Data Extraction Edge Cases ---
+    @Test
+    fun extractIranianMobiles_handles98PrefixSeparatorsAndRejectsLandlinesOrOverlongDigits() {
+        val text = """
+            موبایل با 98 بدون بعلاوه: 989123456789
+            با خط تیره و نقطه: +98-913-222-3344 و ۰۹۱۴.۵۵۵.۶۶۷۷
+            تلفن ثابت تهران نباید استخراج شود: 02188776655
+            شماره ۱۲ رقمی نامعتبر: 091234567890
+            کد رهگیری طولانی: 98765432109876
+        """.trimIndent()
+
+        assertEquals(
+            listOf("09123456789", "09132223344", "09145556677"),
+            CrmIntelligence.extractIranianMobiles(text)
+        )
+    }
+
+    @Test
+    fun extractShoeSizes_rejectsDecimalsDurationsAndCardNumbers() {
+        val text = "شماره کارت 6037991842351234، ابعاد 42.5 سانت یا 39,5، " +
+            "زمان تحویل 38 روز یا 45 دقیقه، ولی سایز پای من ۳۶ و ۴۶ هست."
+        assertEquals(listOf("36", "46"), CrmIntelligence.extractShoeSizes(text))
+    }
+
+    @Test
+    fun extractProducts_matchesCatalogTitlesAndGenericFallbacks() {
+        val catalogTitles = listOf("کیف اداری دیپلمات چرم گاوی", "کفش چرم تبریز مدل آراد")
+        val matched = CrmIntelligence.extractProducts(
+            rawText = "سلام قیمت کیف اداری دیپلمات چرم گاوی چنده؟",
+            catalogTitles = catalogTitles
+        )
+        assertTrue(matched.contains("کیف اداری دیپلمات چرم گاوی"))
+        assertTrue(matched.contains("کیف اداری و لپ‌تاپ"))
+
+        assertEquals(listOf("کفش چرم"), CrmIntelligence.extractProducts("یه جفت کفش خوب میخوام"))
+        assertEquals(listOf("کیف چرم"), CrmIntelligence.extractProducts("یک کیف زیبا دارید؟"))
+    }
+
+    @Test
+    fun extractPaymentMethods_coversAllPersianAndEnglishGatewayAliases() {
+        val text = "با snapppay یا ترب‌پی یا digipay یا کیف پول بله یا درگاه آنلاین یا قسطی میشه خرید؟"
+        val methods = CrmIntelligence.extractPaymentMethods(text)
+        assertEquals(
+            listOf("اسنپ‌پی", "ترب‌پی", "دیجی‌پی", "کیف پول بله", "درگاه آنلاین", "پرداخت اقساطی"),
+            methods
+        )
+    }
+
+    @Test
+    fun mergeDeduplicatedAiNotes_ignoresBlanksArabicVariantsAndPreservesOrder() {
+        val initial = listOf("كيف چرم عسلي پسنديد")
+        val afterBlank = CrmIntelligence.mergeDeduplicatedAiNotes(initial, "   ")
+        assertEquals(1, afterBlank.size)
+
+        val afterArabicVariant = CrmIntelligence.mergeDeduplicatedAiNotes(afterBlank, "کیف چرم عسلی پسندید!")
+        assertEquals(1, afterArabicVariant.size)
+        assertEquals("كيف چرم عسلي پسنديد", afterArabicVariant.first())
+    }
+
+    @Test
+    fun extractProfile_aggregatesAcrossMultipleMessagesAndStageBoundariesWork() {
+        val msgs = listOf(
+            incomingMsg("سلام دنبال کمربند مشکی هستم"),
+            incomingMsg("سایز کفش هم ۴۳ میخوام، با دیجی‌پی"),
+            incomingMsg("شماره‌ام ۰۹۳۵۷۷۷۸۸۹۹")
+        )
+        val profile = CrmIntelligence.extractProfile(msgs)
+        assertEquals(listOf("09357778899"), profile.phones)
+        assertEquals(listOf("43"), profile.sizes)
+        assertEquals(listOf("مشکی"), profile.colors)
+        assertEquals(listOf("کمربند چرم"), profile.products)
+        assertEquals(listOf("دیجی‌پی"), profile.paymentMethods)
+
+        assertEquals(CrmLeadStage.NEW_INQUIRY, CrmIntelligence.stageForScore(24, 1))
+        assertEquals(CrmLeadStage.INTERESTED, CrmIntelligence.stageForScore(25, 1))
+        assertEquals(CrmLeadStage.REPEAT_VIP, CrmIntelligence.stageForScore(50, 2))
+        assertEquals(CrmLeadStage.REPEAT_VIP, CrmIntelligence.stageForScore(30, 5))
+        assertEquals(CrmLeadStage.HOT_LEAD, CrmIntelligence.stageForScore(70, 1))
+    }
 }

@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -39,9 +41,7 @@ import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.StopCircle
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.UnfoldMore
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -277,7 +277,7 @@ private fun AiChatWorkspaceTab(
                         .testTag("ai_seller_coaching_btn"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Icon(Icons.Default.TrendingUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("تحلیل هوشمند فروشگاه و پیشنهاد فروش به من")
                 }
@@ -699,7 +699,7 @@ private fun AiChatBubble(
                                 .testTag("ai_bubble_tts_${message.id}")
                         ) {
                             Icon(
-                                imageVector = if (isSpeaking) Icons.Default.StopCircle else Icons.Default.VolumeUp,
+                                imageVector = if (isSpeaking) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.VolumeUp,
                                 contentDescription = if (isSpeaking) "توقف پخش صوتی" else "پخش صوتی پاسخ",
                                 modifier = Modifier.size(16.dp)
                             )

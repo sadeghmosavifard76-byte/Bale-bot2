@@ -16,11 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
@@ -155,6 +155,7 @@ private fun SettingsAndBackupPanel(
 ) {
     val maskedToken = SecretMasker.maskToken(settings.botToken)
     val maskedGemini = SecretMasker.maskToken(settings.geminiApiKey)
+    val maskedGapGpt = SecretMasker.maskToken(settings.gapGptApiKey)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -181,13 +182,29 @@ private fun SettingsAndBackupPanel(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     AtelierSectionHeader(
-                        title = "اتصال ربات بله و درگاه‌های پرداخت",
+                        title = "اتصال ربات بله، هوش مصنوعی و درگاه‌ها",
                         subtitle = if (settings.isConfigured) {
                             "توکن ثبت‌شده (پوشانده): $maskedToken"
                         } else {
                             "هنوز توکن ربات بله تنظیم نشده است"
                         }
                     )
+                    val activeProvider = settings.aiProviderEnum()
+                    val activeModel = settings.activeAiModelLabel()
+                    val aiReadyLabel = if (settings.isAiReady()) "آماده" else "نیاز به کلید API"
+                    Text(
+                        text = "موتور هوش مصنوعی فعال: ${activeProvider.faLabel} • مدل: $activeModel ($aiReadyLabel)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (settings.isAiReady()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    )
+                    if (maskedGapGpt.isNotEmpty()) {
+                        val keyOwnerLabel = if (activeProvider.usesExternalApi) activeProvider.faLabel else "سرویس خارجی AI"
+                        Text(
+                            text = "کلید $keyOwnerLabel (پوشانده): $maskedGapGpt",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (maskedGemini.isNotEmpty()) {
                         Text(
                             text = "کلید اختصاصی Gemini (پوشانده): $maskedGemini",
@@ -295,7 +312,7 @@ private fun SettingsAndBackupPanel(
                             shape = MaterialTheme.shapes.small,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_sign_out_btn")
                         ) {
-                            Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = if (isSignedInCloud) stringResource(R.string.sign_out) else "بازگشت به صفحه ورود گوگل",

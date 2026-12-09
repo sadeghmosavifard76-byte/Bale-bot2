@@ -421,52 +421,7 @@ class ShopRepository(private val db: FirebaseFirestore) : ShopDataSource {
     // Optional starter templates triggered explicitly by user action
     override suspend fun seedStarterLeatherTemplates(): Result<Unit> {
         return try {
-            val starterProducts = listOf(
-                LeatherProduct(
-                    title = "کیف اداری دست‌دوز چرم گاوی",
-                    category = ProductCategory.BAGS_MEN.name,
-                    leatherType = LeatherType.COWHIDE.name,
-                    priceToman = 6850000L,
-                    stockCount = 7L,
-                    sizes = "۴۰×۳۰ سانتی‌متر (مناسب لپ‌تاپ ۱۵.۶)",
-                    colors = "عسلی کهنه، قهوه‌ای سوخته، مشکی",
-                    description = "تولیدشده از چرم گاوی تمام‌رخ (Full-Grain) با یراق برنجی آنتیک، دوخت موم‌زده و گارانتی ۲۴ ماهه چرم و دوخت.",
-                    featured = true
-                ),
-                LeatherProduct(
-                    title = "کفش آکسفورد مجلسی چرم طبیعی",
-                    category = ProductCategory.SHOES_FORMAL.name,
-                    leatherType = LeatherType.COWHIDE.name,
-                    priceToman = 5400000L,
-                    stockCount = 12L,
-                    sizes = "۴۰، ۴۱، ۴۲، ۴۳، ۴۴، ۴۵",
-                    colors = "قهوه‌ای گردویی، مشکی",
-                    description = "رویه چرم گاوی طبیعی، آستر کامل چرم بزی تنفس‌پذیر و زیره چرم-لاستیک ضدلغزش با کفی طبی.",
-                    featured = true
-                ),
-                LeatherProduct(
-                    title = "کیف دوشی کلاسیک زنانه چرم بزی",
-                    category = ProductCategory.BAGS_WOMEN.name,
-                    leatherType = LeatherType.GOATSKIN.name,
-                    priceToman = 4250000L,
-                    stockCount = 9L,
-                    sizes = "۲۷×۲۰ سانتی‌متر",
-                    colors = "عسلی، زرشکی، شتری، مشکی",
-                    description = "سبک، نرم و مقاوم؛ چرم بزی میلینگ طبیعی با قفل برنجی کلاسیک و بند دوشی قابل تنظیم.",
-                    featured = true
-                ),
-                LeatherProduct(
-                    title = "ست هدیه کیف پول و کمربند چرم شتر",
-                    category = ProductCategory.GIFT_SETS.name,
-                    leatherType = LeatherType.CAMEL.name,
-                    priceToman = 3600000L,
-                    stockCount = 15L,
-                    sizes = "کمربند ۱۱۰ تا ۱۳۰ سانتی‌متر",
-                    colors = "قهوه‌ای فندقی، مشکی",
-                    description = "بسته‌بندی لوکس جعبه چوبی همراه با واکس بی‌رنگ هدیه؛ انتخاب عالی برای هدیه رسمی.",
-                    featured = false
-                )
-            )
+            val starterProducts = StarterProductCatalog.buildDomainProducts()
 
             val starterRules = listOf(
                 AutoReplyRule(

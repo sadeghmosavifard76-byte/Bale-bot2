@@ -6,6 +6,7 @@ import com.example.data.model.BroadcastCampaign
 import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
 import com.example.data.model.formatToman
+import java.net.URI
 
 object HtmlExporter {
 
@@ -15,6 +16,23 @@ object HtmlExporter {
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
         .replace("'", "&#39;")
+
+    /**
+     * Strictly permits only valid https:// URLs with a non-blank host.
+     * Blocks javascript:, data:, file:, and cleartext http:// schemes.
+     */
+    fun safeHttpsUrl(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        return runCatching {
+            val uri = URI(trimmed)
+            if (uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
+                trimmed
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
 
     fun generateDashboardHtml(
         settings: BotSettings,
@@ -26,11 +44,12 @@ object HtmlExporter {
         val totalAutoReplyHits = autoReplies.sumOf { it.triggerCount }
         val activeRulesCount = autoReplies.count { it.active }
         val paidLinksCount = paymentLinks.count { it.status == "PAID" }
-        val shopName = escapeHtml(settings.shopName.ifBlank { "چرم‌یار بله" })
+        val shopName = escapeHtml(settings.shopName.ifBlank { "بازویار" })
 
         val productCards = products.joinToString("\n") { p ->
-            val payBtn = if (!p.paymentUrl.isNullOrBlank()) {
-                """<a class="btn" href="${escapeHtml(p.paymentUrl)}" target="_blank">لینک پرداخت</a>"""
+            val safePay = safeHttpsUrl(p.paymentUrl)
+            val payBtn = if (safePay != null) {
+                """<a class="btn" href="${escapeHtml(safePay)}" target="_blank" rel="noopener noreferrer">لینک پرداخت</a>"""
             } else ""
             """
             <article class="card product-item" data-cat="${escapeHtml(p.categoryEnum().faLabel)}" data-search="${escapeHtml("${p.title} ${p.categoryEnum().faLabel} ${p.leatherTypeEnum().faLabel} ${p.colors}")}">
@@ -76,32 +95,32 @@ object HtmlExporter {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>پنل مدیریت ربات بله | $shopName</title>
   <style>
-    :root { --bg:#faf6f0; --card:#fffdf9; --primary:#8b4513; --gold:#a67824; --teal:#0e7c7b; --ink:#211610; --muted:#5d4b40; --border:#e6d8ca; }
-    * { box-sizing:border-box; font-family:Tahoma, Vazirmatn, sans-serif; }
+    :root { --bg:#F3F8F7; --card:#FFFFFF; --primary:#0A665C; --gold:#B57B14; --gold-bg:#FFE7B8; --teal-bg:#CCF2EC; --ink:#0B1F1E; --muted:#3D5754; --border:#BFD1CE; }
+    * { box-sizing:border-box; font-family:Vazirmatn, Tahoma, sans-serif; }
     body { margin:0; background:var(--bg); color:var(--ink); padding:20px; }
-    header { background:linear-gradient(135deg,#2b1810,#6b3214); color:#fff; padding:24px; border-radius:20px; margin-bottom:20px; }
+    header { background:linear-gradient(135deg,#072629,#0D5C54); color:#fff; padding:24px; border-radius:24px; margin-bottom:20px; }
     header h1 { margin:0 0 8px 0; font-size:24px; }
     .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:20px; }
-    .kpi { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px; }
+    .kpi { background:var(--card); border:1px solid var(--border); border-radius:18px; padding:16px; }
     .kpi strong { display:block; font-size:22px; color:var(--primary); margin-top:6px; }
     .toolbar { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
     input[type=search] { flex:1; min-width:220px; padding:12px 14px; border-radius:12px; border:1px solid var(--border); background:#fff; }
     .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; margin-bottom:24px; }
-    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px; }
-    .badge { display:inline-block; background:#f4dfcd; color:#5a2809; padding:4px 10px; border-radius:99px; font-size:12px; margin-bottom:8px; }
-    .price { font-weight:bold; color:var(--teal); margin:10px 0; font-size:16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:18px; padding:16px; }
+    .badge { display:inline-block; background:var(--gold-bg); color:#382300; padding:4px 10px; border-radius:99px; font-size:12px; margin-bottom:8px; }
+    .price { font-weight:bold; color:var(--primary); margin:10px 0; font-size:16px; }
     .meta { color:var(--muted); font-size:12px; }
-    .btn { display:inline-block; background:var(--primary); color:#fff; text-decoration:none; padding:8px 14px; border-radius:10px; font-size:13px; }
+    .btn { display:inline-block; background:var(--primary); color:#fff; text-decoration:none; padding:8px 14px; border-radius:12px; font-size:13px; }
     table { width:100%; border-collapse:collapse; background:var(--card); border-radius:14px; overflow:hidden; margin-bottom:24px; border:1px solid var(--border); }
     th, td { padding:10px 12px; border-bottom:1px solid var(--border); text-align:right; font-size:13px; }
-    th { background:#f4ebe2; }
+    th { background:var(--teal-bg); color:#00201C; }
     h2 { color:var(--primary); margin-top:24px; }
   </style>
 </head>
 <body>
   <header>
     <h1>$shopName — گزارش و کاتالوگ ربات بله</h1>
-    <div>ربات متصل: ${escapeHtml(settings.botUsername.ifBlank { "در انتظار تنظیم توکن" })} | مشاور هوش مصنوعی فروش چرم طبیعی: ${if (settings.aiAutoAssistEnabled) "فعال" else "غیرفعال"}</div>
+    <div>ربات متصل: ${escapeHtml(settings.botUsername.ifBlank { "در انتظار تنظیم توکن" })} | مشاور هوش مصنوعی: ${if (settings.aiAutoAssistEnabled) "فعال" else "غیرفعال"}</div>
   </header>
 
   <section class="kpis">

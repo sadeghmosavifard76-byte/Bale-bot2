@@ -10,11 +10,27 @@
 /.idea/assetWizardSettings.xml
 .DS_Store
 /build
+/app/build
 /captures
 .externalNativeBuild
 .cxx
 local.properties
+
+# Secrets, Environment & Release Signing Keystores (NEVER commit)
 .env
+.env.*
+!.env.example
+keystore.properties
+signing.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+my-upload-key.jks
 debug.keystore
+service-account*.json
+*-adminsdk-*.json
 *-debug.log
 
+# Uncomment the line below if publishing to a public Git repository
+# app/google-services.json

@@ -60,6 +60,16 @@ class BotPreferencesRepository(
         val LAST_BALE_UPDATE_OFFSET = longPreferencesKey("last_bale_update_offset")
         val BROADCAST_RATE_LIMIT_MS = longPreferencesKey("broadcast_rate_limit_ms")
         val POLLING_STATUS_NOTE = stringPreferencesKey("polling_status_note")
+        val CUSTOM_RULES_ENABLED = booleanPreferencesKey("custom_rules_enabled")
+        val SMART_CATALOG_PHOTO_REPLY = booleanPreferencesKey("smart_catalog_photo_reply")
+        val INLINE_BUTTONS_ENABLED = booleanPreferencesKey("inline_buttons_enabled")
+        val AUTO_SEND_PAYMENT_INFO = booleanPreferencesKey("auto_send_payment_info")
+        val WEBSITE_API_URL = stringPreferencesKey("website_api_url")
+        val PRODUCT_SOURCE_CHANNELS = stringPreferencesKey("product_source_channels")
+        val AUTO_IMPORT_CHANNEL_PRODUCTS = booleanPreferencesKey("auto_import_channel_products")
+        val AI_PROVIDER = stringPreferencesKey("ai_provider")
+        val GAPGPT_BASE_URL = stringPreferencesKey("gapgpt_base_url")
+        val GAPGPT_MODEL = stringPreferencesKey("gapgpt_model")
     }
 
     init {
@@ -144,7 +154,7 @@ class BotPreferencesRepository(
             botToken = secrets.botToken,
             botUsername = prefs[Keys.BOT_USERNAME].orEmpty(),
             botDisplayName = prefs[Keys.BOT_DISPLAY_NAME].orEmpty(),
-            shopName = prefs[Keys.SHOP_NAME] ?: "چرم‌سرای اصیل",
+            shopName = prefs[Keys.SHOP_NAME] ?: "بازویار",
             paymentProviderToken = secrets.paymentProviderToken,
             defaultCardOrGateway = prefs[Keys.DEFAULT_CARD_OR_GATEWAY].orEmpty(),
             cardNumber = secrets.cardNumber,
@@ -157,12 +167,27 @@ class BotPreferencesRepository(
             zarinpalManualUrl = prefs[Keys.ZARINPAL_MANUAL_URL].orEmpty(),
             idpayManualUrl = prefs[Keys.IDPAY_MANUAL_URL].orEmpty(),
             welcomeMessage = prefs[Keys.WELCOME_MESSAGE]
-                ?: "سلام! به فروشگاه کیف، کفش و محصولات چرم طبیعی خوش آمدید. برای دریافت کاتالوگ، مشاوره سایز یا لینک پرداخت پیام بدهید.",
+                ?: "سلام! به فروشگاه محصولات چرم طبیعی خوش آمدید. برای دریافت کاتالوگ، مشاوره سایز یا لینک پرداخت پیام بدهید.",
             aiAutoAssistEnabled = prefs[Keys.AI_AUTO_ASSIST] ?: true,
             autoVoiceReplyEnabled = prefs[Keys.AUTO_VOICE_REPLY] ?: false,
             liveAutoPollingEnabled = prefs[Keys.LIVE_AUTO_POLLING] ?: false,
+            customRulesEnabled = prefs[Keys.CUSTOM_RULES_ENABLED] ?: true,
+            smartCatalogPhotoReplyEnabled = prefs[Keys.SMART_CATALOG_PHOTO_REPLY] ?: true,
+            inlineButtonsEnabled = prefs[Keys.INLINE_BUTTONS_ENABLED] ?: true,
+            autoSendPaymentInfoEnabled = prefs[Keys.AUTO_SEND_PAYMENT_INFO] ?: true,
+            websiteApiUrl = prefs[Keys.WEBSITE_API_URL].orEmpty(),
+            websiteApiKey = secrets.websiteApiKey,
+            websiteApiSecret = secrets.websiteApiSecret,
+            productSourceChannels = prefs[Keys.PRODUCT_SOURCE_CHANNELS].orEmpty(),
+            autoImportChannelProductsEnabled = prefs[Keys.AUTO_IMPORT_CHANNEL_PRODUCTS] ?: true,
             geminiApiKey = secrets.geminiApiKey,
             aiPrimaryModel = prefs[Keys.AI_PRIMARY_MODEL] ?: DEFAULT_AI_MODEL,
+            aiProvider = prefs[Keys.AI_PROVIDER] ?: com.example.data.model.AiProvider.FIREBASE_GEMINI.name,
+            gapGptApiKey = secrets.gapGptApiKey,
+            gapGptBaseUrl = prefs[Keys.GAPGPT_BASE_URL]?.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
+                ?: BotSettings.DEFAULT_GAPGPT_BASE_URL,
+            gapGptModel = prefs[Keys.GAPGPT_MODEL]?.ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
+                ?: BotSettings.DEFAULT_GAPGPT_MODEL,
             broadcastRateLimitMs = prefs[Keys.BROADCAST_RATE_LIMIT_MS] ?: DEFAULT_BROADCAST_RATE_LIMIT_MS
         )
     }
@@ -177,7 +202,10 @@ class BotPreferencesRepository(
                 cardNumber = settings.cardNumber,
                 cardOwnerName = settings.cardOwnerName,
                 zarinpalMerchantId = settings.zarinpalMerchantId,
-                idpayApiKey = settings.idpayApiKey
+                idpayApiKey = settings.idpayApiKey,
+                websiteApiKey = settings.websiteApiKey,
+                websiteApiSecret = settings.websiteApiSecret,
+                gapGptApiKey = settings.gapGptApiKey
             )
         )
         // Non-sensitive preferences go to DataStore
@@ -189,7 +217,7 @@ class BotPreferencesRepository(
             prefs.remove(Keys.LEGACY_CARD_OWNER_NAME)
             prefs[Keys.BOT_USERNAME] = settings.botUsername.trim()
             prefs[Keys.BOT_DISPLAY_NAME] = settings.botDisplayName.trim()
-            prefs[Keys.SHOP_NAME] = settings.shopName.trim().ifBlank { "چرم‌سرای اصیل" }
+            prefs[Keys.SHOP_NAME] = settings.shopName.trim().ifBlank { "بازویار" }
             prefs[Keys.DEFAULT_CARD_OR_GATEWAY] = settings.defaultCardOrGateway.trim()
             prefs[Keys.SNAPP_PAY_URL] = settings.snappPayUrl.trim()
             prefs[Keys.TOROB_PAY_URL] = settings.torobPayUrl.trim()
@@ -200,7 +228,17 @@ class BotPreferencesRepository(
             prefs[Keys.AI_AUTO_ASSIST] = settings.aiAutoAssistEnabled
             prefs[Keys.AUTO_VOICE_REPLY] = settings.autoVoiceReplyEnabled
             prefs[Keys.LIVE_AUTO_POLLING] = settings.liveAutoPollingEnabled
+            prefs[Keys.CUSTOM_RULES_ENABLED] = settings.customRulesEnabled
+            prefs[Keys.SMART_CATALOG_PHOTO_REPLY] = settings.smartCatalogPhotoReplyEnabled
+            prefs[Keys.INLINE_BUTTONS_ENABLED] = settings.inlineButtonsEnabled
+            prefs[Keys.AUTO_SEND_PAYMENT_INFO] = settings.autoSendPaymentInfoEnabled
+            prefs[Keys.WEBSITE_API_URL] = settings.websiteApiUrl.trim()
+            prefs[Keys.PRODUCT_SOURCE_CHANNELS] = settings.productSourceChannels.trim()
+            prefs[Keys.AUTO_IMPORT_CHANNEL_PRODUCTS] = settings.autoImportChannelProductsEnabled
             prefs[Keys.AI_PRIMARY_MODEL] = settings.aiPrimaryModel.ifBlank { DEFAULT_AI_MODEL }
+            prefs[Keys.AI_PROVIDER] = settings.aiProviderEnum().name
+            prefs[Keys.GAPGPT_BASE_URL] = settings.gapGptBaseUrl.trim().trimEnd('/').ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
+            prefs[Keys.GAPGPT_MODEL] = settings.gapGptModel.trim().ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
             prefs[Keys.BROADCAST_RATE_LIMIT_MS] = settings.broadcastRateLimitMs.coerceIn(150L, 5_000L)
         }
     }

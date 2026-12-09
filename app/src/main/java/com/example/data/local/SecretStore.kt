@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -11,7 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.security.KeyStore
-import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -25,7 +26,10 @@ data class SecretCredentials(
     val cardNumber: String = "",
     val cardOwnerName: String = "",
     val zarinpalMerchantId: String = "",
-    val idpayApiKey: String = ""
+    val idpayApiKey: String = "",
+    val websiteApiKey: String = "",
+    val websiteApiSecret: String = "",
+    val gapGptApiKey: String = ""
 )
 
 /**
@@ -44,21 +48,17 @@ class SecretStore(context: Context) {
     val credentialsFlow: StateFlow<SecretCredentials> = _credentials.asStateFlow()
 
     fun readNow(): SecretCredentials {
-        val bot = readDecrypted(KEY_BOT_TOKEN)
-        val provider = readDecrypted(KEY_PROVIDER_TOKEN)
-        val gemini = readDecrypted(KEY_GEMINI_KEY)
-        val cardNum = readDecrypted(KEY_CARD_NUMBER)
-        val cardOwner = readDecrypted(KEY_CARD_OWNER)
-        val zarinpal = readDecrypted(KEY_ZARINPAL_MERCHANT)
-        val idpay = readDecrypted(KEY_IDPAY_KEY)
         return SecretCredentials(
-            botToken = bot,
-            paymentProviderToken = provider,
-            geminiApiKey = gemini,
-            cardNumber = cardNum,
-            cardOwnerName = cardOwner,
-            zarinpalMerchantId = zarinpal,
-            idpayApiKey = idpay
+            botToken = readDecrypted(KEY_BOT_TOKEN),
+            paymentProviderToken = readDecrypted(KEY_PROVIDER_TOKEN),
+            geminiApiKey = readDecrypted(KEY_GEMINI_KEY),
+            cardNumber = readDecrypted(KEY_CARD_NUMBER),
+            cardOwnerName = readDecrypted(KEY_CARD_OWNER),
+            zarinpalMerchantId = readDecrypted(KEY_ZARINPAL_MERCHANT),
+            idpayApiKey = readDecrypted(KEY_IDPAY_KEY),
+            websiteApiKey = readDecrypted(KEY_WEBSITE_API_KEY),
+            websiteApiSecret = readDecrypted(KEY_WEBSITE_API_SECRET),
+            gapGptApiKey = readDecrypted(KEY_GAPGPT_KEY)
         )
     }
 
@@ -75,7 +75,10 @@ class SecretStore(context: Context) {
             cardNumber = credentials.cardNumber.trim(),
             cardOwnerName = credentials.cardOwnerName.trim(),
             zarinpalMerchantId = credentials.zarinpalMerchantId.trim().replace(Regex("\\s+"), ""),
-            idpayApiKey = credentials.idpayApiKey.trim().replace(Regex("\\s+"), "")
+            idpayApiKey = credentials.idpayApiKey.trim().replace(Regex("\\s+"), ""),
+            websiteApiKey = credentials.websiteApiKey.trim().replace(Regex("\\s+"), ""),
+            websiteApiSecret = credentials.websiteApiSecret.trim().replace(Regex("\\s+"), ""),
+            gapGptApiKey = credentials.gapGptApiKey.trim().replace(Regex("\\s+"), "")
         )
         prefs.edit()
             .putString(KEY_BOT_TOKEN, encryptValue(clean.botToken))
@@ -85,6 +88,9 @@ class SecretStore(context: Context) {
             .putString(KEY_CARD_OWNER, encryptValue(clean.cardOwnerName))
             .putString(KEY_ZARINPAL_MERCHANT, encryptValue(clean.zarinpalMerchantId))
             .putString(KEY_IDPAY_KEY, encryptValue(clean.idpayApiKey))
+            .putString(KEY_WEBSITE_API_KEY, encryptValue(clean.websiteApiKey))
+            .putString(KEY_WEBSITE_API_SECRET, encryptValue(clean.websiteApiSecret))
+            .putString(KEY_GAPGPT_KEY, encryptValue(clean.gapGptApiKey))
             .apply()
         _credentials.value = clean
     }
@@ -140,35 +146,44 @@ class SecretStore(context: Context) {
         }.getOrNull()
     }
 
+    private fun generateKeystoreAesKey(): SecretKey {
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
     private fun loadOrCreateAesKey(): SecretKey {
         // Primary: Hardware/OS-backed AndroidKeyStore AES-256-GCM key
         val keystoreKey = runCatching {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-            if (existing != null) {
-                existing
-            } else {
-                val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-                val spec = KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .setRandomizedEncryptionRequired(true)
-                    .build()
-                generator.init(spec)
-                generator.generateKey()
-            }
-        }.getOrNull()
+            (ks.getKey(KEY_ALIAS, null) as? SecretKey) ?: generateKeystoreAesKey()
+        }.getOrElse {
+            // If keystore entry was corrupted on a real device, recreate it cleanly inside AndroidKeyStore
+            runCatching {
+                val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                if (ks.containsAlias(KEY_ALIAS)) ks.deleteEntry(KEY_ALIAS)
+                generateKeystoreAesKey()
+            }.getOrNull()
+        }
 
         if (keystoreKey != null) return keystoreKey
 
-        // JVM unit-test fallback (Robolectric lacks AndroidKeyStore provider)
-        val seed = "${appContext.packageName}:$KEY_ALIAS:aes256gcm"
-        val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
-        return SecretKeySpec(digest, "AES")
+        // Strictly limited to Robolectric JVM unit tests where AndroidKeyStore provider is unavailable;
+        // uses a per-process CSPRNG key (never a static/predictable package-name hash).
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            return robolectricEphemeralKey
+        }
+
+        throw IllegalStateException("AndroidKeyStore unavailable for secure credential encryption")
     }
 
     companion object {
@@ -186,5 +201,13 @@ class SecretStore(context: Context) {
         const val KEY_CARD_OWNER = "sec_card_owner"
         const val KEY_ZARINPAL_MERCHANT = "sec_zarinpal_merchant"
         const val KEY_IDPAY_KEY = "sec_idpay_key"
+        const val KEY_WEBSITE_API_KEY = "sec_website_api_key"
+        const val KEY_WEBSITE_API_SECRET = "sec_website_api_secret"
+        const val KEY_GAPGPT_KEY = "sec_gapgpt_api_key"
+
+        private val robolectricEphemeralKey: SecretKey by lazy {
+            val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            SecretKeySpec(bytes, "AES")
+        }
     }
 }

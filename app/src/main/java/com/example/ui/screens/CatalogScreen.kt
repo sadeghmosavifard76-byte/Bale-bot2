@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,19 +28,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,14 +69,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.BotContact
 import com.example.data.model.LeatherProduct
 import com.example.data.model.LeatherType
+import com.example.data.model.PendingChannelProduct
 import com.example.data.model.ProductCategory
 import com.example.data.model.formatToman
+import com.example.ui.components.leatherStitchBorder
 
 private enum class ProductSort(val label: String) {
     NEWEST("جدیدترین"),
@@ -81,13 +92,29 @@ private enum class ProductSort(val label: String) {
 fun CatalogScreen(
     products: List<LeatherProduct>,
     contacts: List<BotContact>,
+    pendingChannelProducts: List<PendingChannelProduct> = emptyList(),
+    productSourceChannelsRaw: String = "",
+    configuredSourceChannels: List<String> = emptyList(),
+    autoImportChannelProductsEnabled: Boolean = true,
     generatedCaption: String?,
     isBusy: Boolean,
+    websiteApiUrl: String = "",
+    hasWebsiteApiKey: Boolean = false,
     onSaveProduct: (LeatherProduct) -> Unit,
     onDeleteProduct: (String) -> Unit,
     onGenerateCaption: (LeatherProduct) -> Unit,
     onClearCaption: () -> Unit,
-    onSendToBale: (LeatherProduct, String) -> Unit
+    onSendToBale: (LeatherProduct, String) -> Unit,
+    onSyncWebsiteApi: (String, String, String) -> Unit = { _, _, _ -> },
+    onAttachProductPhoto: (LeatherProduct, Uri) -> Unit = { _, _ -> },
+    onSeedSampleProducts: () -> Unit = {},
+    onSaveProductSourceChannels: (String, Boolean) -> Unit = { _, _ -> },
+    onVerifyBaleChannel: (String, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
+    onScanBaleChannelsNow: () -> Unit = {},
+    onExtractFromChannelPost: (String, String, Uri?) -> Unit = { _, _, _ -> },
+    onApprovePendingProduct: (PendingChannelProduct, LeatherProduct?) -> Unit = { _, _ -> },
+    onApproveAllPendingProducts: () -> Unit = {},
+    onRejectPendingProduct: (String) -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<ProductCategory?>(null) }
@@ -95,8 +122,24 @@ fun CatalogScreen(
     var sortOption by remember { mutableStateOf(ProductSort.NEWEST) }
 
     var editingProduct by remember { mutableStateOf<LeatherProduct?>(null) }
+    var approvingDraftForEdit by remember { mutableStateOf<PendingChannelProduct?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
+    var showWebsiteApiDialog by remember { mutableStateOf(false) }
+    var showChannelConfigDialog by remember { mutableStateOf(false) }
+    var showManualChannelPostDialog by remember { mutableStateOf(false) }
     var productToSend by remember { mutableStateOf<LeatherProduct?>(null) }
+    var photoTargetProduct by remember { mutableStateOf<LeatherProduct?>(null) }
+
+    // Zero-permission Android Photo Picker for per-product gallery photo attachment
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val target = photoTargetProduct
+        photoTargetProduct = null
+        if (uri != null && target != null) {
+            onAttachProductPhoto(target, uri)
+        }
+    }
 
     val clipboard = LocalClipboardManager.current
 
@@ -124,9 +167,131 @@ fun CatalogScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Bale Channel Auto-Import + AI Extraction Card
+            item {
+                BaleChannelImportCard(
+                    configuredChannels = configuredSourceChannels,
+                    autoImportEnabled = autoImportChannelProductsEnabled,
+                    pendingCount = pendingChannelProducts.size,
+                    isBusy = isBusy,
+                    onConfigureChannels = { showChannelConfigDialog = true },
+                    onScanNow = onScanBaleChannelsNow,
+                    onOpenManualAiImport = { showManualChannelPostDialog = true }
+                )
+            }
+
+            // Pending Channel Products Approval Queue
+            if (pendingChannelProducts.isNotEmpty()) {
+                item {
+                    PendingChannelQueueHeader(
+                        pendingCount = pendingChannelProducts.size,
+                        isBusy = isBusy,
+                        onApproveAll = onApproveAllPendingProducts
+                    )
+                }
+                items(pendingChannelProducts, key = { "pending_${it.id}" }) { draft ->
+                    PendingChannelProductCard(
+                        draft = draft,
+                        isBusy = isBusy,
+                        onApprove = { onApprovePendingProduct(draft, null) },
+                        onEditBeforeApprove = {
+                            approvingDraftForEdit = draft
+                            editingProduct = draft.toLeatherProduct()
+                            showProductDialog = true
+                        },
+                        onReject = { onRejectPendingProduct(draft.id) }
+                    )
+                }
+            }
+
+            // 1-Tap 20 Sample Leather Models Banner
+            if (products.size < 20) {
+                item {
+                    OutlinedButton(
+                        onClick = onSeedSampleProducts,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("catalog_seed_20_samples_btn"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("افزودن ۲۰ مدل نمونه محصول به کاتالوگ (تک‌ضرب)")
+                    }
+                }
+            }
+
+            // Website / WooCommerce API Product Sync Card (Bazoyar Page 5)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .leatherStitchBorder(cornerRadius = 18.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudSync,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "دریافت محصولات از API سایت",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (websiteApiUrl.isNotBlank()) {
+                                        "متصل به: ${websiteApiUrl.take(42)}"
+                                    } else {
+                                        "همگام‌سازی خودکار محصولات WooCommerce یا API اختصاصی (فقط HTTPS)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { showWebsiteApiDialog = true },
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_website_api_sync_btn"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("اتصال به API سایت و همگام‌سازی")
+                        }
+                    }
+                }
+            }
+
+            // Search Input
             item {
                 OutlinedTextField(
                     value = searchQuery,
@@ -155,7 +320,7 @@ fun CatalogScreen(
                         FilterChip(
                             selected = selectedCategory == null,
                             onClick = { selectedCategory = null },
-                            label = { Text("همه دسته‌ها (${products.size})") }
+                            label = { Text("همه (${products.size})") }
                         )
                     }
                     items(ProductCategory.entries) { cat ->
@@ -170,36 +335,29 @@ fun CatalogScreen(
                 }
             }
 
-            // Leather Type & Sort Row
+            // Sort Chips Row (Bazoyar Page 5 horizontal sort chips)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LazyRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(LeatherType.entries) { lt ->
-                            FilterChip(
-                                selected = selectedLeather == lt,
-                                onClick = { selectedLeather = if (selectedLeather == lt) null else lt },
-                                label = { Text(lt.faLabel, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ProductSort.entries) { option ->
+                        FilterChip(
+                            selected = sortOption == option,
+                            onClick = { sortOption = option },
+                            label = { Text(option.label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("catalog_sort_${option.name.lowercase()}")
+                        )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(
-                        onClick = {
-                            val entries = ProductSort.entries
-                            sortOption = entries[(entries.indexOf(sortOption) + 1) % entries.size]
-                        },
-                        modifier = Modifier.testTag("catalog_sort_button")
-                    ) {
-                        Icon(Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(sortOption.label, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            // Leather Type Filter Row
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(LeatherType.entries) { lt ->
+                        FilterChip(
+                            selected = selectedLeather == lt,
+                            onClick = { selectedLeather = if (selectedLeather == lt) null else lt },
+                            label = { Text(lt.faLabel, style = MaterialTheme.typography.labelSmall) }
+                        )
                     }
                 }
             }
@@ -207,9 +365,11 @@ fun CatalogScreen(
             if (filteredProducts.isEmpty()) {
                 item {
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .leatherStitchBorder(cornerRadius = 18.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        shape = RoundedCornerShape(20.dp)
+                        shape = MaterialTheme.shapes.medium
                     ) {
                         Column(
                             modifier = Modifier
@@ -230,7 +390,7 @@ fun CatalogScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "برای ثبت کیف، کفش یا اکسسوری چرم طبیعی دکمه «+» را بزنید.",
+                                text = "برای ثبت کیف، کفش یا اکسسوری جدید دکمه «+ محصول جدید» را بزنید یا از API سایت همگام‌سازی کنید.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -248,34 +408,82 @@ fun CatalogScreen(
                         },
                         onDelete = { onDeleteProduct(product.id) },
                         onGenerateCaption = { onGenerateCaption(product) },
-                        onSendToBale = { productToSend = product }
+                        onSendToBale = { productToSend = product },
+                        onPickPhoto = {
+                            photoTargetProduct = product
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
                     )
                 }
             }
         }
 
-        FloatingActionButton(
+        ExtendedFloatingActionButton(
             onClick = {
                 editingProduct = null
                 showProductDialog = true
             },
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("محصول جدید", fontWeight = FontWeight.SemiBold) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
                 .testTag("add_product_fab"),
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary
-        ) {
-            Icon(Icons.Default.Add, contentDescription = "افزودن محصول جدید")
-        }
+        )
+    }
+
+    if (showWebsiteApiDialog) {
+        WebsiteApiSyncDialog(
+            initialUrl = websiteApiUrl,
+            hasSavedKey = hasWebsiteApiKey,
+            onDismiss = { showWebsiteApiDialog = false },
+            onSync = { url, key, secret ->
+                onSyncWebsiteApi(url, key, secret)
+                showWebsiteApiDialog = false
+            }
+        )
+    }
+
+    if (showChannelConfigDialog) {
+        ChannelSourceConfigDialog(
+            initialChannelsRaw = productSourceChannelsRaw,
+            initialAutoImportEnabled = autoImportChannelProductsEnabled,
+            isBusy = isBusy,
+            onDismiss = { showChannelConfigDialog = false },
+            onSave = onSaveProductSourceChannels,
+            onVerifyChannel = onVerifyBaleChannel
+        )
+    }
+
+    if (showManualChannelPostDialog) {
+        ManualChannelPostDialog(
+            defaultChannelName = configuredSourceChannels.firstOrNull().orEmpty(),
+            isBusy = isBusy,
+            onDismiss = { showManualChannelPostDialog = false },
+            onExtract = onExtractFromChannelPost
+        )
     }
 
     if (showProductDialog) {
         ProductEditorDialog(
             initial = editingProduct,
-            onDismiss = { showProductDialog = false },
-            onSave = {
-                onSaveProduct(it)
+            isApprovingChannelDraft = approvingDraftForEdit != null,
+            onDismiss = {
+                showProductDialog = false
+                approvingDraftForEdit = null
+            },
+            onSave = { saved ->
+                val pending = approvingDraftForEdit
+                if (pending != null) {
+                    onApprovePendingProduct(pending, saved)
+                    approvingDraftForEdit = null
+                } else {
+                    onSaveProduct(saved)
+                }
                 showProductDialog = false
             }
         )
@@ -324,7 +532,8 @@ private fun ProductCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onGenerateCaption: () -> Unit,
-    onSendToBale: () -> Unit
+    onSendToBale: () -> Unit,
+    onPickPhoto: () -> Unit
 ) {
     val isShoe = product.categoryEnum() == ProductCategory.SHOES_FORMAL ||
         product.categoryEnum() == ProductCategory.SHOES_CASUAL
@@ -337,8 +546,9 @@ private fun ProductCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .leatherStitchBorder(cornerRadius = 18.dp)
             .testTag("product_card_${product.id}"),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
@@ -370,21 +580,22 @@ private fun ProductCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
                             shape = RoundedCornerShape(99.dp)
                         ) {
                             Text(
                                 text = "${product.categoryEnum().faLabel} • ${product.leatherTypeEnum().faLabel}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                             )
                         }
                         Row {
-                            IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
+                            IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.Edit, contentDescription = "ویرایش", modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
                                 Icon(
                                     Icons.Default.Delete,
                                     contentDescription = "حذف",
@@ -402,7 +613,7 @@ private fun ProductCard(
                     Text(
                         text = formatToman(product.priceToman),
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.tertiary,
+                        color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -419,23 +630,43 @@ private fun ProductCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            // Direct Photo Picker button (Bazoyar Page 5 — zero storage permissions)
+            OutlinedButton(
+                onClick = onPickPhoto,
+                enabled = !isBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("pick_product_photo_${product.id}"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("افزودن عکس محصول از گالری")
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = onSendToBale,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("ارسال در بله")
                 }
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onGenerateCaption,
                     enabled = !isBusy,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -448,8 +679,79 @@ private fun ProductCard(
 }
 
 @Composable
+private fun WebsiteApiSyncDialog(
+    initialUrl: String,
+    hasSavedKey: Boolean,
+    onDismiss: () -> Unit,
+    onSync: (String, String, String) -> Unit
+) {
+    var apiUrl by remember { mutableStateOf(initialUrl) }
+    var consumerKey by remember { mutableStateOf("") }
+    var consumerSecret by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("اتصال به API سایت فروشگاه") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "آدرس HTTPS اندپوینت WooCommerce (مثلاً https://yourshop.ir/wp-json/wc/v3/products) یا API اختصاصی JSON را وارد کنید. کلیدها به‌صورت رمزنگاری‌شده ذخیره می‌شوند.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = apiUrl,
+                    onValueChange = { apiUrl = it },
+                    label = { Text("آدرس HTTPS محصولات *") },
+                    placeholder = { Text("https://yourshop.ir/wp-json/wc/v3/products") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("website_api_url_input"),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = consumerKey,
+                    onValueChange = { consumerKey = it },
+                    label = { Text(if (hasSavedKey) "Consumer Key (ذخیره‌شده — برای تغییر وارد کنید)" else "Consumer Key (اختیاری)") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("website_api_key_input"),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = consumerSecret,
+                    onValueChange = { consumerSecret = it },
+                    label = { Text(if (hasSavedKey) "Consumer Secret (ذخیره‌شده)" else "Consumer Secret (اختیاری)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("website_api_secret_input"),
+                    singleLine = true
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSync(apiUrl, consumerKey, consumerSecret) },
+                enabled = apiUrl.trim().startsWith("https://", ignoreCase = true),
+                modifier = Modifier.testTag("confirm_website_api_sync_btn")
+            ) {
+                Text("همگام‌سازی محصولات")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("انصراف") }
+        }
+    )
+}
+
+@Composable
 private fun ProductEditorDialog(
     initial: LeatherProduct?,
+    isApprovingChannelDraft: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (LeatherProduct) -> Unit
 ) {
@@ -467,7 +769,15 @@ private fun ProductEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "افزودن محصول چرم طبیعی" else "ویرایش محصول") },
+        title = {
+            Text(
+                when {
+                    isApprovingChannelDraft -> "بررسی و تایید محصول کانال"
+                    initial == null -> "افزودن محصول چرم طبیعی"
+                    else -> "ویرایش محصول"
+                }
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -542,14 +852,14 @@ private fun ProductEditorDialog(
                 OutlinedTextField(
                     value = paymentUrl,
                     onValueChange = { paymentUrl = it },
-                    label = { Text("لینک پرداخت مستقیم (اختیاری)") },
+                    label = { Text("لینک پرداخت مستقیم HTTPS (اختیاری)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
                 OutlinedTextField(
                     value = imageUrl,
                     onValueChange = { imageUrl = it },
-                    label = { Text("آدرس URL تصویر محصول (اختیاری)") },
+                    label = { Text("آدرس HTTPS تصویر محصول (اختیاری)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
@@ -588,7 +898,7 @@ private fun ProductEditorDialog(
                 enabled = title.isNotBlank(),
                 modifier = Modifier.testTag("save_product_button")
             ) {
-                Text("ذخیره محصول")
+                Text(if (isApprovingChannelDraft) "تایید و افزودن" else "ذخیره محصول")
             }
         },
         dismissButton = {

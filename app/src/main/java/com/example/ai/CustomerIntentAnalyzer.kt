@@ -138,7 +138,8 @@ object CustomerIntentAnalyzer {
         val warrantyHits = countMatches(normalized, "گارانتی", "ضمانت", "تعویض", "مرجوع", "پس دادن")
         if (warrantyHits > 0) boost(CustomerIntent.WARRANTY_AND_EXCHANGE, 4 + warrantyHits * 2)
 
-        val giftHits = countMatches(normalized, "هدیه", "کادو", "ست", "تولد", "روز مرد", "روز زن", "سالگرد", "جعبه")
+        val giftHits = countMatches(normalized, "هدیه", "کادو", "تولد", "روز مرد", "روز زن", "سالگرد", "جعبه") +
+            if (Regex("(?<![\\p{L}])ست(?![\\p{L}])").containsMatchIn(normalized)) 1 else 0
         if (giftHits > 0) boost(CustomerIntent.GIFT_SUGGESTION, 3 + giftHits)
 
         val supportHits = countMatches(normalized, "مشکل", "خراب", "نرسید", "تاخیر", "پیگیری", "شکایت", "کد رهگیری")

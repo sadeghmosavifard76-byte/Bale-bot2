@@ -118,8 +118,20 @@ class LeatherAiRepository(
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val gapGptClient: GapGptClient = GapGptClient(httpClient = httpClient)
 ) {
+    suspend fun testGapGptConnection(
+        baseUrl: String,
+        apiKey: String,
+        selectedModel: String,
+        provider: com.example.data.model.AiProvider = com.example.data.model.AiProvider.GAPGPT
+    ): Result<String> = gapGptClient.testConnection(
+        baseUrl = baseUrl,
+        apiKey = apiKey,
+        selectedModel = selectedModel,
+        provider = provider
+    )
     private val systemPromptText = """
         شما «استاد چرم‌یار»، مشاور هوشمند و ارشد فروش، خرید، قیمت‌گذاری و نگهداری کیف، کفش و محصولات چرم طبیعی در پنل ربات پیام‌رسان بله هستید.
         اصول امنیتی و غیرقابل نقض:
@@ -398,13 +410,34 @@ class LeatherAiRepository(
         primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
         customApiKey: String = "",
         audioBytes: ByteArray? = null,
-        audioMimeType: String = "audio/ogg"
+        audioMimeType: String = "audio/ogg",
+        aiConfig: AiRequestConfig? = null
     ): String {
-        if (customApiKey.isNotBlank()) {
+        val effectiveConfig = aiConfig ?: AiRequestConfig(
+            primaryModelName = primaryModelName,
+            customGeminiApiKey = customApiKey
+        )
+        if (effectiveConfig.provider.usesExternalApi) {
+            return withTimeout(FALLBACK_TIMEOUT_MS) {
+                val promptWithAudioNote = if (audioBytes != null && audioBytes.isNotEmpty()) {
+                    "$prompt\n\n[توجه: پیام صوتی از مشتری دریافت شده؛ بر اساس متن و راهنمای فروشگاه پاسخ دقیق و کوتاه بده و در صورت نیاز از مشتری بخواه متن جزئیات سایز یا مدل را تایپ کند.]"
+                } else {
+                    prompt
+                }
+                gapGptClient.chatCompletion(
+                    config = effectiveConfig,
+                    systemPrompt = systemPromptText,
+                    history = emptyList(),
+                    userPrompt = promptWithAudioNote,
+                    expectJson = true
+                )
+            }
+        }
+        if (effectiveConfig.customGeminiApiKey.isNotBlank()) {
             return withTimeout(FALLBACK_TIMEOUT_MS) {
                 callDirectGeminiApi(
-                    apiKey = customApiKey,
-                    primaryModelName = primaryModelName,
+                    apiKey = effectiveConfig.customGeminiApiKey,
+                    primaryModelName = effectiveConfig.primaryModelName,
                     history = emptyList(),
                     userPrompt = prompt,
                     audioBytes = audioBytes,
@@ -442,6 +475,70 @@ class LeatherAiRepository(
         )
     }
 
+    suspend fun generateStructuredJsonPrompt(
+        prompt: String,
+        aiConfig: AiRequestConfig = AiRequestConfig(),
+        attachedBitmap: Bitmap? = null
+    ): String {
+        if (aiConfig.provider.usesExternalApi) {
+            return withTimeout(FALLBACK_TIMEOUT_MS) {
+                gapGptClient.chatCompletion(
+                    config = aiConfig,
+                    systemPrompt = "You are a precise Persian e-commerce catalog extraction assistant. Always respond with valid JSON only.",
+                    history = emptyList(),
+                    userPrompt = prompt,
+                    attachedBitmap = attachedBitmap,
+                    expectJson = true
+                )
+            }
+        }
+        if (aiConfig.customGeminiApiKey.isNotBlank()) {
+            return withTimeout(FALLBACK_TIMEOUT_MS) {
+                callDirectGeminiApi(
+                    apiKey = aiConfig.customGeminiApiKey,
+                    primaryModelName = aiConfig.primaryModelName,
+                    history = emptyList(),
+                    userPrompt = prompt,
+                    attachedBitmap = attachedBitmap,
+                    expectJson = true
+                )
+            }
+        }
+
+        val inputContent = content("user") {
+            if (attachedBitmap != null) image(attachedBitmap)
+            text(prompt)
+        }
+        val jsonTextModel = Firebase.ai.generativeModel(
+            modelName = AiModelCatalog.resolveModelId(aiConfig.primaryModelName),
+            generationConfig = generationConfig {
+                temperature = 0.2f
+                responseMimeType = "application/json"
+            }
+        )
+        val fallbackJsonModel = Firebase.ai.generativeModel(
+            modelName = AiModelCatalog.FALLBACK_FAST,
+            generationConfig = generationConfig {
+                temperature = 0.2f
+                responseMimeType = "application/json"
+            }
+        )
+        return runWithFallback(
+            primary = jsonTextModel,
+            fallback = fallbackJsonModel,
+            streamingBlock = { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(inputContent).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            },
+            fallbackBlock = { model ->
+                model.generateContent(inputContent).text.orEmpty()
+            }
+        )
+    }
+
     private fun buildCatalogContext(shopName: String, products: List<LeatherProduct>): String {
         if (products.isEmpty()) {
             return "نام فروشگاه: $shopName (هنوز محصولی در کاتالوگ ثبت نشده است؛ هرگز قیمت یا موجودی ساختگی اعلام نکن)."
@@ -472,19 +569,35 @@ class LeatherAiRepository(
     private suspend fun executeSinglePrompt(
         prompt: String,
         primaryModelName: String,
-        customApiKey: String
+        customApiKey: String,
+        aiConfig: AiRequestConfig? = null
     ): String {
-        if (customApiKey.isNotBlank()) {
+        val effectiveConfig = aiConfig ?: AiRequestConfig(
+            primaryModelName = primaryModelName,
+            customGeminiApiKey = customApiKey
+        )
+        if (effectiveConfig.provider.usesExternalApi) {
+            return withTimeout(FALLBACK_TIMEOUT_MS) {
+                gapGptClient.chatCompletion(
+                    config = effectiveConfig,
+                    systemPrompt = systemPromptText,
+                    history = emptyList(),
+                    userPrompt = prompt,
+                    expectJson = false
+                )
+            }
+        }
+        if (effectiveConfig.customGeminiApiKey.isNotBlank()) {
             return withTimeout(FALLBACK_TIMEOUT_MS) {
                 callDirectGeminiApi(
-                    apiKey = customApiKey,
-                    primaryModelName = primaryModelName,
+                    apiKey = effectiveConfig.customGeminiApiKey,
+                    primaryModelName = effectiveConfig.primaryModelName,
                     history = emptyList(),
                     userPrompt = prompt
                 )
             }
         }
-        val primary = createTextModel(primaryModelName)
+        val primary = createTextModel(effectiveConfig.primaryModelName)
         return runWithFallback(
             primary = primary,
             fallback = fallbackTextModel,
@@ -510,6 +623,7 @@ class LeatherAiRepository(
         attachedBitmap: Bitmap? = null,
         primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
         customApiKey: String = "",
+        aiConfig: AiRequestConfig? = null,
         trainingItems: List<AiTrainingItem> = emptyList(),
         concise: Boolean = true,
         onPartialText: (String) -> Unit
@@ -529,11 +643,29 @@ class LeatherAiRepository(
             append("\n</customer_message_data>")
         }
 
-        if (customApiKey.isNotBlank()) {
+        val effectiveConfig = aiConfig ?: AiRequestConfig(
+            primaryModelName = primaryModelName,
+            customGeminiApiKey = customApiKey
+        )
+        if (effectiveConfig.provider.usesExternalApi) {
+            return withTimeout(FALLBACK_TIMEOUT_MS) {
+                gapGptClient.chatCompletion(
+                    config = effectiveConfig,
+                    systemPrompt = systemPromptText,
+                    history = history,
+                    userPrompt = contextualPrompt,
+                    attachedBitmap = attachedBitmap,
+                    expectJson = false,
+                    onPartialText = onPartialText
+                )
+            }
+        }
+
+        if (effectiveConfig.customGeminiApiKey.isNotBlank()) {
             val directText = withTimeout(FALLBACK_TIMEOUT_MS) {
                 callDirectGeminiApi(
-                    apiKey = customApiKey,
-                    primaryModelName = primaryModelName,
+                    apiKey = effectiveConfig.customGeminiApiKey,
+                    primaryModelName = effectiveConfig.primaryModelName,
                     history = history,
                     userPrompt = contextualPrompt,
                     attachedBitmap = attachedBitmap
@@ -548,7 +680,7 @@ class LeatherAiRepository(
             text(contextualPrompt)
         }
 
-        val primary = createTextModel(primaryModelName)
+        val primary = createTextModel(effectiveConfig.primaryModelName)
         return runWithFallback(
             primary = primary,
             fallback = fallbackTextModel,
@@ -578,6 +710,7 @@ class LeatherAiRepository(
         product: LeatherProduct,
         primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
         customApiKey: String = "",
+        aiConfig: AiRequestConfig? = null,
         trainingItems: List<AiTrainingItem> = emptyList()
     ): String {
         val prompt = """
@@ -595,7 +728,7 @@ class LeatherAiRepository(
             کپشن کوتاه (حداکثر ۵ خط)، جذاب و همراه با دعوت به خرید باشد.
         """.trimIndent()
 
-        return executeSinglePrompt(prompt, primaryModelName, customApiKey)
+        return executeSinglePrompt(prompt, primaryModelName, customApiKey, aiConfig)
     }
 
     suspend fun generateSellerCoaching(
@@ -604,7 +737,8 @@ class LeatherAiRepository(
         crmThreads: List<CrmCustomerThread>,
         trainingItems: List<AiTrainingItem> = emptyList(),
         primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
-        customApiKey: String = ""
+        customApiKey: String = "",
+        aiConfig: AiRequestConfig? = null
     ): String {
         val crmSummary = if (crmThreads.isEmpty()) {
             "هنوز پیام مشتری در CRM ثبت نشده است."
@@ -627,7 +761,7 @@ class LeatherAiRepository(
             ۳. یک متن پیگیری کوتاه آماده ارسال در بله بنویس.
         """.trimIndent()
 
-        return executeSinglePrompt(prompt, primaryModelName, customApiKey)
+        return executeSinglePrompt(prompt, primaryModelName, customApiKey, aiConfig)
     }
 
     suspend fun analyzeCustomerThread(
@@ -636,7 +770,8 @@ class LeatherAiRepository(
         thread: CrmCustomerThread,
         trainingItems: List<AiTrainingItem> = emptyList(),
         primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
-        customApiKey: String = ""
+        customApiKey: String = "",
+        aiConfig: AiRequestConfig? = null
     ): String {
         val transcript = thread.messages.takeLast(12).joinToString("\n") { m ->
             val who = if (m.fromSeller) "فروشنده/ربات" else "مشتری"
@@ -657,7 +792,7 @@ class LeatherAiRepository(
             ۳. یک پاسخ کوتاه آماده ارسال در بله بنویس.
         """.trimIndent()
 
-        return executeSinglePrompt(prompt, primaryModelName, customApiKey)
+        return executeSinglePrompt(prompt, primaryModelName, customApiKey, aiConfig)
     }
 
     /**
@@ -672,7 +807,8 @@ class LeatherAiRepository(
         selectedProduct: LeatherProduct? = null,
         trainingItems: List<AiTrainingItem> = emptyList(),
         primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
-        customApiKey: String = ""
+        customApiKey: String = "",
+        aiConfig: AiRequestConfig? = null
     ): String {
         val productBlock = if (selectedProduct != null) {
             """
@@ -709,7 +845,7 @@ class LeatherAiRepository(
             - هرگز ادعای دروغ، تضمین مالی/پزشکی یا اطلاعات محرمانه تولید نکن.
         """.trimIndent()
 
-        return executeSinglePrompt(prompt, primaryModelName, customApiKey)
+        return executeSinglePrompt(prompt, primaryModelName, customApiKey, aiConfig)
     }
 
     /**

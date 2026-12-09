@@ -7,6 +7,7 @@ import com.example.BuildConfig
 import com.example.data.model.BaleBotCommandSpec
 import com.example.data.model.BaleBotProfile
 import com.example.data.model.BaleCallbackQuery
+import com.example.data.model.BaleChannelPost
 import com.example.data.model.BaleChatInfo
 import com.example.data.model.BaleUpdatesBatch
 import com.example.data.model.BaleWebhookStatus
@@ -278,6 +279,7 @@ class BaleBotService(
                     val array = res.data.optJSONArray("result") ?: JSONArray()
                     val messages = mutableListOf<IncomingBaleMessage>()
                     val callbacks = mutableListOf<BaleCallbackQuery>()
+                    val channelPosts = mutableListOf<BaleChannelPost>()
                     var maxUpdateId = 0L
 
                     for (i in 0 until array.length()) {
@@ -308,6 +310,45 @@ class BaleBotService(
                                         messageId = cbMsg?.optLong("message_id", 0L) ?: 0L
                                     )
                                 )
+                            }
+                            continue
+                        }
+
+                        val channelPostObj = update.optJSONObject("channel_post")
+                            ?: update.optJSONObject("edited_channel_post")
+                        if (channelPostObj != null) {
+                            val postChat = channelPostObj.optJSONObject("chat")
+                            val postChatId = postChat?.opt("id")?.toString().orEmpty()
+                            if (postChatId.isNotBlank()) {
+                                val postText = channelPostObj.optString("text", "")
+                                    .ifBlank { channelPostObj.optString("caption", "") }
+                                val postPhotos = channelPostObj.optJSONArray("photo")
+                                var postPhotoFileId: String? = null
+                                if (postPhotos != null && postPhotos.length() > 0) {
+                                    postPhotoFileId = postPhotos.optJSONObject(postPhotos.length() - 1)
+                                        ?.optString("file_id", "")
+                                        ?.takeIf { it.isNotBlank() }
+                                }
+                                val postPhotoUrl = if (postPhotoFileId != null) {
+                                    getFileDownloadUrl(cleanToken, postPhotoFileId)
+                                } else {
+                                    null
+                                }
+                                if (postText.isNotBlank() || postPhotoFileId != null) {
+                                    channelPosts.add(
+                                        BaleChannelPost(
+                                            updateId = updateId,
+                                            messageId = channelPostObj.optLong("message_id", 0L),
+                                            chatId = postChatId,
+                                            channelUsername = postChat?.optString("username", "").orEmpty(),
+                                            channelTitle = postChat?.optString("title", "").orEmpty(),
+                                            text = postText,
+                                            photoFileId = postPhotoFileId,
+                                            photoDownloadUrl = postPhotoUrl,
+                                            dateEpochSeconds = channelPostObj.optLong("date", 0L)
+                                        )
+                                    )
+                                }
                             }
                             continue
                         }
@@ -382,6 +423,7 @@ class BaleBotService(
                         BaleUpdatesBatch(
                             messages = messages.sortedByDescending { it.updateId },
                             callbackQueries = callbacks,
+                            channelPosts = channelPosts.sortedByDescending { it.updateId },
                             nextOffset = if (maxUpdateId > 0L) maxUpdateId + 1L else null
                         )
                     )

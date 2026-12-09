@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/img_launcher_badge_1796491863425"
+        android:drawable="@drawable/img_bazoyar_icon_fg"
         android:gravity="center" />
 </layer-list>

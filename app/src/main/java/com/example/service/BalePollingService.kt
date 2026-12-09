@@ -209,14 +209,16 @@ class BalePollingService : Service() {
                     result.onSuccess { sync ->
                         val newlyProcessed = sync.processedMessages.size
                         val newlyReplied = sync.aiReplies + sync.ruleReplies
-                        if (newlyProcessed > 0 || newlyReplied > 0) {
+                        val newlyImported = sync.importedChannelDrafts
+                        if (newlyProcessed > 0 || newlyReplied > 0 || newlyImported > 0) {
                             totalProcessed += newlyProcessed
                             totalAutoReplied += newlyReplied
+                            val importNote = if (newlyImported > 0) " • $newlyImported محصول جدید از کانال در صف تایید." else ""
                             _serviceState.value = _serviceState.value.copy(
                                 running = true,
                                 processedCount = totalProcessed,
                                 autoRepliedCount = totalAutoReplied,
-                                statusNoteFa = "سرویس زنده فعال است • $totalProcessed پیام بررسی و $totalAutoReplied پاسخ ارسال شد."
+                                statusNoteFa = "سرویس زنده فعال است • $totalProcessed پیام بررسی و $totalAutoReplied پاسخ ارسال شد.$importNote"
                             )
                             updateNotification(totalProcessed, totalAutoReplied)
                         }

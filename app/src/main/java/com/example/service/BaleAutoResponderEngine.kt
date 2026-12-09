@@ -1,5 +1,7 @@
 package com.example.service
 
+import android.content.Context
+import android.net.Uri
 import android.util.Log
 import com.example.BuildConfig
 import com.example.ai.LeatherAiRepository
@@ -39,7 +41,8 @@ class BaleAutoResponderEngine(
     private val shopRepositoryProvider: () -> ShopDataSource,
     private val crmStore: CrmStore,
     private val voiceAudioHelper: VoiceAudioHelper,
-    private val smartResponder: SmartCustomerResponder = SmartCustomerResponder(aiRepository)
+    private val smartResponder: SmartCustomerResponder = SmartCustomerResponder(aiRepository),
+    private val appContext: Context? = null
 ) {
 
     suspend fun handleCallbackQuery(
@@ -98,11 +101,14 @@ class BaleAutoResponderEngine(
                         if (product.description.isNotBlank()) append("\n${product.description}")
                     }
                     val kb = BaleInlineKeyboards.productActionKeyboard(product)
-                    val photoUrl = product.imageUrl?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
-                    val sent = if (photoUrl != null) {
-                        baleService.sendPhotoByUrl(token, callback.chatId, photoUrl, caption = text, replyMarkup = kb)
-                    } else {
-                        baleService.sendMessage(token, callback.chatId, text = text, replyMarkup = kb)
+                    val rawImg = product.imageUrl?.trim().orEmpty()
+                    val sent = when {
+                        appContext != null && (rawImg.startsWith("file://", ignoreCase = true) || rawImg.startsWith("content://", ignoreCase = true)) ->
+                            baleService.sendPhotoByUri(appContext, token, callback.chatId, Uri.parse(rawImg), caption = text, replyMarkup = kb)
+                        rawImg.startsWith("https://", ignoreCase = true) || rawImg.startsWith("http://", ignoreCase = true) ->
+                            baleService.sendPhotoByUrl(token, callback.chatId, rawImg, caption = text, replyMarkup = kb)
+                        else ->
+                            baleService.sendMessage(token, callback.chatId, text = text, replyMarkup = kb)
                     }
                     sent.isSuccess
                 }
@@ -202,7 +208,7 @@ class BaleAutoResponderEngine(
                 token = token,
                 chatId = incoming.chatId,
                 text = welcome,
-                replyMarkup = BaleInlineKeyboards.mainMenuKeyboard()
+                replyMarkup = if (settings.inlineButtonsEnabled) BaleInlineKeyboards.mainMenuKeyboard() else null
             )
             if (res.isSuccess) {
                 crmStore.appendOutgoing(
@@ -223,9 +229,11 @@ class BaleAutoResponderEngine(
             }
         }
 
-        // 2. Try static AutoReplyRule first
-        if (matchedRule != null) {
-            val payUrl = matchedRule.paymentLink?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        // 2. Try static AutoReplyRule first (when custom rules switch is enabled)
+        if (settings.customRulesEnabled && matchedRule != null) {
+            val payUrl = if (settings.autoSendPaymentInfoEnabled) {
+                matchedRule.paymentLink?.takeIf { it.startsWith("https://") }
+            } else null
             val sendRes = if (!matchedRule.photoUrl.isNullOrBlank()) {
                 baleService.sendPhotoByUrl(
                     token = token,
@@ -313,6 +321,7 @@ class BaleAutoResponderEngine(
                 singleCustomerHistory = recentContext,
                 primaryModelName = settings.aiPrimaryModel,
                 customApiKey = settings.geminiApiKey,
+                aiConfig = com.example.ai.AiRequestConfig.fromSettings(settings),
                 incomingAudioBytes = audioBytes,
                 incomingAudioMimeType = "audio/ogg"
             ).getOrElse { err ->
@@ -326,31 +335,50 @@ class BaleAutoResponderEngine(
             val matchedProduct = payload.matchedProductId?.let { id ->
                 products.firstOrNull { it.id == id }
             }
-            val productPhotoUrl = matchedProduct?.imageUrl?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
-            val replyMarkup = when {
-                matchedProduct != null -> BaleInlineKeyboards.productActionKeyboard(matchedProduct)
-                payload.suggestPayment -> BaleInlineKeyboards.multiGatewayPaymentKeyboard(
-                    settings = settings,
-                    trackingCode = incoming.chatId.take(12)
-                )
-                else -> null
-            }
+            val rawProductPhoto = matchedProduct?.imageUrl?.trim().orEmpty()
+            val productPhotoUrl = rawProductPhoto.takeIf { it.isNotBlank() }
+            val replyMarkup = if (settings.inlineButtonsEnabled) {
+                when {
+                    matchedProduct != null -> BaleInlineKeyboards.productActionKeyboard(matchedProduct)
+                    payload.suggestPayment && settings.autoSendPaymentInfoEnabled -> BaleInlineKeyboards.multiGatewayPaymentKeyboard(
+                        settings = settings,
+                        trackingCode = incoming.chatId.take(12)
+                    )
+                    else -> null
+                }
+            } else null
 
-            val sendRes = if (payload.sendProductPhoto && productPhotoUrl != null) {
-                baleService.sendPhotoByUrl(
-                    token = token,
-                    chatId = incoming.chatId,
-                    photoUrl = productPhotoUrl,
-                    caption = payload.replyText,
-                    replyMarkup = replyMarkup
-                )
-            } else {
-                baleService.sendMessage(
-                    token = token,
-                    chatId = incoming.chatId,
-                    text = payload.replyText,
-                    replyMarkup = replyMarkup
-                )
+            val sendRes = when {
+                settings.smartCatalogPhotoReplyEnabled && payload.sendProductPhoto &&
+                    appContext != null &&
+                    (rawProductPhoto.startsWith("file://", ignoreCase = true) || rawProductPhoto.startsWith("content://", ignoreCase = true)) -> {
+                    baleService.sendPhotoByUri(
+                        context = appContext,
+                        token = token,
+                        chatId = incoming.chatId,
+                        photoUri = Uri.parse(rawProductPhoto),
+                        caption = payload.replyText,
+                        replyMarkup = replyMarkup
+                    )
+                }
+                settings.smartCatalogPhotoReplyEnabled && payload.sendProductPhoto &&
+                    (rawProductPhoto.startsWith("https://", ignoreCase = true) || rawProductPhoto.startsWith("http://", ignoreCase = true)) -> {
+                    baleService.sendPhotoByUrl(
+                        token = token,
+                        chatId = incoming.chatId,
+                        photoUrl = rawProductPhoto,
+                        caption = payload.replyText,
+                        replyMarkup = replyMarkup
+                    )
+                }
+                else -> {
+                    baleService.sendMessage(
+                        token = token,
+                        chatId = incoming.chatId,
+                        text = payload.replyText,
+                        replyMarkup = replyMarkup
+                    )
+                }
             }
 
             if (sendRes.isSuccess) {

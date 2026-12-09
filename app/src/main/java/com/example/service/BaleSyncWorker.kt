@@ -48,9 +48,11 @@ class BaleSyncWorker(
         return syncRes.fold(
             onSuccess = { summary ->
                 val replied = summary.aiReplies + summary.ruleReplies
-                if (replied > 0) {
+                val imported = summary.importedChannelDrafts
+                if (replied > 0 || imported > 0) {
+                    val importNote = if (imported > 0) " و $imported محصول کانال آماده تایید شد" else ""
                     container.preferencesRepository.savePollingStatusNote(
-                        "همگام‌سازی دوره‌ای WorkManager فعال است (آخرین اجرا: $replied پاسخ خودکار ارسال شد)."
+                        "همگام‌سازی دوره‌ای WorkManager فعال است (آخرین اجرا: $replied پاسخ خودکار$importNote)."
                     )
                 }
                 Result.success()

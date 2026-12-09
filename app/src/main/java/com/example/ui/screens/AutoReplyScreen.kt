@@ -30,8 +30,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,12 +52,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AutoReplyRule
+import com.example.data.model.BotSettings
 import com.example.data.model.MatchType
 import com.example.data.model.RuleCategory
+import com.example.ui.components.leatherStitchBorder
 
 @Composable
 fun AutoReplyScreen(
     rules: List<AutoReplyRule>,
+    botSettings: BotSettings = BotSettings(),
+    isLiveAutoResponderActive: Boolean = false,
+    onToggleLiveAutoResponder: (Boolean) -> Unit = {},
+    onUpdateAutoReplyToggles: (Boolean?, Boolean?, Boolean?, Boolean?) -> Unit = { _, _, _, _ -> },
     onSaveRule: (AutoReplyRule) -> Unit,
     onToggleRule: (String, Boolean) -> Unit,
     onDeleteRule: (String) -> Unit,
@@ -88,15 +95,17 @@ fun AutoReplyScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Auto-Reply Counter Banner
             item {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .leatherStitchBorder(cornerRadius = 18.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
                 ) {
                     Row(
                         modifier = Modifier
@@ -109,19 +118,19 @@ fun AutoReplyScreen(
                             Text(
                                 text = "آمار تعداد پاسخ‌های خودکار ربات بله",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
                                 text = "$totalHits پاسخ خودکار انجام‌شده",
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.tertiary,
+                                color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.testTag("total_autoreply_counter")
                             )
                             Text(
                                 text = "$activeCount قانون فعال از مجموع ${rules.size} قانون تعریف‌شده",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
                         Icon(
@@ -134,11 +143,74 @@ fun AutoReplyScreen(
                 }
             }
 
+            // Bazoyar 5 Auto-Reply Behavior Switches Card (Page 6)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .leatherStitchBorder(cornerRadius = 18.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "کنترل رفتار پاسخگویی خودکار بازویار",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        AutoReplySwitchRow(
+                            title = "پاسخ‌های آماده اختصاصی من",
+                            subtitle = "بررسی و اجرای قوانین کلمات کلیدی ثبت‌شده در این صفحه",
+                            checked = botSettings.customRulesEnabled,
+                            tag = "switch_custom_rules_enabled",
+                            onCheckedChange = { onUpdateAutoReplyToggles(it, null, null, null) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        AutoReplySwitchRow(
+                            title = "پاسخگویی هوشمند از کاتالوگ و عکس محصول",
+                            subtitle = "تشخیص نام کیف یا کفش در پیام مشتری و ارسال خودکار عکس و قیمت واقعی",
+                            checked = botSettings.smartCatalogPhotoReplyEnabled,
+                            tag = "switch_smart_catalog_photo",
+                            onCheckedChange = { onUpdateAutoReplyToggles(null, it, null, null) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        AutoReplySwitchRow(
+                            title = "دکمه‌های شیشه‌ای زیر پیام ربات",
+                            subtitle = "نمایش دکمه‌های منو، مشاهده محصول و خرید در بله",
+                            checked = botSettings.inlineButtonsEnabled,
+                            tag = "switch_inline_buttons",
+                            onCheckedChange = { onUpdateAutoReplyToggles(null, null, it, null) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        AutoReplySwitchRow(
+                            title = "ارسال خودکار لینک پرداخت / شماره کارت",
+                            subtitle = "افزودن خودکار اطلاعات پرداخت امن به پیام‌های فروش",
+                            checked = botSettings.autoSendPaymentInfoEnabled,
+                            tag = "switch_auto_payment_info",
+                            onCheckedChange = { onUpdateAutoReplyToggles(null, null, null, it) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        AutoReplySwitchRow(
+                            title = "فعال‌سازی ۲۴ ساعته در پس‌زمینه",
+                            subtitle = "پاسخگویی مداوم به پیام‌های بله حتی وقتی اپلیکیشن بسته است",
+                            checked = isLiveAutoResponderActive,
+                            tag = "switch_live_polling_24h",
+                            onCheckedChange = onToggleLiveAutoResponder
+                        )
+                    }
+                }
+            }
+
             // Live Auto-Reply Simulator
             item {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .leatherStitchBorder(cornerRadius = 18.dp),
+                    shape = MaterialTheme.shapes.medium,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(
@@ -278,20 +350,20 @@ fun AutoReplyScreen(
             }
         }
 
-        FloatingActionButton(
+        ExtendedFloatingActionButton(
             onClick = {
                 editingRule = null
                 showRuleDialog = true
             },
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("قانون جدید", fontWeight = FontWeight.SemiBold) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
                 .testTag("add_autoreply_fab"),
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary
-        ) {
-            Icon(Icons.Default.Add, contentDescription = "افزودن پاسخ خودکار")
-        }
+        )
     }
 
     if (showRuleDialog) {
@@ -302,6 +374,40 @@ fun AutoReplyScreen(
                 onSaveRule(it)
                 showRuleDialog = false
             }
+        )
+    }
+}
+
+@Composable
+private fun AutoReplySwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    tag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(tag)
         )
     }
 }
