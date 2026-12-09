@@ -21,13 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -38,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -45,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -57,10 +58,17 @@ import com.example.data.model.AutoReplyRule
 import com.example.data.model.BotContact
 import com.example.data.model.BotSettings
 import com.example.data.model.BroadcastCampaign
+import com.example.data.model.CrmCustomerThread
+import com.example.data.model.CrmLeadStage
 import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
 import com.example.data.model.PaymentStatus
 import com.example.data.model.formatToman
+import com.example.ui.components.KpiCard
+import com.example.ui.components.AtelierSectionHeader
+import com.example.ui.components.leatherStitchBorder
+import com.example.ui.navigation.AppRoute
+import com.example.ui.theme.atelierColors
 
 @Composable
 fun DashboardScreen(
@@ -70,30 +78,36 @@ fun DashboardScreen(
     paymentLinks: List<PaymentLink>,
     broadcasts: List<BroadcastCampaign>,
     contacts: List<BotContact>,
+    crmThreads: List<CrmCustomerThread>,
+    isLiveAutoResponderActive: Boolean,
     isBusy: Boolean,
+    onToggleLiveAutoResponder: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHtmlExport: () -> Unit,
     onSeedTemplates: () -> Unit,
-    onNavigateToTab: (Int) -> Unit,
+    onNavigateToRoute: (AppRoute) -> Unit,
     onSignOut: (() -> Unit)? = null
 ) {
+    val atelier = MaterialTheme.atelierColors
     val totalAutoReplyHits = autoReplies.sumOf { it.triggerCount }
     val activeRules = autoReplies.count { it.active }
     val paidSum = paymentLinks.filter { it.statusEnum() == PaymentStatus.PAID }.sumOf { it.amountToman }
     val pendingLinks = paymentLinks.count { it.statusEnum() == PaymentStatus.PENDING }
+    val hotLeads = crmThreads.count { it.leadStage == CrmLeadStage.HOT_LEAD }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Editorial Hero Header
+        // Editorial Luxury Leather Atelier Hero Header
         item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(190.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .height(206.dp)
+                    .clip(MaterialTheme.shapes.large)
+                    .leatherStitchBorder(cornerRadius = 26.dp, stitchColor = atelier.stitchGoldStrong)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_leather_hero_1796491864075),
@@ -106,7 +120,7 @@ fun DashboardScreen(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color(0x5521140E), Color(0xDD21140E))
+                                listOf(atelier.scrimTop, atelier.scrimBottom)
                             )
                         )
                 )
@@ -117,7 +131,7 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
-                        color = Color(0xAA21140E),
+                        color = atelier.scrimPill,
                         shape = CircleShape
                     ) {
                         IconButton(
@@ -127,13 +141,13 @@ fun DashboardScreen(
                             Icon(
                                 imageVector = Icons.Default.Settings,
                                 contentDescription = stringResource(id = R.string.bot_settings),
-                                tint = Color.White
+                                tint = atelier.goldIconTint
                             )
                         }
                     }
                     if (onSignOut != null) {
                         Surface(
-                            color = Color(0xAA21140E),
+                            color = atelier.scrimPill,
                             shape = CircleShape
                         ) {
                             IconButton(
@@ -143,7 +157,7 @@ fun DashboardScreen(
                                 Icon(
                                     imageVector = Icons.Default.Logout,
                                     contentDescription = stringResource(id = R.string.sign_out),
-                                    tint = Color.White
+                                    tint = atelier.onBannerTitle
                                 )
                             }
                         }
@@ -167,7 +181,7 @@ fun DashboardScreen(
                             Icon(
                                 imageVector = Icons.Default.Verified,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = atelier.onBannerTitle,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
@@ -177,7 +191,7 @@ fun DashboardScreen(
                                     "ربات بله در انتظار تنظیم توکن"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
+                                color = atelier.onBannerTitle
                             )
                         }
                     }
@@ -185,19 +199,88 @@ fun DashboardScreen(
                     Text(
                         text = settings.shopName,
                         style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
+                        color = atelier.onBannerTitle,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "پنل هوشمند مدیریت ربات بله، کاتالوگ چرم طبیعی و فروش",
+                        text = "آتلیه هوشمند فروش چرم طبیعی • پاسخگوی خودکار AI، ویس و CRM بله",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFEBD9C8)
+                        color = atelier.onBannerSubtitle
                     )
                 }
             }
         }
 
-        // KPI Grid (2x2)
+        // Prominent Live Automatic AI Customer Responder Card
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .leatherStitchBorder(
+                        cornerRadius = 20.dp,
+                        stitchColor = if (isLiveAutoResponderActive) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                    ),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isLiveAutoResponderActive) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                ),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isLiveAutoResponderActive) MaterialTheme.colorScheme.tertiary
+                                else MaterialTheme.colorScheme.primary
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SmartToy,
+                            contentDescription = null,
+                            tint = atelier.onBannerTitle,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (isLiveAutoResponderActive) "پاسخگوی خودکار AI روشن است" else "پاسخگوی خودکار AI به مشتریان بله",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isLiveAutoResponderActive) {
+                                "پیام‌های مشتریان هر ۵ ثانیه بررسی و با مشاوره کوتاه AI (+ عکس محصول) پاسخ داده می‌شوند."
+                            } else {
+                                "روشن کنید تا هوش مصنوعی خودکار به مشتریان بله مشاوره خرید و حدود قیمت بدهد."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = isLiveAutoResponderActive,
+                        onCheckedChange = onToggleLiveAutoResponder,
+                        modifier = Modifier.testTag("dashboard_live_auto_ai_switch")
+                    )
+                }
+            }
+        }
+
+        // KPI Grid (2x2 Luxury Atelier KpiCards)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
@@ -205,22 +288,24 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     KpiCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.Bolt,
-                        title = "تعداد پاسخ خودکار",
-                        value = "$totalAutoReplyHits",
-                        subtitle = "$activeRules قانون فعال",
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        onClick = { onNavigateToTab(2) }
+                        title = "مشتریان CRM بله",
+                        value = "${crmThreads.size}",
+                        subtitle = if (hotLeads > 0) "$hotLeads مشتری داغ خرید" else "${contacts.size} مخاطب ذخیره‌شده",
+                        icon = Icons.Default.Forum,
+                        accent = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToRoute(AppRoute.Messaging) }
                     )
                     KpiCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.Inventory2,
-                        title = "محصولات چرم",
+                        title = "کاتالوگ چرم",
                         value = "${products.size}",
                         subtitle = "موجودی کل: ${products.sumOf { it.stockCount }}",
-                        tint = MaterialTheme.colorScheme.primary,
-                        onClick = { onNavigateToTab(1) }
+                        icon = Icons.Default.Inventory2,
+                        accent = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToRoute(AppRoute.Catalog) }
                     )
                 }
                 Row(
@@ -228,22 +313,24 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     KpiCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.CreditCard,
-                        title = "لینک‌های پرداخت",
-                        value = "${paymentLinks.size}",
-                        subtitle = "$pendingLinks در انتظار پرداخت",
-                        tint = MaterialTheme.colorScheme.secondary,
-                        onClick = { onNavigateToTab(5) }
+                        title = "پاسخ‌های خودکار",
+                        value = "$totalAutoReplyHits",
+                        subtitle = "$activeRules قانون فعال",
+                        icon = Icons.Default.Bolt,
+                        accent = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToRoute(AppRoute.Intelligence) }
                     )
                     KpiCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.Campaign,
-                        title = "ارسال انبوه و مخاطب",
-                        value = "${broadcasts.size}",
-                        subtitle = "${contacts.size} چت/کانال ثبت‌شده",
-                        tint = MaterialTheme.colorScheme.primary,
-                        onClick = { onNavigateToTab(3) }
+                        title = "فاکتور و اقساط",
+                        value = "${paymentLinks.size}",
+                        subtitle = "$pendingLinks در انتظار واریز",
+                        icon = Icons.Default.CreditCard,
+                        accent = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onNavigateToRoute(AppRoute.FinanceSettings) }
                     )
                 }
             }
@@ -253,7 +340,9 @@ fun DashboardScreen(
         if (paidSum > 0L) {
             item {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .leatherStitchBorder(cornerRadius = 18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
                     shape = RoundedCornerShape(18.dp)
                 ) {
@@ -266,7 +355,7 @@ fun DashboardScreen(
                     ) {
                         Column {
                             Text(
-                                text = "مجموع فروش ثبت‌شده از لینک‌های پرداخت",
+                                text = "مجموع فروش ثبت‌شده از درگاه‌ها و کیف پول بله",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
@@ -288,14 +377,15 @@ fun DashboardScreen(
             }
         }
 
-        // AI Sales Consultant Spotlight Card
+        // AI Sales Consultant & Training Spotlight Card
         item {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onNavigateToTab(4) }
+                    .clickable { onNavigateToRoute(AppRoute.Intelligence) }
+                    .leatherStitchBorder(cornerRadius = 20.dp)
                     .testTag("dashboard_ai_card"),
-                shape = RoundedCornerShape(22.dp),
+                shape = MaterialTheme.shapes.medium,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
@@ -310,8 +400,8 @@ fun DashboardScreen(
                         painter = painterResource(id = R.drawable.img_ai_artisan_1796491867064),
                         contentDescription = stringResource(id = R.string.cd_ai_avatar),
                         modifier = Modifier
-                            .size(62.dp)
-                            .clip(RoundedCornerShape(16.dp)),
+                            .size(64.dp)
+                            .clip(MaterialTheme.shapes.small),
                         contentScale = ContentScale.Crop
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -326,14 +416,14 @@ fun DashboardScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "مشاور هوشمند فروش چرم طبیعی",
+                                text = "مشاور هوشمند، آموزش AI و ویس",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "تشخیص نوع چرم از عکس مشتری، پیشنهاد ست کیف و کفش، راهنمای سایز و نگارش پاسخ فروش آماده برای بله.",
+                            text = "مشاوره کوتاه و دقیق خرید و حدود قیمت چرم، پیشنهاد فروش به شما، پخش و ارسال صوتی به بله و بخش آموزش اختصاصی هوش مصنوعی.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -342,13 +432,12 @@ fun DashboardScreen(
             }
         }
 
-        // Quick Actions (Bot Settings + HTML Export + Starter Catalog)
+        // Quick Actions
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "ابزارهای سریع مدیریت ربات بله",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                AtelierSectionHeader(
+                    title = "ابزارهای سریع مدیریت ربات بله",
+                    subtitle = "تنظیم درگاه‌های اسنپ‌پی، ترب‌پی، دیجی‌پی، کارت به کارت و توکن بله"
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -360,11 +449,11 @@ fun DashboardScreen(
                             .weight(1f)
                             .height(50.dp)
                             .testTag("open_bot_settings_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("اتصال ربات بله")
+                        Text("تنظیمات ربات و درگاه")
                     }
                     FilledTonalButton(
                         onClick = onOpenHtmlExport,
@@ -372,7 +461,7 @@ fun DashboardScreen(
                             .weight(1f)
                             .height(50.dp)
                             .testTag("open_html_export_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -387,7 +476,7 @@ fun DashboardScreen(
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("seed_starter_data_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -395,90 +484,6 @@ fun DashboardScreen(
                     }
                 }
             }
-        }
-
-        // Bale Bot Capabilities Overview
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "امکانات فعال ربات پیام‌رسان بله",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "• دریافت پیام و عکس مشتریان (getUpdates + getFile) و پاسخ‌دهی مستقیم\n" +
-                            "• ارسال عکس با کپشن و دکمه شیشه‌ای پرداخت (sendPhoto + inline_keyboard)\n" +
-                            "• پیام انبوه هوشمند با صف‌بندی ایمن و دسته‌بندی مخاطبین\n" +
-                            "• صدور فاکتور بومی بله (sendInvoice) و لینک‌های پرداخت زرین‌پال/آیدی‌پی\n" +
-                            "• ثبت خودکار منوی دستورات بله (setMyCommands)، مدیریت وبهوک و استعلام اعضای کانال",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun KpiCard(
-    modifier: Modifier,
-    icon: ImageVector,
-    title: String,
-    value: String,
-    subtitle: String,
-    tint: Color,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(tint.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

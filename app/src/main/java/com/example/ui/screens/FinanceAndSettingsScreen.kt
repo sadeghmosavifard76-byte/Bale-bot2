@@ -1,0 +1,310 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.CreditCard
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.model.BotContact
+import com.example.data.model.BotSettings
+import com.example.data.model.CrmCustomerThread
+import com.example.data.model.LeatherProduct
+import com.example.data.model.PaymentLink
+import com.example.data.model.PaymentStatus
+import com.example.ui.components.AtelierPrimaryButton
+import com.example.ui.components.AtelierSectionHeader
+import com.example.ui.components.AtelierTonalButton
+import com.example.ui.components.HeroBanner
+import com.example.ui.components.leatherStitchBorder
+import com.example.util.SecretMasker
+
+/**
+ * Tab 5 — Finance & Settings Hub:
+ * 0: Payments, Bale Wallet, Installments & Invoices (PaymentsScreen)
+ * 1: Bot Settings, HTML Export, SAF JSON Backup/Restore (no secrets, no storage permissions), & Optional Cloud Sync
+ */
+@Composable
+fun FinanceAndSettingsScreen(
+    links: List<PaymentLink>,
+    products: List<LeatherProduct>,
+    contacts: List<BotContact>,
+    crmThreads: List<CrmCustomerThread>,
+    settings: BotSettings,
+    isSignedInCloud: Boolean,
+    isBusy: Boolean,
+    onCreateLink: (PaymentLink) -> Unit,
+    onMarkStatus: (String, PaymentStatus) -> Unit,
+    onAdvanceOrderStatus: (PaymentLink, PaymentStatus, String) -> Unit,
+    onDeleteLink: (String) -> Unit,
+    onSendToBale: (PaymentLink) -> Unit,
+    onOpenBotSettings: () -> Unit,
+    onOpenHtmlExport: () -> Unit,
+    onExportJsonBackup: () -> Unit,
+    onRestoreJsonBackup: () -> Unit,
+    onTriggerCloudSync: () -> Unit,
+    onSignOut: (() -> Unit)?
+) {
+    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+
+    BackHandler(enabled = selectedSubTab != 0) {
+        selectedSubTab = 0
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = selectedSubTab == 0,
+                onClick = { selectedSubTab = 0 },
+                label = { Text("${stringResource(R.string.finance_tab_payments)} (${links.size})") },
+                leadingIcon = { Icon(Icons.Default.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.testTag("finance_subtab_payments")
+            )
+            FilterChip(
+                selected = selectedSubTab == 1,
+                onClick = { selectedSubTab = 1 },
+                label = { Text(stringResource(R.string.finance_tab_settings_backup)) },
+                leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.testTag("finance_subtab_settings")
+            )
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+            when (selectedSubTab) {
+                0 -> PaymentsScreen(
+                    links = links,
+                    products = products,
+                    contacts = contacts,
+                    crmThreads = crmThreads,
+                    settings = settings,
+                    isBusy = isBusy,
+                    onCreateLink = onCreateLink,
+                    onMarkStatus = onMarkStatus,
+                    onAdvanceOrderStatus = onAdvanceOrderStatus,
+                    onDeleteLink = onDeleteLink,
+                    onSendToBale = onSendToBale
+                )
+                else -> SettingsAndBackupPanel(
+                    settings = settings,
+                    isSignedInCloud = isSignedInCloud,
+                    isBusy = isBusy,
+                    onOpenBotSettings = onOpenBotSettings,
+                    onOpenHtmlExport = onOpenHtmlExport,
+                    onExportJsonBackup = onExportJsonBackup,
+                    onRestoreJsonBackup = onRestoreJsonBackup,
+                    onTriggerCloudSync = onTriggerCloudSync,
+                    onSignOut = onSignOut
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsAndBackupPanel(
+    settings: BotSettings,
+    isSignedInCloud: Boolean,
+    isBusy: Boolean,
+    onOpenBotSettings: () -> Unit,
+    onOpenHtmlExport: () -> Unit,
+    onExportJsonBackup: () -> Unit,
+    onRestoreJsonBackup: () -> Unit,
+    onTriggerCloudSync: () -> Unit,
+    onSignOut: (() -> Unit)?
+) {
+    val maskedToken = SecretMasker.maskToken(settings.botToken)
+    val maskedGemini = SecretMasker.maskToken(settings.geminiApiKey)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            HeroBanner(
+                badge = "معماری آفلاین‌محور Room",
+                title = "تنظیمات ربات، امنیت و پشتیبان‌گیری",
+                subtitle = "داده‌های فروشگاه در ۹ جدول محلی Room نگهداری می‌شوند و توکن‌ها هرگز در فایل پشتیبان یا لاگ‌ها قرار نمی‌گیرند.",
+                icon = Icons.Default.Security
+            )
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().leatherStitchBorder(cornerRadius = 20.dp),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AtelierSectionHeader(
+                        title = "اتصال ربات بله و درگاه‌های پرداخت",
+                        subtitle = if (settings.isConfigured) {
+                            "توکن ثبت‌شده (پوشانده): $maskedToken"
+                        } else {
+                            "هنوز توکن ربات بله تنظیم نشده است"
+                        }
+                    )
+                    if (maskedGemini.isNotEmpty()) {
+                        Text(
+                            text = "کلید اختصاصی Gemini (پوشانده): $maskedGemini",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val maskedCard = SecretMasker.maskCardNumber(settings.cardNumber)
+                    if (maskedCard.isNotEmpty()) {
+                        Text(
+                            text = "کارت بانکی رمزنگاری‌شده: $maskedCard",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AtelierPrimaryButton(
+                            text = stringResource(R.string.bot_settings),
+                            icon = Icons.Default.Settings,
+                            onClick = onOpenBotSettings,
+                            modifier = Modifier.weight(1f).testTag("settings_hub_open_bot_settings_btn")
+                        )
+                        AtelierTonalButton(
+                            text = stringResource(R.string.export_html),
+                            icon = Icons.Default.Code,
+                            onClick = onOpenHtmlExport,
+                            modifier = Modifier.weight(1f).testTag("settings_hub_html_export_btn")
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().leatherStitchBorder(cornerRadius = 20.dp),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AtelierSectionHeader(
+                        title = stringResource(R.string.backup_section_title),
+                        subtitle = stringResource(R.string.backup_section_subtitle)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AtelierPrimaryButton(
+                            text = stringResource(R.string.action_backup_json),
+                            icon = Icons.Default.Download,
+                            enabled = !isBusy,
+                            onClick = onExportJsonBackup,
+                            modifier = Modifier.weight(1f).testTag("backup_export_json_btn")
+                        )
+                        AtelierTonalButton(
+                            text = stringResource(R.string.action_restore_json),
+                            icon = Icons.Default.UploadFile,
+                            enabled = !isBusy,
+                            onClick = onRestoreJsonBackup,
+                            modifier = Modifier.weight(1f).testTag("backup_restore_json_btn")
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().leatherStitchBorder(cornerRadius = 20.dp),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AtelierSectionHeader(
+                        title = "همگام‌سازی ابری اختیاری (Firestore)",
+                        subtitle = if (isSignedInCloud) {
+                            "متصل به حساب گوگل — کنترل تداخل خودکار بر اساس زمان بروزرسانی (updatedAt)"
+                        } else {
+                            "اپ در حالت آفلاین محلی فعال است. در صورت ورود با گوگل می‌توانید همگام‌سازی ابری انجام دهید."
+                        }
+                    )
+                    if (isSignedInCloud) {
+                        AtelierTonalButton(
+                            text = "همگام‌سازی دستی با Firestore",
+                            icon = Icons.Default.CloudSync,
+                            enabled = !isBusy,
+                            onClick = onTriggerCloudSync,
+                            modifier = Modifier.fillMaxWidth().testTag("cloud_sync_firestore_btn")
+                        )
+                    }
+                    if (onSignOut != null) {
+                        Spacer(Modifier.height(2.dp))
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_sign_out_btn")
+                        ) {
+                            Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isSignedInCloud) stringResource(R.string.sign_out) else "بازگشت به صفحه ورود گوگل",
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -15,6 +15,19 @@ val VazirmatnFontFamily = FontFamily(
     Font(R.font.vazirmatn, FontWeight.Bold)
 )
 
+val JetBrainsMonoFontFamily = FontFamily(
+    Font(R.font.jetbrains_mono, FontWeight.Normal),
+    Font(R.font.jetbrains_mono, FontWeight.Medium),
+    Font(R.font.jetbrains_mono, FontWeight.Bold)
+)
+
+val MonoCodeTextStyle = TextStyle(
+    fontFamily = JetBrainsMonoFontFamily,
+    fontWeight = FontWeight.Normal,
+    fontSize = 12.sp,
+    lineHeight = 18.sp
+)
+
 val Typography = Typography(
     displaySmall = TextStyle(
         fontFamily = VazirmatnFontFamily,

@@ -1,4 +1,4 @@
-package com.example.data.local
+package com.example.util
 
 import com.example.data.model.AutoReplyRule
 import com.example.data.model.BotSettings

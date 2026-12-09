@@ -111,7 +111,19 @@ fun onGoogleSignInClicked(
             onAuthCancelled()
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "ورود با حساب گوگل با خطا مواجه شد.")
+            val raw = e.localizedMessage.orEmpty()
+            val friendly = when {
+                raw.contains("403", ignoreCase = true) ||
+                    raw.contains("verifyAssertion", ignoreCase = true) ||
+                    raw.contains("<!DOCTYPE html>", ignoreCase = true) ->
+                    "دسترسی به سرور ورود گوگل از IP فعلی مسدود است (خطای 403). لطفاً سرور فیلترشکن (VPN) را به کشور دیگری (مثل آلمان، هلند یا آمریکا) تغییر دهید و مطمئن شوید برنامه «چرم‌یار بله» داخل تونل VPN است، سپس دوباره تلاش کنید."
+                raw.contains("network", ignoreCase = true) ||
+                    raw.contains("timeout", ignoreCase = true) ->
+                    "اتصال اینترنت ناپایدار است. لطفاً اینترنت و VPN را بررسی کرده و دوباره تلاش کنید."
+                raw.isNotBlank() -> raw.take(240)
+                else -> "ورود با حساب گوگل با خطا مواجه شد."
+            }
+            onAuthError(friendly)
         }
     }
 }

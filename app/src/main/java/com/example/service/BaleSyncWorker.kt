@@ -1,0 +1,97 @@
+package com.example.service
+
+import android.content.Context
+import android.util.Log
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.example.BuildConfig
+import com.example.CharmYarApplication
+import com.example.util.SecretMasker
+import kotlinx.coroutines.flow.firstOrNull
+import java.util.concurrent.TimeUnit
+
+private const val TAG = "BaleSyncWorker"
+
+/**
+ * WorkManager continuation & maintenance worker.
+ * Takes over Bale polling automatically when Android 15's 6-hour dataSync Foreground Service
+ * limit is reached (`onTimeout`), and periodically cleans up stale internal media files.
+ */
+class BaleSyncWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val container = (applicationContext as? CharmYarApplication)?.container ?: return Result.success()
+
+        // Always perform periodic internal storage cleanup for old recordings/downloads
+        runCatching { container.voiceAudioHelper.cleanupOldMediaFiles() }
+
+        val settings = container.preferencesRepository.settingsFlow.firstOrNull()
+        if (settings == null || !settings.liveAutoPollingEnabled || settings.botToken.isBlank()) {
+            cancelAll(applicationContext)
+            return Result.success()
+        }
+
+        val syncRes = container.syncBaleUpdates(
+            autoRespondMatches = true,
+            settingsOverride = settings
+        )
+        return syncRes.fold(
+            onSuccess = { summary ->
+                val replied = summary.aiReplies + summary.ruleReplies
+                if (replied > 0) {
+                    container.preferencesRepository.savePollingStatusNote(
+                        "همگام‌سازی دوره‌ای WorkManager فعال است (آخرین اجرا: $replied پاسخ خودکار ارسال شد)."
+                    )
+                }
+                Result.success()
+            },
+            onFailure = { err ->
+                if (BuildConfig.DEBUG) Log.w(TAG, "Periodic sync failed: ${SecretMasker.safeMessage(err)}")
+                Result.retry()
+            }
+        )
+    }
+
+    companion object {
+        const val UNIQUE_PERIODIC_WORK = "charmyar_bale_sync_periodic"
+        const val UNIQUE_ONETIME_WORK = "charmyar_bale_sync_immediate"
+
+        fun schedulePeriodicFallback(context: Context) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+            val immediate = OneTimeWorkRequestBuilder<BaleSyncWorker>()
+                .setConstraints(constraints)
+                .build()
+
+            val periodic = PeriodicWorkRequestBuilder<BaleSyncWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .build()
+
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.enqueueUniqueWork(UNIQUE_ONETIME_WORK, ExistingWorkPolicy.REPLACE, immediate)
+            wm.enqueueUniquePeriodicWork(
+                UNIQUE_PERIODIC_WORK,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                periodic
+            )
+        }
+
+        fun cancelAll(context: Context) {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.cancelUniqueWork(UNIQUE_ONETIME_WORK)
+            wm.cancelUniqueWork(UNIQUE_PERIODIC_WORK)
+        }
+    }
+}

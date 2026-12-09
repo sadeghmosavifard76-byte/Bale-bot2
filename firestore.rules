@@ -76,7 +76,7 @@ service cloud.firestore {
         data.customerChatId is string && data.customerChatId.size() <= 64 &&
         data.productName is string && data.productName.size() <= 140 &&
         data.amountToman is int && data.amountToman >= 0 && data.amountToman <= 2000000000 &&
-        data.gatewayType in ['BALE_INVOICE', 'ZARINPAL', 'IDPAY', 'CARD_TO_CARD', 'CUSTOM_LINK'] &&
+        data.gatewayType in ['BALE_WALLET', 'BALE_INVOICE', 'CARD_TO_CARD', 'SNAPP_PAY', 'TOROB_PAY', 'DIGIPAY', 'ZARINPAL', 'IDPAY', 'CUSTOM_LINK'] &&
         data.url is string && data.url.size() <= 1000 &&
         data.trackingCode is string && data.trackingCode.size() <= 80 &&
         data.status in ['PENDING', 'PAID', 'EXPIRED'] &&

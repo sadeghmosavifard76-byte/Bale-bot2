@@ -7,8 +7,11 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.LeatherAiRepository
 import com.example.data.local.BotPreferencesRepository
-import com.example.data.local.HtmlExporter
+import com.example.data.local.CrmStore
+import com.example.data.local.VoiceAudioHelper
+import com.example.data.model.AiTrainingItem
 import com.example.data.model.AutoReplyRule
 import com.example.data.model.BaleBotCommandSpec
 import com.example.data.model.BaleWebhookStatus
@@ -17,17 +20,37 @@ import com.example.data.model.BotSettings
 import com.example.data.model.BroadcastCampaign
 import com.example.data.model.BroadcastStatus
 import com.example.data.model.ContactSegment
-import com.example.data.model.GatewayType
+import com.example.data.model.CrmCustomerThread
 import com.example.data.model.IncomingBaleMessage
 import com.example.data.model.LeatherProduct
 import com.example.data.model.MatchType
+import com.example.data.model.MessageTemplate
+import com.example.data.model.ContentDraft
 import com.example.data.model.PaymentLink
 import com.example.data.model.PaymentStatus
 import com.example.data.model.RuleCategory
 import com.example.data.model.formatToman
 import com.example.data.remote.BaleBotService
-import com.example.data.repository.LeatherAiRepository
+import com.example.data.repository.OfflineFirstShopRepository
 import com.example.data.repository.ShopDataSource
+import com.example.di.AppContainer
+import com.example.finance.OrderLifecycleManager
+import com.example.finance.OrderTransitionResult
+import com.example.service.BaleAutoResponderEngine
+import com.example.service.BalePollingService
+import com.example.service.BroadcastEngine
+import com.example.service.BroadcastEngineState
+import com.example.service.BroadcastRequest
+import com.example.service.PollingServiceState
+import com.example.studio.ContentPolicyGuard
+import com.example.studio.PostTemplate
+import com.example.studio.PostTone
+import com.example.studio.PosterExportHelper
+import com.example.util.BaleTokenValidator
+import com.example.util.HtmlExporter
+import com.example.util.SecretMasker
+import com.example.util.TokenValidationResult
+import java.io.File
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -41,10 +64,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 private const val TAG = "CharmYarViewModel"
 
@@ -59,7 +86,9 @@ data class AiChatMessage(
     val fromUser: Boolean,
     val text: String,
     val hasImage: Boolean = false,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val isConcise: Boolean = true,
+    val sourcePrompt: String = ""
 )
 
 sealed interface AiStreamState {
@@ -76,12 +105,31 @@ data class BroadcastProgress(
     val failed: Int = 0
 )
 
+sealed interface StudioPostState {
+    data object Idle : StudioPostState
+    data object Generating : StudioPostState
+    data class Ready(val text: String, val generatedByAi: Boolean = true) : StudioPostState
+    data class Error(val message: String) : StudioPostState
+}
+
+sealed interface StudioImageState {
+    data object Idle : StudioImageState
+    data object Generating : StudioImageState
+    data class Ready(val bitmap: Bitmap, val generatedByAi: Boolean = true) : StudioImageState
+    data class Error(val message: String) : StudioImageState
+}
+
 class CharmYarViewModel(
     private val appContext: Context,
-    private val shopRepository: ShopDataSource,
-    private val aiRepository: LeatherAiRepository,
-    private val baleService: BaleBotService,
-    private val preferencesRepository: BotPreferencesRepository
+    private val appContainer: AppContainer,
+    private val offlineShopRepository: OfflineFirstShopRepository = appContainer.offlineFirstShopRepository,
+    private val shopRepository: ShopDataSource = offlineShopRepository,
+    private val aiRepository: LeatherAiRepository = appContainer.aiRepository,
+    private val baleService: BaleBotService = appContainer.baleService,
+    private val preferencesRepository: BotPreferencesRepository = appContainer.preferencesRepository,
+    private val crmStore: CrmStore = appContainer.crmStore,
+    private val voiceAudioHelper: VoiceAudioHelper = appContainer.voiceAudioHelper,
+    private val autoResponder: BaleAutoResponderEngine = appContainer.autoResponderEngine
 ) : ViewModel() {
 
     private fun <T> Flow<List<T>>.toDataState(fallbackMessage: String): StateFlow<DataState<List<T>>> =
@@ -92,7 +140,7 @@ class CharmYarViewModel(
                     .firstOrNull()
                 if (firestoreError == null && error is CancellationException) throw error
                 val root = firestoreError ?: error
-                emit(DataState.Error(root.message ?: fallbackMessage))
+                emit(DataState.Error(SecretMasker.safeMessage(root, fallbackMessage)))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -122,6 +170,69 @@ class CharmYarViewModel(
             initialValue = BotSettings()
         )
 
+    val aiTrainingItems: StateFlow<List<AiTrainingItem>> = offlineShopRepository.observeAiKnowledge()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val messageTemplates: StateFlow<List<MessageTemplate>> = offlineShopRepository.observeMessageTemplates()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val contentDrafts: StateFlow<List<ContentDraft>> = offlineShopRepository.observeContentDrafts()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    private val _studioPostState = MutableStateFlow<StudioPostState>(StudioPostState.Idle)
+    val studioPostState: StateFlow<StudioPostState> = _studioPostState.asStateFlow()
+
+    private val _studioImageState = MutableStateFlow<StudioImageState>(StudioImageState.Idle)
+    val studioImageState: StateFlow<StudioImageState> = _studioImageState.asStateFlow()
+
+    val crmThreads: StateFlow<List<CrmCustomerThread>> = crmStore.threads
+
+    val isLiveAutoResponderActive: StateFlow<Boolean> = combine(
+        BalePollingService.isRunning,
+        preferencesRepository.settingsFlow
+    ) { running, settings ->
+        running || (settings.liveAutoPollingEnabled && settings.botToken.isNotBlank())
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = BalePollingService.isRunning.value
+    )
+
+    val pollingServiceState: StateFlow<PollingServiceState> = combine(
+        BalePollingService.serviceState,
+        preferencesRepository.pollingStatusNoteFlow
+    ) { svc, persistedNote ->
+        if (svc.statusNoteFa.isBlank() && persistedNote.isNotBlank()) {
+            svc.copy(
+                statusNoteFa = persistedNote,
+                workManagerFallbackActive = svc.workManagerFallbackActive || persistedNote.contains("WorkManager")
+            )
+        } else {
+            svc
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = BalePollingService.serviceState.value
+    )
+
+    val broadcastState: StateFlow<BroadcastEngineState> = appContainer.broadcastEngine.state
+
+    private val _recordedVoicePreviewPath = MutableStateFlow<String?>(null)
+    val recordedVoicePreviewPath: StateFlow<String?> = _recordedVoicePreviewPath.asStateFlow()
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
@@ -131,18 +242,40 @@ class CharmYarViewModel(
     private val _isFetchingUpdates = MutableStateFlow(false)
     val isFetchingUpdates: StateFlow<Boolean> = _isFetchingUpdates.asStateFlow()
 
+    private val _isRecordingVoice = MutableStateFlow(false)
+    val isRecordingVoice: StateFlow<Boolean> = _isRecordingVoice.asStateFlow()
+
+    private val _playingAudioKey = MutableStateFlow<String?>(null)
+    val playingAudioKey: StateFlow<String?> = _playingAudioKey.asStateFlow()
+
+    private val _customerAnalysisMap = MutableStateFlow<Map<String, String>>(emptyMap())
+    val customerAnalysisMap: StateFlow<Map<String, String>> = _customerAnalysisMap.asStateFlow()
+
     private val _webhookStatus = MutableStateFlow<BaleWebhookStatus?>(null)
     val webhookStatus: StateFlow<BaleWebhookStatus?> = _webhookStatus.asStateFlow()
 
-    private val _broadcastProgress = MutableStateFlow(BroadcastProgress())
-    val broadcastProgress: StateFlow<BroadcastProgress> = _broadcastProgress.asStateFlow()
+    val broadcastProgress: StateFlow<BroadcastProgress> = appContainer.broadcastEngine.state
+        .map { st ->
+            BroadcastProgress(
+                running = st.running,
+                total = st.total,
+                sent = st.sent,
+                failed = st.failed
+            )
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = BroadcastProgress()
+        )
 
     private val _aiMessages = MutableStateFlow<List<AiChatMessage>>(
         listOf(
             AiChatMessage(
                 id = "welcome",
                 fromUser = false,
-                text = "سلام! من «استاد چرم‌یار» مشاور هوشمند فروش کیف، کفش و محصولات چرم طبیعی هستم. درباره تشخیص اصالت چرم گاوی/بزی/شتر، سایزبندی کفش، ست رنگ، نگهداری یا نوشتن پاسخ فروش برای مشتریان بله بپرسید — حتی می‌توانید عکس محصول مشتری را هم بفرستید!"
+                text = "سلام! من «استاد چرم‌یار» هستم. پاسخ‌ها کوتاه و کاربردی هستند (با دکمه «توضیح بیشتر» و پخش/ارسال صوتی). هم برای فروش بهتر شما پیشنهاد هوشمند می‌دهم و هم خرید و حدود قیمت کیف و کفش چرم طبیعی را به مشتریان مشاوره می‌دهم.",
+                isConcise = false
             )
         )
     )
@@ -158,7 +291,75 @@ class CharmYarViewModel(
     val isBusyAction: StateFlow<Boolean> = _isBusyAction.asStateFlow()
 
     private val aiHistory = mutableListOf<Content>()
-    private var lastUpdateOffset: Long? = null
+
+    init {
+        viewModelScope.launch {
+            preferencesRepository.settingsFlow
+                .map { it.liveAutoPollingEnabled && it.botToken.isNotBlank() }
+                .distinctUntilChanged()
+                .collectLatest { shouldRun ->
+                    if (shouldRun) {
+                        BalePollingService.start(appContext)
+                    } else if (BalePollingService.isRunning.value) {
+                        BalePollingService.stop(appContext)
+                    }
+                }
+        }
+    }
+
+    override fun onCleared() {
+        voiceAudioHelper.stopPlayback()
+        if (_isRecordingVoice.value) {
+            voiceAudioHelper.stopRecording(discard = true)
+            _isRecordingVoice.value = false
+        }
+        super.onCleared()
+    }
+
+    fun setLiveAutoPolling(enabled: Boolean) {
+        viewModelScope.launch {
+            val current = botSettings.value
+            if (enabled && current.botToken.isBlank()) {
+                showNotice("برای روشن کردن پاسخگوی خودکار، ابتدا توکن ربات بله را در تنظیمات (⚙️) ذخیره کنید.")
+                return@launch
+            }
+            val updated = current.copy(
+                liveAutoPollingEnabled = enabled,
+                aiAutoAssistEnabled = if (enabled) true else current.aiAutoAssistEnabled
+            )
+            preferencesRepository.saveSettings(updated)
+            if (enabled) {
+                preferencesRepository.savePollingStatusNote("")
+                BalePollingService.start(appContext)
+                showNotice("سرویس پس‌زمینه پاسخگوی خودکار AI روشن شد! (در اندروید ۱۵ پس از سقف ۶ ساعته dataSync، ادامه پایش خودکار به WorkManager سپرده می‌شود).")
+            } else {
+                preferencesRepository.savePollingStatusNote("")
+                BalePollingService.stop(appContext)
+                showNotice("سرویس پس‌زمینه پاسخگوی خودکار متوقف شد.")
+            }
+        }
+    }
+
+    // --- CRM Thread Star / Read / Unread ---
+    fun toggleThreadStar(chatId: String) {
+        crmStore.toggleStar(chatId)
+    }
+
+    fun markThreadRead(chatId: String, latestEpoch: Long) {
+        crmStore.markThreadRead(chatId, latestEpoch)
+    }
+
+    fun markThreadUnread(chatId: String) {
+        crmStore.markThreadUnread(chatId)
+        showNotice("گفتگو به عنوان خوانده‌نشده علامت‌گذاری شد.")
+    }
+
+    fun updateBroadcastRateLimit(delayMs: Long) {
+        viewModelScope.launch {
+            preferencesRepository.saveBroadcastRateLimitMs(delayMs)
+            showNotice("فاصله ایمن ارسال انبوه روی ${delayMs} میلی‌ثانیه تنظیم شد.")
+        }
+    }
 
     fun clearSnackbar() {
         _snackbarMessage.value = null
@@ -169,7 +370,7 @@ class CharmYarViewModel(
     }
 
     private fun showNotice(msg: String) {
-        _snackbarMessage.value = msg
+        _snackbarMessage.value = SecretMasker.sanitizeText(msg)
     }
 
     private fun currentProducts(): List<LeatherProduct> =
@@ -192,7 +393,7 @@ class CharmYarViewModel(
         viewModelScope.launch {
             shopRepository.saveProduct(product)
                 .onSuccess { showNotice("محصول با موفقیت در کاتالوگ ذخیره شد.") }
-                .onFailure { showNotice("خطا در ذخیره محصول: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در ذخیره محصول: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -200,7 +401,7 @@ class CharmYarViewModel(
         viewModelScope.launch {
             shopRepository.deleteProduct(productId)
                 .onSuccess { showNotice("محصول از کاتالوگ حذف شد.") }
-                .onFailure { showNotice("خطا در حذف محصول: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در حذف محصول: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -209,7 +410,7 @@ class CharmYarViewModel(
             _isBusyAction.value = true
             shopRepository.seedStarterLeatherTemplates()
                 .onSuccess { showNotice("کاتالوگ نمونه کیف و کفش چرم و ۴ قانون پاسخ خودکار بارگذاری شد.") }
-                .onFailure { showNotice("خطا در بارگذاری نمونه: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در بارگذاری نمونه: ${SecretMasker.safeMessage(it)}") }
             _isBusyAction.value = false
         }
     }
@@ -220,7 +421,10 @@ class CharmYarViewModel(
             try {
                 val caption = aiRepository.generateProductSalesCaption(
                     shopName = botSettings.value.shopName,
-                    product = product
+                    product = product,
+                    primaryModelName = botSettings.value.aiPrimaryModel,
+                    customApiKey = botSettings.value.geminiApiKey,
+                    trainingItems = aiTrainingItems.value
                 )
                 if (caption.isNotBlank()) {
                     _generatedCaption.value = caption
@@ -228,13 +432,13 @@ class CharmYarViewModel(
                     showNotice("پاسخی از هوش مصنوعی دریافت نشد.")
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Caption generation timed out", e)
                 showNotice("زمان تولید کپشن به پایان رسید؛ لطفاً دوباره تلاش کنید.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Caption generation failed", e)
-                showNotice("خطا در تولید کپشن هوش مصنوعی: ${e.localizedMessage ?: "نامشخص"}")
+                val safeErr = SecretMasker.safeMessage(e)
+                Log.e(TAG, "Caption generation failed: $safeErr")
+                showNotice("خطا در تولید کپشن هوش مصنوعی: $safeErr")
             } finally {
                 _isBusyAction.value = false
             }
@@ -276,8 +480,18 @@ class CharmYarViewModel(
                 )
             }
             result
-                .onSuccess { showNotice("کارت محصول با موفقیت به چت $chatId در بله ارسال شد.") }
-                .onFailure { showNotice("خطا در ارسال به بله: ${it.localizedMessage ?: "نامشخص"}") }
+                .onSuccess {
+                    crmStore.appendOutgoing(
+                        chatId = chatId,
+                        customerName = "مشتری $chatId",
+                        customerUsername = "",
+                        text = caption,
+                        replySource = "SELLER_MANUAL",
+                        photoUrl = product.imageUrl
+                    )
+                    showNotice("کارت محصول با موفقیت به چت $chatId در بله ارسال شد.")
+                }
+                .onFailure { showNotice("خطا در ارسال به بله: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -286,14 +500,14 @@ class CharmYarViewModel(
         viewModelScope.launch {
             shopRepository.saveAutoReply(rule)
                 .onSuccess { showNotice("قانون پاسخ خودکار ذخیره شد.") }
-                .onFailure { showNotice("خطا در ذخیره قانون: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در ذخیره قانون: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
     fun toggleAutoReply(ruleId: String, active: Boolean) {
         viewModelScope.launch {
             shopRepository.toggleAutoReply(ruleId, active)
-                .onFailure { showNotice("خطا در تغییر وضعیت: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در تغییر وضعیت: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -301,7 +515,7 @@ class CharmYarViewModel(
         viewModelScope.launch {
             shopRepository.deleteAutoReply(ruleId)
                 .onSuccess { showNotice("قانون پاسخ خودکار حذف شد.") }
-                .onFailure { showNotice("خطا در حذف قانون: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در حذف قانون: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -315,12 +529,12 @@ class CharmYarViewModel(
         return matched
     }
 
-    // --- Payment Links & Bale Invoices ---
+    // --- Payment Links & Expanded Iranian Gateways ---
     fun createPaymentLink(link: PaymentLink) {
         viewModelScope.launch {
             shopRepository.createPaymentLink(link)
-                .onSuccess { showNotice("لینک پرداخت و فاکتور ثبت شد.") }
-                .onFailure { showNotice("خطا در ثبت لینک پرداخت: ${it.localizedMessage ?: "نامشخص"}") }
+                .onSuccess { showNotice("فاکتور و روش پرداخت با موفقیت ثبت شد.") }
+                .onFailure { showNotice("خطا در ثبت لینک پرداخت: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -328,7 +542,62 @@ class CharmYarViewModel(
         viewModelScope.launch {
             shopRepository.updatePaymentStatus(linkId, status)
                 .onSuccess { showNotice("وضعیت پرداخت به «${status.faLabel}» تغییر کرد.") }
-                .onFailure { showNotice("خطا در تغییر وضعیت پرداخت: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در تغییر وضعیت پرداخت: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
+    /**
+     * Stage 9 Order Lifecycle Transition:
+     * Enforces valid progression (PENDING -> PAID -> CONFIRMED -> SHIPPED),
+     * persists status to Room, and automatically dispatches the unique tracking code
+     * to the customer on Bale when entering CONFIRMED or SHIPPED.
+     */
+    fun advanceOrderStatus(
+        order: PaymentLink,
+        targetStatus: PaymentStatus,
+        postalTrackingCode: String = ""
+    ) {
+        viewModelScope.launch {
+            val validation = OrderLifecycleManager.validateTransition(order.statusEnum(), targetStatus)
+            if (validation is OrderTransitionResult.Rejected) {
+                showNotice(validation.reasonFa)
+                return@launch
+            }
+            _isBusyAction.value = true
+            val updateRes = shopRepository.updatePaymentStatus(order.id, targetStatus)
+            if (updateRes.isFailure) {
+                _isBusyAction.value = false
+                showNotice("خطا در به‌روزرسانی وضعیت سفارش: ${SecretMasker.safeMessage(updateRes.exceptionOrNull())}")
+                return@launch
+            }
+
+            val settings = botSettings.value
+            val updatedOrder = order.copy(status = targetStatus.name)
+            if (OrderLifecycleManager.shouldAutoSendTrackingCode(targetStatus) &&
+                settings.botToken.isNotBlank() &&
+                order.customerChatId.isNotBlank()
+            ) {
+                val dispatchRes = autoResponder.dispatchOrderTrackingUpdate(
+                    order = updatedOrder,
+                    newStatus = targetStatus,
+                    settings = settings,
+                    postalTrackingCode = postalTrackingCode
+                )
+                _isBusyAction.value = false
+                dispatchRes
+                    .onSuccess {
+                        showNotice("وضعیت سفارش به «${targetStatus.faLabel}» تغییر یافت و کد پیگیری (${order.trackingCode}) خودکار برای مشتری ارسال شد.")
+                    }
+                    .onFailure { err ->
+                        showNotice("وضعیت سفارش ذخیره شد، اما ارسال خودکار کد رهگیری به بله ناموفق بود: ${SecretMasker.safeMessage(err)}")
+                    }
+            } else {
+                _isBusyAction.value = false
+                val extraHint = if (OrderLifecycleManager.shouldAutoSendTrackingCode(targetStatus) && order.customerChatId.isBlank()) {
+                    " (شناسه چت بله مشتری ثبت نشده؛ کد پیگیری ${order.trackingCode} را دستی ارسال کنید)."
+                } else ""
+                showNotice("وضعیت سفارش به «${targetStatus.faLabel}» تغییر یافت.$extraHint")
+            }
         }
     }
 
@@ -336,7 +605,7 @@ class CharmYarViewModel(
         viewModelScope.launch {
             shopRepository.deletePaymentLink(linkId)
                 .onSuccess { showNotice("رکورد لینک پرداخت حذف شد.") }
-                .onFailure { showNotice("خطا در حذف: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در حذف: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -352,47 +621,20 @@ class CharmYarViewModel(
                 return@launch
             }
             _isBusyAction.value = true
-            val result = if (link.gatewayEnum() == GatewayType.BALE_INVOICE && settings.paymentProviderToken.isNotBlank()) {
-                baleService.sendInvoice(
-                    token = settings.botToken,
-                    chatId = link.customerChatId,
-                    title = link.title,
-                    description = "محصول: ${link.productName.ifBlank { link.title }} | کد پیگیری: ${link.trackingCode}",
-                    payload = link.trackingCode.ifBlank { link.id },
-                    providerToken = settings.paymentProviderToken,
-                    amountToman = link.amountToman
-                )
-            } else {
-                val message = buildString {
-                    append("🧾 فاکتور سفارش — ${settings.shopName}\n")
-                    append("عنوان: ${link.title}\n")
-                    if (link.productName.isNotBlank()) append("محصول: ${link.productName}\n")
-                    append("مبلغ قابل پرداخت: ${formatToman(link.amountToman)}\n")
-                    if (link.trackingCode.isNotBlank()) append("کد پیگیری: ${link.trackingCode}\n")
-                    if (link.url.isNotBlank()) append("\nروش پرداخت (${link.gatewayEnum().faLabel}):\n${link.url}")
-                }
-                val isHttpUrl = link.url.startsWith("http://") || link.url.startsWith("https://")
-                baleService.sendMessage(
-                    token = settings.botToken,
-                    chatId = link.customerChatId,
-                    text = message,
-                    inlineButtonText = if (isHttpUrl) "💳 پرداخت آنلاین فاکتور" else null,
-                    inlineButtonUrl = if (isHttpUrl) link.url else null
-                )
-            }
+            val result = autoResponder.dispatchPaymentToBale(link, settings)
             _isBusyAction.value = false
             result
-                .onSuccess { showNotice("فاکتور و لینک پرداخت در بله برای مشتری ارسال شد.") }
-                .onFailure { showNotice("خطا در ارسال فاکتور به بله: ${it.localizedMessage ?: "نامشخص"}") }
+                .onSuccess { showNotice("فاکتور (${link.gatewayEnum().faLabel}) در بله برای مشتری ارسال شد.") }
+                .onFailure { showNotice("خطا در ارسال فاکتور به بله: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
-    // --- Contacts & Broadcasts & Send/Receive Photos ---
+    // --- Contacts & Broadcasts ---
     fun addContact(contact: BotContact) {
         viewModelScope.launch {
             shopRepository.addContact(contact)
                 .onSuccess { showNotice("مخاطب/کانال بله ذخیره شد.") }
-                .onFailure { showNotice("خطا در ذخیره مخاطب: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در ذخیره مخاطب: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -400,7 +642,7 @@ class CharmYarViewModel(
         viewModelScope.launch {
             shopRepository.deleteContact(contactId)
                 .onSuccess { showNotice("مخاطب حذف شد.") }
-                .onFailure { showNotice("خطا در حذف مخاطب: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در حذف مخاطب: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -413,7 +655,7 @@ class CharmYarViewModel(
             }
             baleService.getChatMembersCount(token, chatId)
                 .onSuccess { count -> showNotice("تعداد اعضای $chatId در بله: $count نفر") }
-                .onFailure { showNotice("خطا در استعلام اعضا: ${it.localizedMessage ?: "نامشخص"}") }
+                .onFailure { showNotice("خطا در استعلام اعضا: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -424,7 +666,9 @@ class CharmYarViewModel(
         extraChatIdsRaw: String,
         selectedPhotoUri: Uri?,
         photoUrlFallback: String,
-        paymentUrl: String
+        paymentUrl: String,
+        voiceFile: File? = null,
+        rateLimitDelayMs: Long = botSettings.value.broadcastRateLimitMs
     ) {
         viewModelScope.launch {
             val token = botSettings.value.botToken
@@ -446,130 +690,168 @@ class CharmYarViewModel(
                 return@launch
             }
 
-            _broadcastProgress.value = BroadcastProgress(running = true, total = recipients.size, sent = 0, failed = 0)
-            var delivered = 0
-            var failed = 0
-            val buttonUrl = paymentUrl.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
-            val buttonLabel = if (buttonUrl != null) "💳 مشاهده و پرداخت" else null
-
-            for ((index, chatId) in recipients.withIndex()) {
-                val res = when {
-                    selectedPhotoUri != null -> baleService.sendPhotoByUri(
-                        context = appContext,
-                        token = token,
-                        chatId = chatId,
-                        photoUri = selectedPhotoUri,
-                        caption = messageText,
-                        inlineButtonText = buttonLabel,
-                        inlineButtonUrl = buttonUrl
-                    )
-                    photoUrlFallback.isNotBlank() -> baleService.sendPhotoByUrl(
-                        token = token,
-                        chatId = chatId,
-                        photoUrl = photoUrlFallback,
-                        caption = messageText,
-                        inlineButtonText = buttonLabel,
-                        inlineButtonUrl = buttonUrl
-                    )
-                    else -> baleService.sendMessage(
-                        token = token,
-                        chatId = chatId,
-                        text = messageText,
-                        inlineButtonText = buttonLabel,
-                        inlineButtonUrl = buttonUrl
-                    )
-                }
-                if (res.isSuccess) delivered++ else failed++
-                _broadcastProgress.value = BroadcastProgress(
-                    running = true,
-                    total = recipients.size,
-                    sent = delivered,
-                    failed = failed
-                )
-                // Respect Bale Bot API rate limit between bulk dispatches
-                if (index < recipients.lastIndex) {
-                    delay(400L)
-                }
-            }
-
-            _broadcastProgress.value = BroadcastProgress(
-                running = false,
-                total = recipients.size,
-                sent = delivered,
-                failed = failed
+            preferencesRepository.saveBroadcastRateLimitMs(rateLimitDelayMs)
+            val request = BroadcastRequest(
+                title = title.ifBlank { "کمپین پیام انبوه بله" },
+                messageText = messageText,
+                segmentLabel = segmentFilter?.faLabel ?: "همه مخاطبین",
+                recipients = recipients,
+                photoUri = selectedPhotoUri,
+                photoUrl = photoUrlFallback,
+                voiceFile = voiceFile,
+                paymentUrl = paymentUrl,
+                rateLimitDelayMs = rateLimitDelayMs.coerceIn(150L, 5_000L)
             )
-
-            val finalStatus = when {
-                delivered == recipients.size -> BroadcastStatus.SENT
-                delivered > 0 -> BroadcastStatus.PARTIAL
-                else -> BroadcastStatus.FAILED
+            val outcome = appContainer.broadcastEngine.startNewCampaign(request)
+            if (outcome.completed && outcome.campaignLog != null) {
+                shopRepository.logBroadcastCampaign(outcome.campaignLog)
+                if (voiceFile != null && voiceFile.absolutePath == _recordedVoicePreviewPath.value) {
+                    _recordedVoicePreviewPath.value = null
+                    voiceAudioHelper.consumePendingPreviewFile()
+                }
+                showNotice("ارسال انبوه پایان یافت: ${outcome.campaignLog.deliveredCount} موفق، ${outcome.campaignLog.failedCount} ناموفق.")
+            } else if (outcome.paused) {
+                showNotice("ارسال انبوه موقتاً متوقف شد. هر زمان خواستید دکمه «ادامه ارسال» را بزنید.")
             }
-
-            shopRepository.logBroadcastCampaign(
-                BroadcastCampaign(
-                    title = title.ifBlank { "کمپین پیام انبوه بله" },
-                    messageText = messageText.ifBlank { "ارسال تصویر محصول" },
-                    category = segmentFilter?.faLabel ?: "همه مخاطبین",
-                    hasPhoto = selectedPhotoUri != null || photoUrlFallback.isNotBlank(),
-                    photoLabel = selectedPhotoUri?.lastPathSegment ?: photoUrlFallback.take(120),
-                    paymentUrl = paymentUrl.trim(),
-                    recipientCount = recipients.size.toLong(),
-                    deliveredCount = delivered.toLong(),
-                    failedCount = failed.toLong(),
-                    status = finalStatus.name
-                )
-            )
-            showNotice("ارسال انبوه پایان یافت: $delivered موفق، $failed ناموفق.")
         }
     }
 
-    fun fetchBaleUpdates(autoRespondMatches: Boolean = false) {
+    fun pauseBroadcast() {
+        appContainer.broadcastEngine.requestPause()
+    }
+
+    fun resumeBroadcast() {
         viewModelScope.launch {
-            val token = botSettings.value.botToken
-            if (token.isBlank()) {
+            val outcome = appContainer.broadcastEngine.resumeCampaign(botSettings.value.broadcastRateLimitMs)
+            if (outcome.completed && outcome.campaignLog != null) {
+                shopRepository.logBroadcastCampaign(outcome.campaignLog)
+                showNotice("ادامه ارسال انبوه تکمیل شد: ${outcome.campaignLog.deliveredCount} موفق، ${outcome.campaignLog.failedCount} ناموفق.")
+            }
+        }
+    }
+
+    fun cancelBroadcast() {
+        appContainer.broadcastEngine.requestCancel()
+        if (!appContainer.broadcastEngine.state.value.running) {
+            appContainer.broadcastEngine.resetSession()
+            showNotice("صف ارسال انبوه پاک شد.")
+        }
+    }
+
+    // --- Two-Way Bale Updates, CRM, Voice & Photo Replies ---
+    fun fetchBaleUpdates(autoRespondMatches: Boolean = true) {
+        viewModelScope.launch {
+            val settings = botSettings.value
+            if (settings.botToken.isBlank()) {
                 showNotice("ابتدا توکن ربات بله را در تنظیمات ربات وارد کنید.")
                 return@launch
             }
             _isFetchingUpdates.value = true
-            baleService.getUpdates(token = token, offset = lastUpdateOffset)
-                .onSuccess { updates ->
-                    if (updates.isNotEmpty()) {
-                        lastUpdateOffset = updates.maxOf { it.updateId } + 1L
-                    }
-                    val rules = currentAutoReplies()
-                    val processed = updates.map { incoming ->
-                        val matchedRule = rules.firstOrNull { it.matchesInput(incoming.text) }
-                        var replied = false
-                        if (autoRespondMatches && matchedRule != null) {
-                            val sendRes = baleService.sendMessage(
-                                token = token,
-                                chatId = incoming.chatId,
-                                text = matchedRule.replyText,
-                                inlineButtonText = if (!matchedRule.paymentLink.isNullOrBlank()) "💳 لینک پرداخت" else null,
-                                inlineButtonUrl = matchedRule.paymentLink
-                            )
-                            if (sendRes.isSuccess) {
-                                replied = true
-                                shopRepository.incrementAutoReplyCount(matchedRule.id)
-                            }
-                        }
-                        incoming.copy(
-                            matchedRuleTitle = matchedRule?.title,
-                            autoReplied = replied
-                        )
-                    }
-                    _incomingMessages.value = (processed + _incomingMessages.value)
+            appContainer.syncBaleUpdates(
+                autoRespondMatches = autoRespondMatches,
+                settingsOverride = settings,
+                rulesOverride = currentAutoReplies(),
+                productsOverride = currentProducts()
+            ).onSuccess { sync ->
+                if (sync.processedMessages.isNotEmpty()) {
+                    _incomingMessages.value = (sync.processedMessages.reversed() + _incomingMessages.value)
                         .distinctBy { "${it.chatId}_${it.messageId}" }
-                        .take(50)
-                    showNotice(
-                        if (updates.isEmpty()) "پیام یا عکس جدیدی در صف ربات بله نبود."
-                        else "${updates.size} پیام/عکس جدید از بله دریافت شد."
-                    )
+                        .take(80)
                 }
-                .onFailure {
-                    showNotice("خطا در دریافت پیام‌های بله: ${it.localizedMessage ?: "نامشخص"}")
+                val msg = when {
+                    sync.processedMessages.isEmpty() -> "پیام جدیدی در صف ربات بله نبود."
+                    sync.aiReplies > 0 || sync.ruleReplies > 0 ->
+                        "${sync.processedMessages.size} پیام دریافت شد | پاسخ خودکار: ${sync.aiReplies} با AI و ${sync.ruleReplies} با قانون."
+                    sync.lastAiError != null ->
+                        "${sync.processedMessages.size} پیام دریافت شد. خطای پاسخ خودکار AI: ${sync.lastAiError}"
+                    else -> "${sync.processedMessages.size} پیام جدید در CRM (دیتابیس Room) ثبت شد."
                 }
+                showNotice(msg)
+            }.onFailure { err ->
+                showNotice("خطا در دریافت پیام‌های بله: ${SecretMasker.safeMessage(err)}")
+            }
             _isFetchingUpdates.value = false
+        }
+    }
+
+    fun sendTextWithProductPhotoToBale(
+        chatId: String,
+        customerName: String,
+        customerUsername: String,
+        replyText: String,
+        product: LeatherProduct? = null,
+        galleryUri: Uri? = null,
+        matchedRuleId: String? = null
+    ) {
+        viewModelScope.launch {
+            val token = botSettings.value.botToken
+            if (token.isBlank()) {
+                showNotice("توکن ربات بله تنظیم نشده است.")
+                return@launch
+            }
+            val cleanText = replyText.trim()
+            if (cleanText.isBlank() && product == null && galleryUri == null) {
+                showNotice("متن پاسخ یا عکس محصول را انتخاب کنید.")
+                return@launch
+            }
+
+            val finalCaption = buildString {
+                if (cleanText.isNotBlank()) append(cleanText)
+                if (product != null) {
+                    if (isNotEmpty()) append("\n\n")
+                    append("👜 ${product.title} — ${formatToman(product.priceToman)}")
+                    if (product.sizes.isNotBlank()) append("\n📏 سایز: ${product.sizes}")
+                    if (product.colors.isNotBlank()) append(" | 🎨 رنگ: ${product.colors}")
+                }
+            }
+            val payUrl = product?.paymentUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            val btnLabel = if (payUrl != null) "💳 خرید و پرداخت" else null
+
+            _isBusyAction.value = true
+            val result = when {
+                galleryUri != null -> baleService.sendPhotoByUri(
+                    context = appContext,
+                    token = token,
+                    chatId = chatId,
+                    photoUri = galleryUri,
+                    caption = finalCaption,
+                    inlineButtonText = btnLabel,
+                    inlineButtonUrl = payUrl
+                )
+                product != null && !product.imageUrl.isNullOrBlank() -> baleService.sendPhotoByUrl(
+                    token = token,
+                    chatId = chatId,
+                    photoUrl = product.imageUrl,
+                    caption = finalCaption,
+                    inlineButtonText = btnLabel,
+                    inlineButtonUrl = payUrl
+                )
+                else -> baleService.sendMessage(
+                    token = token,
+                    chatId = chatId,
+                    text = finalCaption,
+                    inlineButtonText = btnLabel,
+                    inlineButtonUrl = payUrl
+                )
+            }
+            _isBusyAction.value = false
+
+            result
+                .onSuccess {
+                    if (!matchedRuleId.isNullOrBlank()) {
+                        shopRepository.incrementAutoReplyCount(matchedRuleId)
+                    }
+                    crmStore.appendOutgoing(
+                        chatId = chatId,
+                        customerName = customerName,
+                        customerUsername = customerUsername,
+                        text = finalCaption,
+                        replySource = "SELLER_MANUAL",
+                        photoUrl = product?.imageUrl ?: galleryUri?.toString()
+                    )
+                    showNotice("پیام${if (galleryUri != null || !product?.imageUrl.isNullOrBlank()) " همراه با عکس" else ""} به مشتری ارسال شد.")
+                }
+                .onFailure { showNotice("خطا در ارسال پاسخ: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -579,29 +861,168 @@ class CharmYarViewModel(
         photoUri: Uri? = null,
         matchedRuleId: String? = null
     ) {
-        viewModelScope.launch {
-            val token = botSettings.value.botToken
-            if (token.isBlank()) {
-                showNotice("توکن ربات بله تنظیم نشده است.")
-                return@launch
+        sendTextWithProductPhotoToBale(
+            chatId = chatId,
+            customerName = "مشتری $chatId",
+            customerUsername = "",
+            replyText = replyText,
+            product = null,
+            galleryUri = photoUri,
+            matchedRuleId = matchedRuleId
+        )
+    }
+
+    fun startVoiceRecording() {
+        voiceAudioHelper.startRecording()
+            .onSuccess {
+                _recordedVoicePreviewPath.value = null
+                _isRecordingVoice.value = true
+                showNotice("ضبط صدا (AAC/M4A) شروع شد… برای توقف و پیش‌شنود دکمه توقف را بزنید.")
             }
-            val result = if (photoUri != null) {
-                baleService.sendPhotoByUri(appContext, token, chatId, photoUri, replyText)
-            } else {
-                baleService.sendMessage(token, chatId, replyText)
+            .onFailure {
+                _isRecordingVoice.value = false
+                showNotice("امکان ضبط صدا نیست: ${SecretMasker.safeMessage(it, "دسترسی میکروفون را بررسی کنید.")}")
             }
-            result
-                .onSuccess {
-                    if (!matchedRuleId.isNullOrBlank()) {
-                        shopRepository.incrementAutoReplyCount(matchedRuleId)
-                    }
-                    showNotice("پاسخ با موفقیت به مشتری در بله ارسال شد.")
-                }
-                .onFailure { showNotice("خطا در ارسال پاسخ: ${it.localizedMessage ?: "نامشخص"}") }
+    }
+
+    fun stopVoiceRecordingForPreview() {
+        val file = voiceAudioHelper.stopRecordingForPreview()
+        _isRecordingVoice.value = false
+        if (file == null) {
+            _recordedVoicePreviewPath.value = null
+            showNotice("صدای ضبط‌شده خیلی کوتاه بود؛ لطفاً دوباره ضبط کنید.")
+        } else {
+            _recordedVoicePreviewPath.value = file.absolutePath
+            showNotice("ویس ضبط شد! می‌توانید پیش‌شنود بگیرید و سپس ارسال کنید.")
         }
     }
 
-    fun generateAndSendAiReplyToCustomer(incoming: IncomingBaleMessage) {
+    fun discardVoicePreview() {
+        voiceAudioHelper.discardRecordedPreview()
+        if (_playingAudioKey.value == "voice_preview") {
+            _playingAudioKey.value = null
+        }
+        _recordedVoicePreviewPath.value = null
+    }
+
+    fun cancelVoiceRecording() {
+        voiceAudioHelper.stopRecording(discard = true)
+        _isRecordingVoice.value = false
+        _recordedVoicePreviewPath.value = null
+    }
+
+    fun sendRecordedVoicePreviewToBale(
+        chatId: String,
+        customerName: String,
+        customerUsername: String,
+        caption: String = ""
+    ) {
+        val audioFile = voiceAudioHelper.consumePendingPreviewFile()
+        _recordedVoicePreviewPath.value = null
+        if (audioFile == null) {
+            showNotice("فایل صوتی آماده ارسال وجود ندارد.")
+            return
+        }
+        dispatchVoiceFileToBale(chatId, customerName, customerUsername, audioFile, caption)
+    }
+
+    fun stopAndSendVoiceToBale(
+        chatId: String,
+        customerName: String,
+        customerUsername: String,
+        caption: String = ""
+    ) {
+        val audioFile = voiceAudioHelper.stopRecording(discard = false)
+        _isRecordingVoice.value = false
+        _recordedVoicePreviewPath.value = null
+        if (audioFile == null) {
+            showNotice("صدای ضبط‌شده خیلی کوتاه بود؛ لطفاً دوباره ضبط کنید.")
+            return
+        }
+        dispatchVoiceFileToBale(chatId, customerName, customerUsername, audioFile, caption)
+    }
+
+    private fun dispatchVoiceFileToBale(
+        chatId: String,
+        customerName: String,
+        customerUsername: String,
+        audioFile: File,
+        caption: String
+    ) {
+        viewModelScope.launch {
+            val token = botSettings.value.botToken
+            if (token.isBlank()) {
+                showNotice("ابتدا توکن ربات بله را در تنظیمات وارد کنید.")
+                return@launch
+            }
+            _isBusyAction.value = true
+            val res = baleService.sendVoiceFile(
+                token = token,
+                chatId = chatId,
+                audioFile = audioFile,
+                caption = caption.trim()
+            )
+            _isBusyAction.value = false
+            res.onSuccess {
+                crmStore.appendOutgoing(
+                    chatId = chatId,
+                    customerName = customerName,
+                    customerUsername = customerUsername,
+                    text = caption.ifBlank { "🎤 پیام صوتی ارسال‌شده توسط فروشنده" },
+                    replySource = "VOICE",
+                    voiceFilePath = audioFile.absolutePath
+                )
+                showNotice("پیام صوتی با موفقیت در بله ارسال شد.")
+            }.onFailure {
+                showNotice("خطا در ارسال صوت به بله: ${SecretMasker.safeMessage(it)}")
+            }
+        }
+    }
+
+    fun togglePlayAudio(key: String, source: String) {
+        if (_playingAudioKey.value == key) {
+            voiceAudioHelper.stopPlayback()
+            _playingAudioKey.value = null
+            return
+        }
+        _playingAudioKey.value = key
+        voiceAudioHelper.playUrlOrFile(
+            source = source,
+            onComplete = { _playingAudioKey.value = null },
+            onError = { err ->
+                _playingAudioKey.value = null
+                showNotice(err)
+            }
+        )
+    }
+
+    fun speakAiText(text: String) {
+        viewModelScope.launch {
+            val key = "tts_${text.hashCode()}"
+            if (_playingAudioKey.value == key) {
+                voiceAudioHelper.stopPlayback()
+                _playingAudioKey.value = null
+                return@launch
+            }
+            _playingAudioKey.value = key
+            val ok = voiceAudioHelper.speakShortAdvice(text) {
+                if (_playingAudioKey.value == key) {
+                    _playingAudioKey.value = null
+                }
+            }
+            if (!ok) {
+                _playingAudioKey.value = null
+                showNotice("موتور پخش صوتی گوشی (TTS) آماده نیست.")
+            }
+        }
+    }
+
+    fun sendAiTextAsVoiceToBale(
+        chatId: String,
+        customerName: String,
+        customerUsername: String,
+        text: String
+    ) {
         viewModelScope.launch {
             val token = botSettings.value.botToken
             if (token.isBlank()) {
@@ -609,42 +1030,361 @@ class CharmYarViewModel(
                 return@launch
             }
             _isBusyAction.value = true
+            val audioFile = voiceAudioHelper.synthesizeAdviceToAudioFile(text)
+            if (audioFile == null) {
+                _isBusyAction.value = false
+                showNotice("تبدیل متن به فایل صوتی روی این گوشی پشتیبانی نشد؛ متن پاسخ را به صورت متنی بفرستید.")
+                return@launch
+            }
+            val res = baleService.sendVoiceFile(
+                token = token,
+                chatId = chatId,
+                audioFile = audioFile,
+                caption = text.take(280)
+            )
+            _isBusyAction.value = false
+            res.onSuccess {
+                crmStore.appendOutgoing(
+                    chatId = chatId,
+                    customerName = customerName,
+                    customerUsername = customerUsername,
+                    text = "🎙 $text",
+                    replySource = "VOICE",
+                    voiceFilePath = audioFile.absolutePath
+                )
+                showNotice("مشاوره صوتی هوشمند در بله برای مشتری ارسال شد.")
+            }.onFailure {
+                showNotice("خطا در ارسال صوت به بله: ${SecretMasker.safeMessage(it)}")
+            }
+        }
+    }
+
+    fun generateAndSendAiReplyToCustomer(
+        incoming: IncomingBaleMessage,
+        alsoSendVoice: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val settings = botSettings.value
+            if (settings.botToken.isBlank()) {
+                showNotice("ابتدا توکن ربات بله را تنظیم کنید.")
+                return@launch
+            }
+            _isBusyAction.value = true
+            val effectiveSettings = settings.copy(
+                aiAutoAssistEnabled = true,
+                autoVoiceReplyEnabled = alsoSendVoice || settings.autoVoiceReplyEnabled
+            )
+            val outcome = autoResponder.handleIncomingMessage(
+                incoming = incoming,
+                settings = effectiveSettings,
+                rules = emptyList(),
+                products = currentProducts(),
+                trainingItems = aiTrainingItems.value,
+                autoRespondEnabled = true
+            )
+            _isBusyAction.value = false
+            if (outcome.repliedByAi) {
+                showNotice("پاسخ کوتاه و هوشمند AI برای ${incoming.senderName} ارسال شد.")
+            } else {
+                showNotice("خطا در پاسخ هوش مصنوعی: ${outcome.errorNote ?: "لطفاً کلید Gemini یا VPN را بررسی کنید."}")
+            }
+        }
+    }
+
+    fun analyzeCrmThread(thread: CrmCustomerThread) {
+        viewModelScope.launch {
+            _isBusyAction.value = true
             try {
-                val aiReply = aiRepository.generateCustomerAutoReply(
+                val analysis = aiRepository.analyzeCustomerThread(
                     shopName = botSettings.value.shopName,
                     products = currentProducts(),
-                    customerMessage = incoming.text
+                    thread = thread,
+                    trainingItems = aiTrainingItems.value,
+                    primaryModelName = botSettings.value.aiPrimaryModel,
+                    customApiKey = botSettings.value.geminiApiKey
                 )
-                if (aiReply.isBlank()) {
-                    showNotice("پاسخ هوش مصنوعی خالی بود.")
+                if (analysis.isNotBlank()) {
+                    _customerAnalysisMap.value = _customerAnalysisMap.value + (thread.chatId to analysis)
+                    val firstSummaryLine = analysis.lineSequence()
+                        .map { it.trim() }
+                        .firstOrNull { it.length >= 10 }
+                        ?.take(180)
+                    if (!firstSummaryLine.isNullOrBlank()) {
+                        crmStore.appendAiNote(thread.chatId, firstSummaryLine)
+                    }
                 } else {
-                    baleService.sendMessage(token, incoming.chatId, aiReply)
-                        .onSuccess { showNotice("پاسخ هوشمند مشاور چرم برای ${incoming.senderName} ارسال شد.") }
-                        .onFailure { showNotice("پاسخ ساخته شد اما ارسال در بله ناموفق بود: ${it.localizedMessage}") }
+                    showNotice("تحلیل خالی بود؛ دوباره امتحان کنید.")
                 }
-            } catch (e: TimeoutCancellationException) {
-                showNotice("زمان پاسخگویی هوش مصنوعی تمام شد؛ دوباره تلاش کنید.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "AI reply to customer failed", e)
-                showNotice("خطا در تولید پاسخ هوش مصنوعی: ${e.localizedMessage ?: "نامشخص"}")
+                showNotice("خطا در تحلیل مشتری: ${SecretMasker.safeMessage(e)}")
             } finally {
                 _isBusyAction.value = false
             }
         }
     }
 
+    // --- AI Training Knowledge Base CRUD (Room table: ai_knowledge) ---
+    fun saveAiTrainingItem(item: AiTrainingItem) {
+        viewModelScope.launch {
+            offlineShopRepository.saveAiKnowledge(item)
+                .onSuccess { showNotice("دانش جدید در دیتابیس محلی هوش مصنوعی ذخیره شد.") }
+                .onFailure { showNotice("خطا در ذخیره دانش AI: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
+    fun toggleAiTrainingItem(itemId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            offlineShopRepository.toggleAiKnowledge(itemId, enabled)
+        }
+    }
+
+    fun deleteAiTrainingItem(itemId: String) {
+        viewModelScope.launch {
+            offlineShopRepository.deleteAiKnowledge(itemId)
+                .onSuccess { showNotice("مورد آموزشی حذف شد.") }
+                .onFailure { showNotice("خطا در حذف مورد آموزشی: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
+    // --- Message Templates CRUD (Room table: message_templates) ---
+    fun saveMessageTemplate(template: MessageTemplate) {
+        viewModelScope.launch {
+            offlineShopRepository.saveMessageTemplate(template)
+                .onSuccess { showNotice("قالب پیام جدید ذخیره شد.") }
+                .onFailure { showNotice("خطا در ذخیره قالب پیام: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
+    fun deleteMessageTemplate(templateId: String) {
+        viewModelScope.launch {
+            offlineShopRepository.deleteMessageTemplate(templateId)
+                .onSuccess { showNotice("قالب پیام حذف شد.") }
+                .onFailure { showNotice("خطا در حذف قالب پیام: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
+    // --- Stage 9: Content Studio (AI Post, AI Image, Drafts CRUD, Policy-Guarded Publish) ---
+    fun generateStudioPost(
+        template: PostTemplate,
+        tone: PostTone,
+        topicOrNotes: String,
+        selectedProduct: LeatherProduct?
+    ) {
+        viewModelScope.launch {
+            _studioPostState.value = StudioPostState.Generating
+            try {
+                val text = aiRepository.generateStudioPost(
+                    shopName = botSettings.value.shopName,
+                    template = template,
+                    tone = tone,
+                    topicOrNotes = topicOrNotes,
+                    selectedProduct = selectedProduct,
+                    trainingItems = aiTrainingItems.value,
+                    primaryModelName = botSettings.value.aiPrimaryModel,
+                    customApiKey = botSettings.value.geminiApiKey
+                )
+                if (text.isNotBlank()) {
+                    _studioPostState.value = StudioPostState.Ready(text = text, generatedByAi = true)
+                } else {
+                    _studioPostState.value = StudioPostState.Error("مدل هوش مصنوعی متن خالی برگرداند.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val safeErr = SecretMasker.safeMessage(e, "خطا در تولید پست هوش مصنوعی.")
+                _studioPostState.value = StudioPostState.Error(safeErr)
+            }
+        }
+    }
+
+    fun generateStudioImage(subjectPrompt: String, styleHint: String) {
+        viewModelScope.launch {
+            _studioImageState.value = StudioImageState.Generating
+            try {
+                val bitmap = aiRepository.generateLeatherStudioImage(
+                    subjectPrompt = subjectPrompt,
+                    styleHint = styleHint
+                )
+                _studioImageState.value = StudioImageState.Ready(bitmap = bitmap, generatedByAi = true)
+                showNotice("تصویر تبلیغاتی با هوش مصنوعی تولید شد. می‌توانید آن را در پوسترساز اعمال کنید.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val safeErr = SecretMasker.safeMessage(e, "تصویرسازی هوش مصنوعی ناموفق بود.")
+                _studioImageState.value = StudioImageState.Error(safeErr)
+            }
+        }
+    }
+
+    fun clearStudioImage() {
+        _studioImageState.value = StudioImageState.Idle
+    }
+
+    fun saveContentDraft(draft: ContentDraft) {
+        viewModelScope.launch {
+            offlineShopRepository.saveContentDraft(draft)
+                .onSuccess { showNotice("پیش‌نویس محتوا در دیتابیس محلی (content_drafts) ذخیره شد.") }
+                .onFailure { showNotice("خطا در ذخیره پیش‌نویس: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
+    fun deleteContentDraft(draftId: String) {
+        viewModelScope.launch {
+            offlineShopRepository.deleteContentDraft(draftId)
+                .onSuccess { showNotice("پیش‌نویس محتوا حذف شد.") }
+                .onFailure { showNotice("خطا در حذف پیش‌نویس: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
+    fun reportAiContentIssue(reason: String) {
+        showNotice("گزارش کیفیت/سیاست محتوای AI ثبت شد (${reason.take(60)}). انتشار این متن تا اصلاح دستی مسدود است.")
+    }
+
+    fun publishStudioContentToBale(
+        targetChatId: String,
+        title: String,
+        body: String,
+        isAiGenerated: Boolean,
+        isFlaggedOrReported: Boolean,
+        posterBitmap: Bitmap? = null,
+        draftIdToMarkPublished: String = ""
+    ) {
+        viewModelScope.launch {
+            val policy = ContentPolicyGuard.evaluateForPublish(
+                title = title,
+                body = body,
+                isFlaggedOrReported = isFlaggedOrReported
+            )
+            if (!policy.allowed) {
+                showNotice("انتشار مسدود شد: ${policy.blockedReasonsFa.first()}")
+                return@launch
+            }
+            val token = botSettings.value.botToken
+            if (token.isBlank()) {
+                showNotice("برای انتشار در بله ابتدا توکن ربات را در تنظیمات ذخیره کنید.")
+                return@launch
+            }
+            val cleanChatId = targetChatId.trim()
+            if (cleanChatId.isBlank()) {
+                showNotice("شناسه کانال یا مخاطب هدف در بله را انتخاب یا وارد کنید.")
+                return@launch
+            }
+
+            val finalCaption = buildString {
+                if (title.isNotBlank()) append("${title.trim()}\n\n")
+                append(body.trim())
+                if (isAiGenerated) {
+                    append("\n\n✨ تولیدشده با هوش مصنوعی")
+                }
+            }
+
+            _isBusyAction.value = true
+            val result = if (posterBitmap != null) {
+                val posterFile = withContext(Dispatchers.IO) {
+                    PosterExportHelper.savePosterToInternalFile(appContext, posterBitmap, "publish_poster")
+                }
+                baleService.sendPhotoFile(
+                    token = token,
+                    chatId = cleanChatId,
+                    photoFile = posterFile,
+                    caption = finalCaption
+                )
+            } else {
+                baleService.sendMessage(
+                    token = token,
+                    chatId = cleanChatId,
+                    text = finalCaption
+                )
+            }
+            _isBusyAction.value = false
+
+            result
+                .onSuccess {
+                    offlineShopRepository.saveContentDraft(
+                        ContentDraft(
+                            id = draftIdToMarkPublished,
+                            title = title.ifBlank { "پست منتشرشده" },
+                            channel = cleanChatId,
+                            body = body,
+                            status = "PUBLISHED",
+                            updatedAtEpochMs = System.currentTimeMillis()
+                        )
+                    )
+                    showNotice("محتوا${if (posterBitmap != null) " همراه با پوستر" else ""} با موفقیت در $cleanChatId منتشر شد.")
+                }
+                .onFailure { err ->
+                    showNotice("خطا در انتشار به بله: ${SecretMasker.safeMessage(err)}")
+                }
+        }
+    }
+
+    // --- SAF JSON Backup & Restore (Zero storage permissions, ZERO secrets exported) ---
+    fun exportBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            appContainer.backupManager.exportToUri(appContext, uri)
+                .onSuccess { bytes ->
+                    showNotice("فایل پشتیبان JSON بدون توکن با موفقیت ذخیره شد ($bytes کاراکتر).")
+                }
+                .onFailure {
+                    showNotice("خطا در تهیه پشتیبان: ${SecretMasker.safeMessage(it)}")
+                }
+            _isBusyAction.value = false
+        }
+    }
+
+    fun restoreBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            appContainer.backupManager.restoreFromUri(appContext, uri)
+                .onSuccess { summary ->
+                    showNotice("بازیابی کامل شد: ${summary.restoredRecords} رکورد از نسخه ${summary.schemaVersion} وارد شد.")
+                }
+                .onFailure {
+                    showNotice("خطا در بازیابی پشتیبان: ${SecretMasker.safeMessage(it)}")
+                }
+            _isBusyAction.value = false
+        }
+    }
+
+    // --- Optional Firestore Cloud Sync (updatedAt conflict resolution) ---
+    fun triggerCloudSync() {
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            offlineShopRepository.syncWithFirestore()
+                .onSuccess { summary ->
+                    showNotice("همگام‌سازی ابری انجام شد (دریافت: ${summary.pulledCount} | ارسال: ${summary.pushedCount}).")
+                }
+                .onFailure {
+                    showNotice("همگام‌سازی ابری ناموفق بود: ${SecretMasker.safeMessage(it)}")
+                }
+            _isBusyAction.value = false
+        }
+    }
+
     // --- Bot Settings & Bale Management ---
     fun saveBotSettings(settings: BotSettings, verifyWithBale: Boolean) {
         viewModelScope.launch {
-            preferencesRepository.saveSettings(settings)
-            if (verifyWithBale && settings.botToken.isNotBlank()) {
+            val sanitizedSettings = if (settings.botToken.isNotBlank()) {
+                when (val check = BaleTokenValidator.validate(settings.botToken)) {
+                    is TokenValidationResult.Invalid -> {
+                        showNotice(check.reasonFa)
+                        return@launch
+                    }
+                    is TokenValidationResult.Valid -> settings.copy(botToken = check.sanitizedToken)
+                }
+            } else {
+                settings
+            }
+            preferencesRepository.saveSettings(sanitizedSettings)
+            if (verifyWithBale && sanitizedSettings.botToken.isNotBlank()) {
                 _isBusyAction.value = true
-                baleService.getMe(settings.botToken)
+                baleService.getMe(sanitizedSettings.botToken)
                     .onSuccess { profile ->
                         preferencesRepository.saveSettings(
-                            settings.copy(
+                            sanitizedSettings.copy(
                                 botUsername = "@${profile.username}",
                                 botDisplayName = profile.firstName
                             )
@@ -652,11 +1392,11 @@ class CharmYarViewModel(
                         showNotice("اتصال به ربات بله @${profile.username} تأیید شد!")
                     }
                     .onFailure {
-                        showNotice("تنظیمات ذخیره شد، اما تأیید توکن بله ناموفق بود: ${it.localizedMessage}")
+                        showNotice("تنظیمات ذخیره شد، اما تأیید توکن بله ناموفق بود: ${SecretMasker.safeMessage(it)}")
                     }
                 _isBusyAction.value = false
             } else {
-                showNotice("تنظیمات ربات و فروشگاه ذخیره شد.")
+                showNotice("تنظیمات ربات، مدل هوش مصنوعی و درگاه‌ها ذخیره شد.")
             }
         }
     }
@@ -673,12 +1413,12 @@ class CharmYarViewModel(
                 BaleBotCommandSpec("catalog", "مشاهده کاتالوگ کیف و کفش چرم"),
                 BaleBotCommandSpec("sizes", "راهنمای انتخاب سایز کفش و کمربند"),
                 BaleBotCommandSpec("care", "اصول نگهداری و واکس چرم طبیعی"),
-                BaleBotCommandSpec("pay", "دریافت لینک پرداخت و پیگیری سفارش"),
+                BaleBotCommandSpec("pay", "دریافت لینک پرداخت و اقساط"),
                 BaleBotCommandSpec("ai", "مشاوره هوشمند خرید چرم طبیعی")
             )
             baleService.setMyCommands(token, commands)
                 .onSuccess { showNotice("۶ دستور منوی ربات بله با موفقیت ثبت شد.") }
-                .onFailure { showNotice("خطا در ثبت دستورات بله: ${it.localizedMessage}") }
+                .onFailure { showNotice("خطا در ثبت دستورات بله: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -688,7 +1428,7 @@ class CharmYarViewModel(
             if (token.isBlank()) return@launch
             baleService.getWebhookInfo(token)
                 .onSuccess { _webhookStatus.value = it }
-                .onFailure { showNotice("خطا در دریافت وضعیت وبهوک: ${it.localizedMessage}") }
+                .onFailure { showNotice("خطا در دریافت وضعیت وبهوک: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
@@ -706,14 +1446,14 @@ class CharmYarViewModel(
             }
             result
                 .onSuccess {
-                    showNotice(if (url.isBlank()) "وبهوک حذف شد (حالت getUpdates فعال است)." else "وبهوک بله تنظیم شد.")
+                    showNotice(if (url.isBlank()) "وبهوک حذف شد (حالت دریافت خودکار پیام فعال است)." else "وبهوک بله تنظیم شد.")
                     refreshWebhookInfo()
                 }
-                .onFailure { showNotice("خطا در تنظیم وبهوک: ${it.localizedMessage}") }
+                .onFailure { showNotice("خطا در تنظیم وبهوک: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
-    // --- AI Leather Sales Consultant ---
+    // --- AI Leather Sales Consultant (Concise + Expandable + Seller Coaching) ---
     private suspend fun decodeScaledBitmap(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
         try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -730,16 +1470,20 @@ class CharmYarViewModel(
                 BitmapFactory.decodeStream(it, null, opts)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to decode attached image", e)
+            Log.e(TAG, "Failed to decode attached image: ${SecretMasker.safeMessage(e)}")
             null
         }
     }
 
-    fun sendAiConsultationMessage(prompt: String, attachedImageUri: Uri? = null) {
+    fun sendAiConsultationMessage(
+        prompt: String,
+        attachedImageUri: Uri? = null,
+        concise: Boolean = true
+    ) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty() && attachedImageUri == null) return
         val finalPrompt = cleanPrompt.ifEmpty {
-            "این تصویر محصول چرمی را بررسی کن، نوع چرم و کاربرد مناسب آن را بگو و پیشنهاد ست یا نگهداری حرفه‌ای ارائه بده."
+            "این تصویر محصول چرمی را بررسی کن، نوع چرم، حدود قیمت مناسب بازار و پیشنهاد فروش کوتاه ارائه بده."
         }
 
         val userMsgId = "u_${System.currentTimeMillis()}"
@@ -760,6 +1504,10 @@ class CharmYarViewModel(
                     history = aiHistory.toList(),
                     userPrompt = finalPrompt,
                     attachedBitmap = bitmap,
+                    primaryModelName = botSettings.value.aiPrimaryModel,
+                    customApiKey = botSettings.value.geminiApiKey,
+                    trainingItems = aiTrainingItems.value,
+                    concise = concise,
                     onPartialText = { partial ->
                         _aiStreamState.value = AiStreamState.Streaming(partial)
                     }
@@ -773,21 +1521,71 @@ class CharmYarViewModel(
                     _aiMessages.value = _aiMessages.value + AiChatMessage(
                         id = "m_${System.currentTimeMillis()}",
                         fromUser = false,
-                        text = replyText
+                        text = replyText,
+                        isConcise = concise,
+                        sourcePrompt = finalPrompt
                     )
                     _aiStreamState.value = AiStreamState.Idle
                 } else {
                     _aiStreamState.value = AiStreamState.Error("مدل هوش مصنوعی پاسخ خالی برگرداند.")
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "AI consultation timed out", e)
                 _aiStreamState.value = AiStreamState.Error("زمان پاسخگویی به پایان رسید. لطفاً دوباره امتحان کنید.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "AI consultation failed", e)
+                val safeErr = SecretMasker.safeMessage(e, "خطا در ارتباط با مشاور هوش مصنوعی.")
+                Log.e(TAG, "AI consultation failed: $safeErr")
+                _aiStreamState.value = AiStreamState.Error(safeErr)
+            }
+        }
+    }
+
+    fun expandAiResponse(previousReply: AiChatMessage) {
+        val expandPrompt = buildString {
+            append("توضیح کامل‌تر، دقیق‌تر و کاربردی‌تر درباره پاسخ قبلی بده")
+            if (previousReply.sourcePrompt.isNotBlank()) {
+                append(" (موضوع: ${previousReply.sourcePrompt.take(120)})")
+            }
+            append(":\n${previousReply.text.take(300)}")
+        }
+        sendAiConsultationMessage(prompt = expandPrompt, attachedImageUri = null, concise = false)
+    }
+
+    fun runSellerSalesCoaching() {
+        viewModelScope.launch {
+            _aiStreamState.value = AiStreamState.Loading
+            _aiMessages.value = _aiMessages.value + AiChatMessage(
+                id = "coach_q_${System.currentTimeMillis()}",
+                fromUser = true,
+                text = "بر اساس محصولات و مشتریان فعلی فروشگاه، بهترین پیشنهادهای هوشمند برای فروش بیشتر به من بده."
+            )
+            try {
+                val coaching = aiRepository.generateSellerCoaching(
+                    shopName = botSettings.value.shopName,
+                    products = currentProducts(),
+                    crmThreads = crmThreads.value,
+                    trainingItems = aiTrainingItems.value,
+                    primaryModelName = botSettings.value.aiPrimaryModel,
+                    customApiKey = botSettings.value.geminiApiKey
+                )
+                if (coaching.isNotBlank()) {
+                    _aiMessages.value = _aiMessages.value + AiChatMessage(
+                        id = "coach_a_${System.currentTimeMillis()}",
+                        fromUser = false,
+                        text = coaching,
+                        isConcise = true,
+                        sourcePrompt = "پیشنهاد هوشمند فروش برای مدیر فروشگاه"
+                    )
+                    _aiStreamState.value = AiStreamState.Idle
+                } else {
+                    _aiStreamState.value = AiStreamState.Error("پیشنهاد فروش دریافت نشد.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 _aiStreamState.value = AiStreamState.Error(
-                    e.localizedMessage ?: "خطا در ارتباط با مشاور هوش مصنوعی."
+                    SecretMasker.safeMessage(e, "خطا در تولید پیشنهاد فروش.")
                 )
             }
         }
@@ -814,7 +1612,8 @@ class CharmYarViewModel(
             AiChatMessage(
                 id = "welcome_reset",
                 fromUser = false,
-                text = "گفتگوی جدید با «استاد چرم‌یار» آغاز شد. چطور می‌توانم در فروش کیف، کفش و محصولات چرم طبیعی به شما کمک کنم؟"
+                text = "گفتگوی جدید با «استاد چرم‌یار» آغاز شد. سوال خرید، قیمت تقریبی یا پیشنهاد فروش خود را بپرسید.",
+                isConcise = false
             )
         )
     }

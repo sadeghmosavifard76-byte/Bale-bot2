@@ -1,0 +1,410 @@
+package com.example.database
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.BotPreferencesRepository
+import com.example.data.local.SecretCredentials
+import com.example.data.local.SecretStore
+import com.example.data.local.database.CharmYarDatabase
+import com.example.data.local.database.entities.AiKnowledgeEntity
+import com.example.data.local.database.entities.AutoReplyRuleEntity
+import com.example.data.local.database.entities.BotMessageEntity
+import com.example.data.local.database.entities.BroadcastLogEntity
+import com.example.data.local.database.entities.ContentDraftEntity
+import com.example.data.local.database.entities.LeatherProductEntity
+import com.example.data.local.database.entities.MessageTemplateEntity
+import com.example.data.local.database.entities.PaymentLinkEntity
+import com.example.data.local.database.entities.SavedChatEntity
+import com.example.util.BackupManager
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class CharmYarDatabaseTest {
+
+    private lateinit var context: Context
+    private lateinit var db: CharmYarDatabase
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        db = Room.inMemoryDatabaseBuilder(context, CharmYarDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun allNineDaos_crudAndIndexedQueries_succeed() = runBlocking {
+        val now = 1_750_000_000_000L
+
+        // 1. bot_messages
+        val msg = BotMessageEntity(
+            messageKey = "in_100_1",
+            updateId = 100L,
+            messageId = 1L,
+            chatId = "chat_9001",
+            senderName = "سارا رضایی",
+            senderUsername = "sara_leather",
+            text = "قیمت کیف دوشی چرم بزی چنده؟",
+            photoFileId = null,
+            photoDownloadUrl = null,
+            voiceFileId = null,
+            voiceDownloadUrl = null,
+            voiceDurationSec = 0,
+            dateEpochSeconds = 1_750_000_000L,
+            matchedRuleTitle = "قیمت",
+            autoReplied = true,
+            fromSeller = false,
+            replySource = "AUTO_RULE"
+        )
+        db.botMessageDao().upsertAll(listOf(msg))
+        assertEquals(1, db.botMessageDao().getAllMessagesOnce().size)
+        assertEquals(1, db.botMessageDao().getMessagesByChatId("chat_9001").size)
+        assertEquals(100L, db.botMessageDao().getMaxIncomingUpdateId())
+
+        // 2. saved_chats
+        val chat = SavedChatEntity(
+            id = "sc_1",
+            userId = "local",
+            chatId = "chat_9001",
+            displayName = "سارا رضایی",
+            username = "sara_leather",
+            segment = "VIP",
+            notes = "علاقه‌مند به چرم عسلی",
+            createdAt = now,
+            updatedAt = now
+        )
+        db.savedChatDao().upsert(chat)
+        assertEquals("سارا رضایی", db.savedChatDao().findByChatId("chat_9001")?.displayName)
+
+        // 3. auto_reply_rules
+        val rule = AutoReplyRuleEntity(
+            id = "rule_1",
+            userId = "local",
+            title = "گارانتی چرم",
+            keywords = "گارانتی، ضمانت",
+            matchType = "CONTAINS",
+            category = "SALES",
+            replyText = "تمام محصولات ۲۴ ماه گارانتی دارند.",
+            paymentLink = null,
+            photoUrl = null,
+            active = true,
+            triggerCount = 2L,
+            createdAt = now,
+            updatedAt = now
+        )
+        db.autoReplyRuleDao().upsert(rule)
+        db.autoReplyRuleDao().incrementTriggerCount("rule_1", now + 10)
+        db.autoReplyRuleDao().setActive("rule_1", false, now + 20)
+        val loadedRule = db.autoReplyRuleDao().findById("rule_1")
+        assertNotNull(loadedRule)
+        assertEquals(3L, loadedRule?.triggerCount)
+        assertFalse(loadedRule?.active ?: true)
+
+        // 4. leather_products
+        val product = LeatherProductEntity(
+            id = "prod_1",
+            userId = "local",
+            title = "کیف اداری چرم گاوی",
+            category = "BAGS_MEN",
+            leatherType = "COWHIDE",
+            priceToman = 6_850_000L,
+            stockCount = 5L,
+            sizes = "40x30",
+            colors = "عسلی، مشکی",
+            description = "دست‌دوز تبریز",
+            imageUrl = null,
+            paymentUrl = "https://pay.example/p1",
+            featured = true,
+            createdAt = now,
+            updatedAt = now
+        )
+        db.leatherProductDao().upsert(product)
+        assertEquals(1, db.leatherProductDao().getByCategory("BAGS_MEN").size)
+        assertEquals(6_850_000L, db.leatherProductDao().findById("prod_1")?.priceToman)
+
+        // 5. payment_links
+        val payment = PaymentLinkEntity(
+            id = "pay_1",
+            userId = "local",
+            title = "فاکتور کیف اداری",
+            customerName = "سارا رضایی",
+            customerChatId = "chat_9001",
+            productName = "کیف اداری چرم گاوی",
+            amountToman = 6_850_000L,
+            gatewayType = "BALE_WALLET",
+            url = "https://bale.ai/pay/1",
+            trackingCode = "TRK-101",
+            status = "PENDING",
+            createdAt = now,
+            updatedAt = now
+        )
+        db.paymentLinkDao().upsert(payment)
+        assertEquals(1, db.paymentLinkDao().getByStatus("PENDING").size)
+        db.paymentLinkDao().updateStatus("pay_1", "PAID", now + 30)
+        assertEquals("PAID", db.paymentLinkDao().findById("pay_1")?.status)
+
+        // 6. broadcast_logs
+        val log = BroadcastLogEntity(
+            id = "bc_1",
+            userId = "local",
+            title = "کالکشن پاییزه چرم",
+            messageText = "تخفیف ۱۵ درصدی کیف‌های دست‌دوز",
+            category = "VIP",
+            hasPhoto = true,
+            photoLabel = "autumn.jpg",
+            paymentUrl = "",
+            recipientCount = 20L,
+            deliveredCount = 19L,
+            failedCount = 1L,
+            status = "SENT",
+            createdAt = now,
+            updatedAt = now
+        )
+        db.broadcastLogDao().upsert(log)
+        assertEquals(19L, db.broadcastLogDao().getAllOnce().first().deliveredCount)
+
+        // 7. message_templates
+        val tpl = MessageTemplateEntity(
+            id = "tpl_1",
+            title = "پیگیری ارسال",
+            category = "پشتیبانی",
+            body = "سفارش شما با پست پیشتاز ارسال شد.",
+            updatedAt = now
+        )
+        db.messageTemplateDao().upsert(tpl)
+        assertEquals(1, db.messageTemplateDao().getAllOnce().size)
+
+        // 8. ai_knowledge
+        val knowledge = AiKnowledgeEntity(
+            id = "kn_1",
+            title = "سیاست تعویض سایز",
+            category = "سیاست فروشگاه",
+            content = "تعویض سایز کفش تا ۷ روز رایگان است.",
+            enabled = true,
+            updatedAt = now
+        )
+        db.aiKnowledgeDao().upsert(knowledge)
+        assertEquals(1, db.aiKnowledgeDao().count())
+        db.aiKnowledgeDao().setEnabled("kn_1", false, now + 50)
+        assertFalse(db.aiKnowledgeDao().getAllOnce().first().enabled)
+
+        // 9. content_drafts
+        val draft = ContentDraftEntity(
+            id = "draft_1",
+            title = "پست معرفی کمربند چرم",
+            channel = "bale_channel",
+            body = "چرم گاوی تک‌لایه با سگک برنجی",
+            status = "DRAFT",
+            updatedAt = now
+        )
+        db.contentDraftDao().upsert(draft)
+        assertEquals(1, db.contentDraftDao().getAllOnce().size)
+
+        // Delete verification
+        db.leatherProductDao().deleteById("prod_1")
+        assertNull(db.leatherProductDao().findById("prod_1"))
+    }
+
+    @Test
+    fun migration1To2_preservesLegacyCrmMessagesAndCreatesAll9Tables() = runBlocking {
+        val dbName = "test_migration_1_2_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        // Create authentic v1 database with legacy crm_messages table + 1 row
+        val sqlite = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqlite.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `crm_messages` (
+                `messageKey` TEXT NOT NULL,
+                `updateId` INTEGER NOT NULL,
+                `messageId` INTEGER NOT NULL,
+                `chatId` TEXT NOT NULL,
+                `senderName` TEXT NOT NULL,
+                `senderUsername` TEXT NOT NULL,
+                `text` TEXT NOT NULL,
+                `photoFileId` TEXT,
+                `photoDownloadUrl` TEXT,
+                `voiceFileId` TEXT,
+                `voiceDownloadUrl` TEXT,
+                `voiceDurationSec` INTEGER NOT NULL,
+                `dateEpochSeconds` INTEGER NOT NULL,
+                `matchedRuleTitle` TEXT,
+                `autoReplied` INTEGER NOT NULL,
+                `fromSeller` INTEGER NOT NULL,
+                `replySource` TEXT NOT NULL,
+                PRIMARY KEY(`messageKey`)
+            )
+            """.trimIndent()
+        )
+        sqlite.execSQL(
+            """
+            INSERT INTO `crm_messages` (
+                `messageKey`, `updateId`, `messageId`, `chatId`, `senderName`, `senderUsername`,
+                `text`, `photoFileId`, `photoDownloadUrl`, `voiceFileId`, `voiceDownloadUrl`,
+                `voiceDurationSec`, `dateEpochSeconds`, `matchedRuleTitle`, `autoReplied`,
+                `fromSeller`, `replySource`
+            ) VALUES (
+                'legacy_1', 77, 12, '551122', 'علی محمدی', 'ali_m',
+                'سلام، کفش آکسفورد سایز ۴۲ موجوده؟', NULL, NULL, NULL, NULL,
+                0, 1749999000, NULL, 0, 0, ''
+            )
+            """.trimIndent()
+        )
+        sqlite.version = 1
+        sqlite.close()
+
+        // Open with Room v2 + real MIGRATION_1_2 (no fallbackToDestructiveMigration!)
+        val migratedDb = Room.databaseBuilder(context, CharmYarDatabase::class.java, dbName)
+            .addMigrations(CharmYarDatabase.MIGRATION_1_2)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            // Legacy message must be preserved in bot_messages
+            val migratedMessages = migratedDb.botMessageDao().getAllMessagesOnce()
+            assertEquals(1, migratedMessages.size)
+            assertEquals("legacy_1", migratedMessages.first().messageKey)
+            assertEquals("علی محمدی", migratedMessages.first().senderName)
+            assertEquals(77L, migratedMessages.first().updateId)
+
+            // Verify newly created tables work cleanly after migration
+            migratedDb.leatherProductDao().upsert(
+                LeatherProductEntity(
+                    id = "post_mig_prod",
+                    userId = "local",
+                    title = "کمربند چرم طبیعی",
+                    category = "BELTS",
+                    leatherType = "COWHIDE",
+                    priceToman = 1_250_000L,
+                    stockCount = 10L,
+                    sizes = "110",
+                    colors = "قهوه‌ای",
+                    description = "پس از مایگریشن",
+                    imageUrl = null,
+                    paymentUrl = null,
+                    featured = false,
+                    createdAt = 1000L,
+                    updatedAt = 1000L
+                )
+            )
+            assertEquals(1, migratedDb.leatherProductDao().getAllOnce().size)
+
+            migratedDb.contentDraftDao().upsert(
+                ContentDraftEntity(
+                    id = "post_mig_draft",
+                    title = "پیش‌نویس",
+                    channel = "bale",
+                    body = "متن آزمایشی",
+                    status = "DRAFT",
+                    updatedAt = 1000L
+                )
+            )
+            assertEquals(1, migratedDb.contentDraftDao().getAllOnce().size)
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun backupManager_exportsWithoutSecrets_andRestoresAllTables() = runBlocking {
+        val secretStore = SecretStore(context)
+        val fakeBotToken = "9988776655:SECRET_BALE_TOKEN_DO_NOT_EXPORT"
+        val fakeProviderToken = "PROVIDER_SECRET_99999"
+        val fakeGeminiKey = "AIzaSyFAKE_SECRET_KEY_1234567890"
+        secretStore.save(
+            SecretCredentials(
+                botToken = fakeBotToken,
+                paymentProviderToken = fakeProviderToken,
+                geminiApiKey = fakeGeminiKey
+            )
+        )
+        val prefsRepo = BotPreferencesRepository(context, secretStore)
+        val backupManager = BackupManager(db, prefsRepo)
+
+        val now = 1_750_000_500_000L
+        db.leatherProductDao().upsert(
+            LeatherProductEntity(
+                id = "bk_prod_1",
+                userId = "local",
+                title = "کیف پول کتی چرم طبیعی",
+                category = "WALLETS",
+                leatherType = "GOATSKIN",
+                priceToman = 1_900_000L,
+                stockCount = 8L,
+                sizes = "19x9",
+                colors = "مشکی",
+                description = "چرم بزی اصل",
+                imageUrl = null,
+                paymentUrl = null,
+                featured = true,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        db.messageTemplateDao().upsert(
+            MessageTemplateEntity(
+                id = "bk_tpl_1",
+                title = "خوش‌آمدگویی",
+                category = "فروش",
+                body = "به فروشگاه چرم‌یار خوش آمدید.",
+                updatedAt = now
+            )
+        )
+        db.aiKnowledgeDao().upsert(
+            AiKnowledgeEntity(
+                id = "bk_kn_1",
+                title = "ارسال فوری",
+                category = "ارسال",
+                content = "ارسال تهران همان روز با پیک",
+                enabled = true,
+                updatedAt = now
+            )
+        )
+
+        val exportedJson = backupManager.exportToJson()
+
+        // Secrets MUST NEVER appear in backup JSON
+        assertFalse(exportedJson.contains(fakeBotToken))
+        assertFalse(exportedJson.contains(fakeProviderToken))
+        assertFalse(exportedJson.contains(fakeGeminiKey))
+        assertTrue(exportedJson.contains("کیف پول کتی چرم طبیعی"))
+        assertTrue(exportedJson.contains("bk_tpl_1"))
+
+        // Clear tables and restore from JSON
+        db.leatherProductDao().clearAll()
+        db.messageTemplateDao().clearAll()
+        db.aiKnowledgeDao().clearAll()
+        assertEquals(0, db.leatherProductDao().getAllOnce().size)
+
+        val restoreResult = backupManager.restoreFromJson(exportedJson)
+        assertTrue(restoreResult.isSuccess)
+        assertEquals(3, restoreResult.getOrNull()?.restoredRecords)
+        assertEquals(1, db.leatherProductDao().getAllOnce().size)
+        assertEquals("کیف پول کتی چرم طبیعی", db.leatherProductDao().findById("bk_prod_1")?.title)
+        assertEquals(1, db.messageTemplateDao().getAllOnce().size)
+        assertEquals(1, db.aiKnowledgeDao().getAllOnce().size)
+
+        secretStore.clearAll()
+    }
+}

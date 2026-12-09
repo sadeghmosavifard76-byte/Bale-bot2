@@ -1,27 +1,29 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.CreditCard
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,64 +44,52 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.local.BotPreferencesRepository
-import com.example.data.remote.BaleBotService
-import com.example.data.repository.LeatherAiRepository
-import com.example.data.repository.LocalShopRepository
-import com.example.data.repository.ShopRepository
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.data.model.PaymentStatus
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutUser
 import com.example.ui.CharmYarViewModel
 import com.example.ui.DataState
-import com.example.ui.screens.AiConsultantScreen
+import com.example.ui.components.AtelierErrorState
+import com.example.ui.components.AtelierLoadingState
+import com.example.ui.navigation.AppRoute
 import com.example.ui.screens.AuthScreen
-import com.example.ui.screens.AutoReplyScreen
 import com.example.ui.screens.BotSettingsDialog
 import com.example.ui.screens.BroadcastMediaScreen
 import com.example.ui.screens.CatalogScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.FinanceAndSettingsScreen
 import com.example.ui.screens.HtmlExportDialog
-import com.example.ui.screens.PaymentsScreen
+import com.example.ui.screens.IntelligenceHubScreen
 import com.example.ui.theme.CharmYarTheme
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-
-private data class NavDestination(
-    val index: Int,
-    val labelRes: Int,
-    val icon: ImageVector,
-    val tag: String
-)
-
-private val NAV_DESTINATIONS = listOf(
-    NavDestination(0, R.string.nav_dashboard, Icons.Default.Dashboard, "nav_tab_dashboard"),
-    NavDestination(1, R.string.nav_catalog, Icons.Default.Inventory2, "nav_tab_catalog"),
-    NavDestination(2, R.string.nav_autoreply, Icons.Default.Bolt, "nav_tab_autoreply"),
-    NavDestination(3, R.string.nav_broadcast, Icons.Default.Campaign, "nav_tab_broadcast"),
-    NavDestination(4, R.string.nav_ai, Icons.Default.AutoAwesome, "nav_tab_ai"),
-    NavDestination(5, R.string.nav_payments, Icons.Default.CreditCard, "nav_tab_payments")
-)
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -125,6 +115,13 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun CharmYarAppRoot() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val appContainer = remember(context) {
+        (context.applicationContext as CharmYarApplication).container
+    }
+    val prefsRepo = appContainer.preferencesRepository
+    val localModeEnabled by prefsRepo.localModeFlow.collectAsStateWithLifecycle(initialValue = false)
+
     val isFirebaseInitialized = remember(context) {
         FirebaseApp.getApps(context.applicationContext).isNotEmpty()
     }
@@ -133,7 +130,8 @@ private fun CharmYarAppRoot() {
         key("local_device_mode") {
             AuthenticatedBotWorkspace(
                 currentUserId = "local_device_mode",
-                useLocalStore = true
+                useLocalStore = true,
+                onExitLocalMode = null
             )
         }
         return
@@ -151,14 +149,37 @@ private fun CharmYarAppRoot() {
         }
     }
 
-    if (currentUser == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        val uid = currentUser!!.uid
-        key(uid) {
-            AuthenticatedBotWorkspace(
-                currentUserId = uid,
-                useLocalStore = false
+    when {
+        currentUser != null -> {
+            val uid = currentUser!!.uid
+            key(uid) {
+                AuthenticatedBotWorkspace(
+                    currentUserId = uid,
+                    useLocalStore = false,
+                    onExitLocalMode = null
+                )
+            }
+        }
+        localModeEnabled -> {
+            key("local_device_mode") {
+                AuthenticatedBotWorkspace(
+                    currentUserId = "local_device_mode",
+                    useLocalStore = true,
+                    onExitLocalMode = {
+                        scope.launch { prefsRepo.setLocalModeEnabled(false) }
+                    }
+                )
+            }
+        }
+        else -> {
+            AuthScreen(
+                onAuthSuccess = {
+                    scope.launch { prefsRepo.setLocalModeEnabled(false) }
+                    currentUser = Firebase.auth.currentUser
+                },
+                onContinueLocal = {
+                    scope.launch { prefsRepo.setLocalModeEnabled(true) }
+                }
             )
         }
     }
@@ -168,31 +189,74 @@ private fun CharmYarAppRoot() {
 @Composable
 private fun AuthenticatedBotWorkspace(
     currentUserId: String,
-    useLocalStore: Boolean = false
+    useLocalStore: Boolean = false,
+    onExitLocalMode: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val appContainer = remember(context) {
+        (context.applicationContext as CharmYarApplication).container
+    }
+
+    LaunchedEffect(useLocalStore) {
+        appContainer.setActiveStoreMode(useLocalStore)
+    }
 
     val viewModel: CharmYarViewModel = viewModel(
         key = currentUserId,
         factory = viewModelFactory {
             initializer {
-                val repo = if (useLocalStore) {
-                    LocalShopRepository(context.applicationContext)
-                } else {
-                    ShopRepository(context.applicationContext)
-                }
+                appContainer.setActiveStoreMode(useLocalStore)
                 CharmYarViewModel(
                     appContext = context.applicationContext,
-                    shopRepository = repo,
-                    aiRepository = LeatherAiRepository(),
-                    baleService = BaleBotService(),
-                    preferencesRepository = BotPreferencesRepository(context.applicationContext)
+                    appContainer = appContainer,
+                    offlineShopRepository = appContainer.offlineFirstShopRepository,
+                    shopRepository = appContainer.offlineFirstShopRepository
                 )
             }
         }
     )
+
+    // Runtime notification permission for Android 13+ background polling foreground service
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.setLiveAutoPolling(true)
+    }
+
+    val toggleLivePollingWithPermission: (Boolean) -> Unit = { enable ->
+        if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                viewModel.setLiveAutoPolling(true)
+            } else {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            viewModel.setLiveAutoPolling(enable)
+        }
+    }
+
+    // SAF JSON Backup & Restore launchers (ZERO storage permissions)
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToUri(uri)
+        }
+    }
+
+    val backupRestoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreBackupFromUri(uri)
+        }
+    }
 
     val productsState by viewModel.productsState.collectAsStateWithLifecycle()
     val autoRepliesState by viewModel.autoRepliesState.collectAsStateWithLifecycle()
@@ -200,11 +264,22 @@ private fun AuthenticatedBotWorkspace(
     val broadcastsState by viewModel.broadcastsState.collectAsStateWithLifecycle()
     val contactsState by viewModel.contactsState.collectAsStateWithLifecycle()
     val botSettings by viewModel.botSettings.collectAsStateWithLifecycle()
+    val aiTrainingItems by viewModel.aiTrainingItems.collectAsStateWithLifecycle()
+    val messageTemplates by viewModel.messageTemplates.collectAsStateWithLifecycle()
+    val contentDrafts by viewModel.contentDrafts.collectAsStateWithLifecycle()
+    val studioPostState by viewModel.studioPostState.collectAsStateWithLifecycle()
+    val studioImageState by viewModel.studioImageState.collectAsStateWithLifecycle()
+    val crmThreads by viewModel.crmThreads.collectAsStateWithLifecycle()
+    val customerAnalysisMap by viewModel.customerAnalysisMap.collectAsStateWithLifecycle()
+    val isLiveAutoResponderActive by viewModel.isLiveAutoResponderActive.collectAsStateWithLifecycle()
+    val pollingServiceState by viewModel.pollingServiceState.collectAsStateWithLifecycle()
+    val broadcastState by viewModel.broadcastState.collectAsStateWithLifecycle()
+    val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
+    val recordedVoicePreviewPath by viewModel.recordedVoicePreviewPath.collectAsStateWithLifecycle()
+    val playingAudioKey by viewModel.playingAudioKey.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
-    val incomingMessages by viewModel.incomingMessages.collectAsStateWithLifecycle()
     val isFetchingUpdates by viewModel.isFetchingUpdates.collectAsStateWithLifecycle()
     val webhookStatus by viewModel.webhookStatus.collectAsStateWithLifecycle()
-    val broadcastProgress by viewModel.broadcastProgress.collectAsStateWithLifecycle()
     val aiMessages by viewModel.aiMessages.collectAsStateWithLifecycle()
     val aiStreamState by viewModel.aiStreamState.collectAsStateWithLifecycle()
     val generatedCaption by viewModel.generatedCaption.collectAsStateWithLifecycle()
@@ -216,9 +291,24 @@ private fun AuthenticatedBotWorkspace(
     val broadcasts = (broadcastsState as? DataState.Success)?.data.orEmpty()
     val contacts = (contactsState as? DataState.Success)?.data.orEmpty()
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
-    var showHtmlDialog by remember { mutableStateOf(false) }
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val activeRoute = AppRoute.fromRoute(backStackEntry?.destination?.route)
+
+    val navigateToTopLevel: (AppRoute) -> Unit = remember(navController) {
+        { destination ->
+            navController.navigate(destination.route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
+    var showHtmlDialog by rememberSaveable { mutableStateOf(false) }
     var exportedHtml by remember { mutableStateOf("") }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -231,7 +321,6 @@ private fun AuthenticatedBotWorkspace(
         }
     }
 
-    // Surface Firestore stream errors without crashing Compose
     val firstStreamError = listOf(
         productsState, autoRepliesState, paymentLinksState, broadcastsState, contactsState
     ).filterIsInstance<DataState.Error>().firstOrNull()?.message
@@ -242,12 +331,25 @@ private fun AuthenticatedBotWorkspace(
         }
     }
 
-    BackHandler(enabled = selectedTab != 0) {
-        selectedTab = 0
+    val badgeCountFor: (AppRoute) -> Int = { route ->
+        when (route) {
+            AppRoute.Dashboard -> 0
+            AppRoute.Catalog -> products.size
+            AppRoute.Messaging -> crmThreads.count { it.isUnread }.takeIf { it > 0 } ?: crmThreads.size
+            AppRoute.Intelligence -> autoReplies.count { it.active }
+            AppRoute.FinanceSettings -> paymentLinks.count { it.statusEnum() == PaymentStatus.PENDING }
+        }
+    }
+
+    val signOutAction: (() -> Unit)? = if (useLocalStore) {
+        onExitLocalMode
+    } else {
+        { signOutUser(credentialManager, scope) }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavRail = maxWidth >= 700.dp
+        // Responsive Atelier Shell: Phone (<600dp) NavigationBar, Tablet/Foldable (>=600dp) NavigationRail + max 720dp pane
+        val useNavRail = maxWidth >= 600.dp
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
@@ -256,13 +358,10 @@ private fun AuthenticatedBotWorkspace(
                 TopAppBar(
                     title = {
                         Text(
-                            text = when (selectedTab) {
-                                0 -> botSettings.shopName.ifBlank { stringResource(R.string.app_name) }
-                                1 -> "کاتالوگ محصولات چرم طبیعی"
-                                2 -> "پاسخ خودکار و شمارشگر"
-                                3 -> "پیام انبوه، ارسال و دریافت عکس"
-                                4 -> "مشاور هوشمند فروش چرم AI"
-                                else -> "لینک پرداخت و فاکتور بله"
+                            text = if (activeRoute == AppRoute.Dashboard) {
+                                botSettings.shopName.ifBlank { stringResource(R.string.app_name) }
+                            } else {
+                                stringResource(activeRoute.topBarTitleRes)
                             },
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -297,11 +396,17 @@ private fun AuthenticatedBotWorkspace(
                         windowInsets = WindowInsets.navigationBars,
                         containerColor = MaterialTheme.colorScheme.surface
                     ) {
-                        NAV_DESTINATIONS.forEach { dest ->
+                        AppRoute.topLevelTabs.forEach { dest ->
+                            val count = badgeCountFor(dest)
                             NavigationBarItem(
-                                selected = selectedTab == dest.index,
-                                onClick = { selectedTab = dest.index },
-                                icon = { Icon(dest.icon, contentDescription = stringResource(dest.labelRes)) },
+                                selected = activeRoute == dest,
+                                onClick = { navigateToTopLevel(dest) },
+                                icon = {
+                                    NavTabIconWithBadge(
+                                        dest = dest,
+                                        count = count
+                                    )
+                                },
                                 label = {
                                     Text(
                                         text = stringResource(dest.labelRes),
@@ -310,7 +415,7 @@ private fun AuthenticatedBotWorkspace(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
-                                modifier = Modifier.testTag(dest.tag)
+                                modifier = Modifier.testTag(dest.testTag)
                             )
                         }
                     }
@@ -324,100 +429,240 @@ private fun AuthenticatedBotWorkspace(
             ) {
                 if (useNavRail) {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
-                        NAV_DESTINATIONS.forEach { dest ->
+                        AppRoute.topLevelTabs.forEach { dest ->
+                            val count = badgeCountFor(dest)
                             NavigationRailItem(
-                                selected = selectedTab == dest.index,
-                                onClick = { selectedTab = dest.index },
-                                icon = { Icon(dest.icon, contentDescription = stringResource(dest.labelRes)) },
-                                label = { Text(stringResource(dest.labelRes), style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.testTag(dest.tag)
+                                selected = activeRoute == dest,
+                                onClick = { navigateToTopLevel(dest) },
+                                icon = {
+                                    NavTabIconWithBadge(
+                                        dest = dest,
+                                        count = count
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(dest.labelRes),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.testTag(dest.testTag)
                             )
                         }
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    when (selectedTab) {
-                        0 -> DashboardScreen(
-                            settings = botSettings,
-                            products = products,
-                            autoReplies = autoReplies,
-                            paymentLinks = paymentLinks,
-                            broadcasts = broadcasts,
-                            contacts = contacts,
-                            isBusy = isBusy,
-                            onOpenSettings = { showSettingsDialog = true },
-                            onOpenHtmlExport = {
-                                exportedHtml = viewModel.buildHtmlReport()
-                                showHtmlDialog = true
-                            },
-                            onSeedTemplates = { viewModel.seedStarterTemplates() },
-                            onNavigateToTab = { selectedTab = it },
-                            onSignOut = if (useLocalStore) null else {
-                                { signOutUser(credentialManager, scope) }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    val paneModifier = if (useNavRail) {
+                        Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 720.dp)
+                            .fillMaxSize()
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+
+                    NavHost(
+                        navController = navController,
+                        startDestination = AppRoute.Dashboard.route,
+                        modifier = paneModifier
+                    ) {
+                        composable(AppRoute.Dashboard.route) {
+                            DashboardScreen(
+                                settings = botSettings,
+                                products = products,
+                                autoReplies = autoReplies,
+                                paymentLinks = paymentLinks,
+                                broadcasts = broadcasts,
+                                contacts = contacts,
+                                crmThreads = crmThreads,
+                                isLiveAutoResponderActive = isLiveAutoResponderActive,
+                                isBusy = isBusy,
+                                onToggleLiveAutoResponder = toggleLivePollingWithPermission,
+                                onOpenSettings = { showSettingsDialog = true },
+                                onOpenHtmlExport = {
+                                    exportedHtml = viewModel.buildHtmlReport()
+                                    showHtmlDialog = true
+                                },
+                                onSeedTemplates = { viewModel.seedStarterTemplates() },
+                                onNavigateToRoute = navigateToTopLevel,
+                                onSignOut = signOutAction
+                            )
+                        }
+
+                        composable(AppRoute.Catalog.route) {
+                            when (val state = productsState) {
+                                is DataState.Loading -> AtelierLoadingState(
+                                    message = stringResource(R.string.state_loading_default)
+                                )
+                                is DataState.Error -> AtelierErrorState(
+                                    message = state.message,
+                                    onRetry = { viewModel.seedStarterTemplates() }
+                                )
+                                is DataState.Success -> CatalogScreen(
+                                    products = state.data,
+                                    contacts = contacts,
+                                    generatedCaption = generatedCaption,
+                                    isBusy = isBusy,
+                                    onSaveProduct = { viewModel.saveProduct(it) },
+                                    onDeleteProduct = { viewModel.deleteProduct(it) },
+                                    onGenerateCaption = { viewModel.generateCaptionForProduct(it) },
+                                    onClearCaption = { viewModel.clearGeneratedCaption() },
+                                    onSendToBale = { prod, chatId -> viewModel.sendProductCardToBale(prod, chatId) }
+                                )
                             }
-                        )
-                        1 -> CatalogScreen(
-                            products = products,
-                            contacts = contacts,
-                            generatedCaption = generatedCaption,
-                            isBusy = isBusy,
-                            onSaveProduct = { viewModel.saveProduct(it) },
-                            onDeleteProduct = { viewModel.deleteProduct(it) },
-                            onGenerateCaption = { viewModel.generateCaptionForProduct(it) },
-                            onClearCaption = { viewModel.clearGeneratedCaption() },
-                            onSendToBale = { prod, chatId -> viewModel.sendProductCardToBale(prod, chatId) }
-                        )
-                        2 -> AutoReplyScreen(
-                            rules = autoReplies,
-                            onSaveRule = { viewModel.saveAutoReply(it) },
-                            onToggleRule = { id, active -> viewModel.toggleAutoReply(id, active) },
-                            onDeleteRule = { viewModel.deleteAutoReply(it) },
-                            onTestMessage = { msg -> viewModel.testAutoReplyInput(msg) }
-                        )
-                        3 -> BroadcastMediaScreen(
-                            contacts = contacts,
-                            broadcasts = broadcasts,
-                            incomingMessages = incomingMessages,
-                            broadcastProgress = broadcastProgress,
-                            isFetchingUpdates = isFetchingUpdates,
-                            isBusy = isBusy,
-                            onLaunchBroadcast = { title, text, seg, extra, uri, url, payUrl ->
-                                viewModel.launchBroadcast(title, text, seg, extra, uri, url, payUrl)
-                            },
-                            onFetchUpdates = { autoRespond -> viewModel.fetchBaleUpdates(autoRespond) },
-                            onReplyToMessage = { chatId, text, uri ->
-                                viewModel.replyToBaleMessage(chatId, text, uri)
-                            },
-                            onAiReplyToCustomer = { msg -> viewModel.generateAndSendAiReplyToCustomer(msg) },
-                            onAddContact = { viewModel.addContact(it) },
-                            onDeleteContact = { viewModel.deleteContact(it) },
-                            onCheckChannelMembers = { viewModel.checkChannelMembersCount(it) }
-                        )
-                        4 -> AiConsultantScreen(
-                            messages = aiMessages,
-                            streamState = aiStreamState,
-                            contacts = contacts,
-                            onSendPrompt = { prompt, uri -> viewModel.sendAiConsultationMessage(prompt, uri) },
-                            onSaveAsAutoReply = { title, kw, reply ->
-                                viewModel.saveAiResponseAsAutoReply(title, kw, reply)
-                            },
-                            onSendTextToBale = { chatId, reply ->
-                                viewModel.replyToBaleMessage(chatId, reply)
-                            },
-                            onClearChat = { viewModel.clearAiChat() }
-                        )
-                        5 -> PaymentsScreen(
-                            links = paymentLinks,
-                            products = products,
-                            contacts = contacts,
-                            defaultGatewayUrl = botSettings.defaultCardOrGateway,
-                            isBusy = isBusy,
-                            onCreateLink = { viewModel.createPaymentLink(it) },
-                            onMarkStatus = { id, st -> viewModel.markPaymentStatus(id, st) },
-                            onDeleteLink = { viewModel.deletePaymentLink(it) },
-                            onSendToBale = { viewModel.sendPaymentToBale(it) }
-                        )
+                        }
+
+                        composable(AppRoute.Messaging.route) {
+                            BroadcastMediaScreen(
+                                contacts = contacts,
+                                broadcasts = broadcasts,
+                                products = products,
+                                crmThreads = crmThreads,
+                                customerAnalysisMap = customerAnalysisMap,
+                                pollingServiceState = pollingServiceState,
+                                broadcastState = broadcastState,
+                                broadcastRateLimitMs = botSettings.broadcastRateLimitMs,
+                                isFetchingUpdates = isFetchingUpdates,
+                                isLiveAutoResponderActive = isLiveAutoResponderActive,
+                                isRecordingVoice = isRecordingVoice,
+                                recordedVoicePreviewPath = recordedVoicePreviewPath,
+                                playingAudioKey = playingAudioKey,
+                                isBusy = isBusy,
+                                onSetLiveAutoPolling = toggleLivePollingWithPermission,
+                                onLaunchBroadcast = { title, text, seg, extra, uri, url, payUrl, voiceFile, rateMs ->
+                                    viewModel.launchBroadcast(title, text, seg, extra, uri, url, payUrl, voiceFile, rateMs)
+                                },
+                                onUpdateBroadcastRateLimit = { viewModel.updateBroadcastRateLimit(it) },
+                                onPauseBroadcast = { viewModel.pauseBroadcast() },
+                                onResumeBroadcast = { viewModel.resumeBroadcast() },
+                                onCancelBroadcast = { viewModel.cancelBroadcast() },
+                                onFetchUpdates = { autoRespond -> viewModel.fetchBaleUpdates(autoRespond) },
+                                onToggleStar = { viewModel.toggleThreadStar(it) },
+                                onMarkRead = { chatId, epoch -> viewModel.markThreadRead(chatId, epoch) },
+                                onMarkUnread = { viewModel.markThreadUnread(it) },
+                                onSendCrmReply = { chatId, name, user, text, prod, uri ->
+                                    viewModel.sendTextWithProductPhotoToBale(chatId, name, user, text, prod, uri)
+                                },
+                                onAiReplyToCustomer = { msg, voice ->
+                                    viewModel.generateAndSendAiReplyToCustomer(msg, alsoSendVoice = voice)
+                                },
+                                onAnalyzeCrmThread = { viewModel.analyzeCrmThread(it) },
+                                onStartVoiceRecording = { viewModel.startVoiceRecording() },
+                                onStopVoiceRecordingForPreview = { viewModel.stopVoiceRecordingForPreview() },
+                                onSendVoicePreview = { chatId, name, user, caption ->
+                                    viewModel.sendRecordedVoicePreviewToBale(chatId, name, user, caption)
+                                },
+                                onDiscardVoicePreview = { viewModel.discardVoicePreview() },
+                                onCancelVoiceRecording = { viewModel.cancelVoiceRecording() },
+                                onTogglePlayAudio = { key, src -> viewModel.togglePlayAudio(key, src) },
+                                onAddContact = { viewModel.addContact(it) },
+                                onDeleteContact = { viewModel.deleteContact(it) },
+                                onCheckChannelMembers = { viewModel.checkChannelMembersCount(it) }
+                            )
+                        }
+
+                        composable(AppRoute.Intelligence.route) {
+                            IntelligenceHubScreen(
+                                shopName = botSettings.shopName,
+                                messages = aiMessages,
+                                streamState = aiStreamState,
+                                contacts = contacts,
+                                crmThreads = crmThreads,
+                                products = products,
+                                trainingItems = aiTrainingItems,
+                                rules = autoReplies,
+                                templates = messageTemplates,
+                                contentDrafts = contentDrafts,
+                                studioPostState = studioPostState,
+                                studioImageState = studioImageState,
+                                isBusy = isBusy,
+                                onSendPrompt = { prompt, uri -> viewModel.sendAiConsultationMessage(prompt, uri) },
+                                onExpandResponse = { viewModel.expandAiResponse(it) },
+                                onRunSellerCoaching = { viewModel.runSellerSalesCoaching() },
+                                onSpeakAdvice = { viewModel.speakAiText(it) },
+                                onSendVoiceAdviceToBale = { chatId, name, user, text ->
+                                    viewModel.sendAiTextAsVoiceToBale(chatId, name, user, text)
+                                },
+                                onSendTextWithPhotoToBale = { chatId, name, user, text, prod, uri ->
+                                    viewModel.sendTextWithProductPhotoToBale(chatId, name, user, text, prod, uri)
+                                },
+                                onSaveAsAutoReply = { title, kw, reply ->
+                                    viewModel.saveAiResponseAsAutoReply(title, kw, reply)
+                                },
+                                onSaveTrainingItem = { viewModel.saveAiTrainingItem(it) },
+                                onToggleTrainingItem = { id, en -> viewModel.toggleAiTrainingItem(id, en) },
+                                onDeleteTrainingItem = { viewModel.deleteAiTrainingItem(it) },
+                                onClearChat = { viewModel.clearAiChat() },
+                                onSaveRule = { viewModel.saveAutoReply(it) },
+                                onToggleRule = { id, active -> viewModel.toggleAutoReply(id, active) },
+                                onDeleteRule = { viewModel.deleteAutoReply(it) },
+                                onTestMessage = { msg -> viewModel.testAutoReplyInput(msg) },
+                                onSaveTemplate = { viewModel.saveMessageTemplate(it) },
+                                onDeleteTemplate = { viewModel.deleteMessageTemplate(it) },
+                                onGenerateStudioPost = { tpl, tone, topic, prod ->
+                                    viewModel.generateStudioPost(tpl, tone, topic, prod)
+                                },
+                                onGenerateStudioImage = { prompt, style ->
+                                    viewModel.generateStudioImage(prompt, style)
+                                },
+                                onClearStudioImage = { viewModel.clearStudioImage() },
+                                onSaveContentDraft = { viewModel.saveContentDraft(it) },
+                                onDeleteContentDraft = { viewModel.deleteContentDraft(it) },
+                                onReportAiContent = { viewModel.reportAiContentIssue(it) },
+                                onPublishStudioToBale = { chatId, title, body, isAi, isFlagged, bitmap, draftId ->
+                                    viewModel.publishStudioContentToBale(
+                                        targetChatId = chatId,
+                                        title = title,
+                                        body = body,
+                                        isAiGenerated = isAi,
+                                        isFlaggedOrReported = isFlagged,
+                                        posterBitmap = bitmap,
+                                        draftIdToMarkPublished = draftId
+                                    )
+                                },
+                                playingAudioKey = playingAudioKey
+                            )
+                        }
+
+                        composable(AppRoute.FinanceSettings.route) {
+                            FinanceAndSettingsScreen(
+                                links = paymentLinks,
+                                products = products,
+                                contacts = contacts,
+                                crmThreads = crmThreads,
+                                settings = botSettings,
+                                isSignedInCloud = !useLocalStore,
+                                isBusy = isBusy,
+                                onCreateLink = { viewModel.createPaymentLink(it) },
+                                onMarkStatus = { id, st -> viewModel.markPaymentStatus(id, st) },
+                                onAdvanceOrderStatus = { order, target, postal ->
+                                    viewModel.advanceOrderStatus(order, target, postal)
+                                },
+                                onDeleteLink = { viewModel.deletePaymentLink(it) },
+                                onSendToBale = { viewModel.sendPaymentToBale(it) },
+                                onOpenBotSettings = { showSettingsDialog = true },
+                                onOpenHtmlExport = {
+                                    exportedHtml = viewModel.buildHtmlReport()
+                                    showHtmlDialog = true
+                                },
+                                onExportJsonBackup = {
+                                    backupExportLauncher.launch("charmyar-bale-backup.json")
+                                },
+                                onRestoreJsonBackup = {
+                                    backupRestoreLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                onTriggerCloudSync = { viewModel.triggerCloudSync() },
+                                onSignOut = signOutAction
+                            )
+                        }
                     }
                 }
             }
@@ -445,5 +690,32 @@ private fun AuthenticatedBotWorkspace(
                 showHtmlDialog = false
             }
         )
+    }
+}
+
+@Composable
+private fun NavTabIconWithBadge(
+    dest: AppRoute,
+    count: Int
+) {
+    val label = stringResource(dest.labelRes)
+    if (count > 0) {
+        BadgedBox(
+            badge = {
+                Badge(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
+                ) {
+                    Text(
+                        text = if (count > 99) "99+" else count.toString(),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        ) {
+            Icon(dest.icon, contentDescription = label)
+        }
+    } else {
+        Icon(dest.icon, contentDescription = label)
     }
 }

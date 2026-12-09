@@ -3,12 +3,20 @@ package com.example.data.remote
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.model.BaleBotCommandSpec
 import com.example.data.model.BaleBotProfile
+import com.example.data.model.BaleCallbackQuery
+import com.example.data.model.BaleChatInfo
+import com.example.data.model.BaleUpdatesBatch
 import com.example.data.model.BaleWebhookStatus
 import com.example.data.model.IncomingBaleMessage
+import com.example.util.BaleTokenValidator
+import com.example.util.SecretMasker
+import com.example.util.TokenValidationResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -17,95 +25,372 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "BaleBotService"
-private const val BALE_BASE_URL = "https://tapi.bale.ai"
+private const val DEFAULT_BALE_BASE_URL = "https://tapi.bale.ai"
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+private const val MAX_RETRY_ATTEMPTS = 2
+private const val INITIAL_BACKOFF_MS = 400L
 
 class BaleBotService(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val baseUrl: String = DEFAULT_BALE_BASE_URL,
+    private val retryBackoffBaseMs: Long = INITIAL_BACKOFF_MS,
+    private val client: OkHttpClient = defaultOkHttpClient()
 ) {
-    private fun apiUrl(token: String, method: String): String =
-        "$BALE_BASE_URL/bot${token.trim()}/$method"
+    private val normalizedBaseUrl = baseUrl.trimEnd('/')
 
-    private fun fileUrl(token: String, filePath: String): String =
-        "$BALE_BASE_URL/file/bot${token.trim()}/$filePath"
-
-    private fun postJson(token: String, method: String, body: JSONObject): JSONObject {
-        val reqBody = body.toString().toRequestBody(JSON_MEDIA_TYPE)
-        val request = Request.Builder()
-            .url(apiUrl(token, method))
-            .post(reqBody)
-            .build()
-        client.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (raw.isBlank()) {
-                throw IllegalStateException("پاسخ خالی از سرور بله (کد ${response.code})")
-            }
-            val json = JSONObject(raw)
-            if (!json.optBoolean("ok", false)) {
-                val desc = json.optString("description", "خطای ناشناخته API بله (${response.code})")
-                throw IllegalStateException(desc)
-            }
-            return json
+    private fun requireValidToken(rawToken: String): String {
+        return when (val check = BaleTokenValidator.validate(rawToken)) {
+            is TokenValidationResult.Valid -> check.sanitizedToken
+            is TokenValidationResult.Invalid -> throw IllegalArgumentException(check.reasonFa)
         }
     }
 
-    private fun getJson(token: String, method: String): JSONObject {
-        val request = Request.Builder()
-            .url(apiUrl(token, method))
-            .get()
-            .build()
-        client.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (raw.isBlank()) {
-                throw IllegalStateException("پاسخ خالی از سرور بله (کد ${response.code})")
+    private fun apiUrl(cleanToken: String, method: String): String =
+        "$normalizedBaseUrl/bot$cleanToken/$method"
+
+    private fun fileUrl(cleanToken: String, filePath: String): String =
+        "$normalizedBaseUrl/file/bot$cleanToken/${filePath.trimStart('/')}"
+
+    private fun mapHttpError(
+        code: Int,
+        rawDescription: String,
+        retryAfterSeconds: Int? = null
+    ): BaleApiResult.Error {
+        val safeDesc = SecretMasker.sanitizeText(rawDescription)
+        val message = when {
+            code == 401 || safeDesc.contains("Unauthorized", ignoreCase = true) ->
+                "توکن ربات بله معتبر نیست (۴۰۱). لطفاً توکن را دقیقاً از @BotFather کپی کنید."
+            code == 403 ->
+                "ربات مجوز ارسال به این مخاطب یا کانال را ندارد (۴۰۳) یا توسط کاربر مسدود شده است."
+            code == 404 ->
+                "متد یا شناسه درخواست‌شده در سرور بله یافت نشد (۴۰۴)."
+            code == 429 -> {
+                val waitHint = if (retryAfterSeconds != null && retryAfterSeconds > 0) {
+                    " لطفاً $retryAfterSeconds ثانیه صبر کنید."
+                } else {
+                    " چند ثانیه بعد دوباره تلاش کنید."
+                }
+                "تعداد درخواست‌ها به سرور بله زیاد شده است (۴۲۹).$waitHint"
             }
-            val json = JSONObject(raw)
-            if (!json.optBoolean("ok", false)) {
-                val desc = json.optString("description", "خطای ناشناخته API بله (${response.code})")
-                throw IllegalStateException(desc)
-            }
-            return json
+            code in 500..599 ->
+                "سرور بله موقتاً در دسترس نیست (کد $code). لطفاً لحظاتی دیگر تلاش کنید."
+            else ->
+                safeDesc.ifBlank { "خطای سرور بله (کد $code)" }
         }
+        val retryable = code == 429 || code in 500..599
+        return BaleApiResult.Error(
+            httpCode = code,
+            userMessageFa = message,
+            isRetryable = retryable,
+            retryAfterSeconds = retryAfterSeconds
+        )
     }
 
-    suspend fun getMe(token: String): Result<BaleBotProfile> = withContext(Dispatchers.IO) {
+    private fun extractRetryAfterSeconds(headerValue: String?, json: JSONObject?): Int? {
+        val fromJson = json?.optJSONObject("parameters")?.optInt("retry_after", -1)
+            ?.takeIf { it > 0 }
+        if (fromJson != null) return fromJson
+        return headerValue?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    private fun mapException(method: String, e: Exception): BaleApiResult.Error {
+        val safeMessage = when (e) {
+            is IllegalArgumentException -> SecretMasker.safeMessage(e, "ورودی نامعتبر است.")
+            is SocketTimeoutException -> "پاسخ سرور بله طولانی شد (Timeout). لطفاً اتصال اینترنت را بررسی کنید."
+            is UnknownHostException -> "اتصال به سرور بله برقرار نشد. اینترنت دستگاه را بررسی کنید."
+            is IOException -> "خطای شبکه هنگام ارتباط با سرور بله: ${SecretMasker.safeMessage(e, "قطع ارتباط")}"
+            else -> SecretMasker.safeMessage(e, "خطا در ارتباط با سرور بله")
+        }
+        if (BuildConfig.DEBUG) {
+            Log.e(TAG, "$method failed: $safeMessage")
+        }
+        val retryable = e is IOException
+        return BaleApiResult.Error(userMessageFa = safeMessage, isRetryable = retryable)
+    }
+
+    private suspend fun executeJsonWithRetry(
+        requestFactory: () -> Request
+    ): BaleApiResult<JSONObject> {
+        var attempt = 0
+        var lastError: BaleApiResult.Error? = null
+
+        while (attempt <= MAX_RETRY_ATTEMPTS) {
+            var retryAfterOverrideMs: Long? = null
+            try {
+                val response = client.newCall(requestFactory()).execute()
+                response.use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    val headerRetryAfter = res.header("Retry-After")
+                    if (raw.isBlank()) {
+                        val retrySec = extractRetryAfterSeconds(headerRetryAfter, null)
+                        val err = mapHttpError(res.code, "پاسخ خالی از سرور بله", retrySec)
+                        if (!err.isRetryable || attempt == MAX_RETRY_ATTEMPTS) return err
+                        retryAfterOverrideMs = retrySec?.let { it * 1000L }
+                        lastError = err
+                    } else {
+                        val json = runCatching { JSONObject(raw) }.getOrNull()
+                        if (json == null) {
+                            val retrySec = extractRetryAfterSeconds(headerRetryAfter, null)
+                            val err = mapHttpError(res.code, "ساختار پاسخ سرور بله نامعتبر است", retrySec)
+                            if (!err.isRetryable || attempt == MAX_RETRY_ATTEMPTS) return err
+                            retryAfterOverrideMs = retrySec?.let { it * 1000L }
+                            lastError = err
+                        } else if (!json.optBoolean("ok", false)) {
+                            val desc = json.optString("description", "")
+                            val retrySec = extractRetryAfterSeconds(headerRetryAfter, json)
+                            val err = mapHttpError(res.code, desc, retrySec)
+                            if (!err.isRetryable || attempt == MAX_RETRY_ATTEMPTS) return err
+                            retryAfterOverrideMs = retrySec?.let { it * 1000L }
+                            lastError = err
+                        } else {
+                            return BaleApiResult.Success(json)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val err = mapException("http", e)
+                if (!err.isRetryable || attempt == MAX_RETRY_ATTEMPTS) return err
+                lastError = err
+            }
+
+            attempt++
+            val expBackoff = retryBackoffBaseMs * (1L shl (attempt - 1))
+            val waitMs = if (retryAfterOverrideMs != null && retryBackoffBaseMs > 10L) {
+                maxOf(expBackoff, retryAfterOverrideMs.coerceAtMost(30_000L))
+            } else {
+                expBackoff
+            }
+            if (waitMs > 0L) delay(waitMs)
+        }
+
+        return lastError ?: BaleApiResult.Error(userMessageFa = "خطای نامشخص در ارتباط با سرور بله")
+    }
+
+    private suspend fun postJson(cleanToken: String, method: String, body: JSONObject): BaleApiResult<JSONObject> =
+        executeJsonWithRetry {
+            Request.Builder()
+                .url(apiUrl(cleanToken, method))
+                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        }
+
+    private suspend fun getJson(cleanToken: String, method: String): BaleApiResult<JSONObject> =
+        executeJsonWithRetry {
+            Request.Builder()
+                .url(apiUrl(cleanToken, method))
+                .get()
+                .build()
+        }
+
+    // --- 1. getMe ---
+    suspend fun getMeTyped(token: String): BaleApiResult<BaleBotProfile> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "ابتدا توکن ربات بله را وارد کنید." }
-            val json = getJson(token, "getMe")
-            val result = json.getJSONObject("result")
-            Result.success(
-                BaleBotProfile(
-                    id = result.optLong("id", 0L),
-                    firstName = result.optString("first_name", "ربات بله"),
-                    username = result.optString("username", "")
-                )
-            )
+            val cleanToken = requireValidToken(token)
+            when (val res = getJson(cleanToken, "getMe")) {
+                is BaleApiResult.Error -> res
+                is BaleApiResult.Success -> {
+                    val result = res.data.getJSONObject("result")
+                    BaleApiResult.Success(
+                        BaleBotProfile(
+                            id = result.optLong("id", 0L),
+                            firstName = result.optString("first_name", "ربات بله"),
+                            username = result.optString("username", "")
+                        )
+                    )
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "getMe failed", e)
-            Result.failure(e)
+            mapException("getMe", e)
         }
     }
 
+    suspend fun getMe(token: String): Result<BaleBotProfile> = getMeTyped(token).toKotlinResult()
+
+    // --- 2. getFile & downloadFileBytes ---
     suspend fun getFileDownloadUrl(token: String, fileId: String): String? = withContext(Dispatchers.IO) {
         try {
-            val payload = JSONObject().put("file_id", fileId)
-            val json = postJson(token, "getFile", payload)
-            val path = json.optJSONObject("result")?.optString("file_path", "").orEmpty()
-            if (path.isNotBlank()) fileUrl(token, path) else null
+            val cleanToken = requireValidToken(token)
+            val payload = JSONObject().put("file_id", fileId.trim())
+            when (val res = postJson(cleanToken, "getFile", payload)) {
+                is BaleApiResult.Success -> {
+                    val path = res.data.optJSONObject("result")?.optString("file_path", "").orEmpty()
+                    if (path.isNotBlank()) fileUrl(cleanToken, path) else null
+                }
+                is BaleApiResult.Error -> null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "getFile failed for $fileId: ${e.message}")
+            if (BuildConfig.DEBUG) Log.w(TAG, "getFile failed: ${SecretMasker.safeMessage(e)}")
             null
+        }
+    }
+
+    suspend fun downloadFileBytes(token: String, fileId: String, maxBytes: Int = 12 * 1024 * 1024): BaleApiResult<ByteArray> =
+        withContext(Dispatchers.IO) {
+            try {
+                val url = getFileDownloadUrl(token, fileId)
+                    ?: return@withContext BaleApiResult.Error(userMessageFa = "مسیر فایل در سرور بله یافت نشد.")
+                val req = Request.Builder().url(url).get().build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        return@withContext mapHttpError(res.code, "دانلود فایل از سرور بله ناموفق بود")
+                    }
+                    val bytes = res.body?.bytes()
+                        ?: return@withContext BaleApiResult.Error(userMessageFa = "محتوای فایل دانلودشده خالی است.")
+                    if (bytes.size > maxBytes) {
+                        return@withContext BaleApiResult.Error(userMessageFa = "حجم فایل صوتی/رسانه‌ای بیش از حد مجاز است.")
+                    }
+                    BaleApiResult.Success(bytes)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mapException("downloadFileBytes", e)
+            }
+        }
+
+    // --- 3. getUpdates (supports messages + callback_query + saved offset) ---
+    suspend fun getUpdatesBatch(
+        token: String,
+        offset: Long? = null,
+        limit: Int = 25
+    ): BaleApiResult<BaleUpdatesBatch> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            val body = JSONObject().apply {
+                if (offset != null && offset > 0L) put("offset", offset)
+                put("limit", limit.coerceIn(1, 100))
+            }
+            when (val res = postJson(cleanToken, "getUpdates", body)) {
+                is BaleApiResult.Error -> res
+                is BaleApiResult.Success -> {
+                    val array = res.data.optJSONArray("result") ?: JSONArray()
+                    val messages = mutableListOf<IncomingBaleMessage>()
+                    val callbacks = mutableListOf<BaleCallbackQuery>()
+                    var maxUpdateId = 0L
+
+                    for (i in 0 until array.length()) {
+                        val update = array.optJSONObject(i) ?: continue
+                        val updateId = update.optLong("update_id", 0L)
+                        if (updateId > maxUpdateId) maxUpdateId = updateId
+
+                        val cbObj = update.optJSONObject("callback_query")
+                        if (cbObj != null) {
+                            val cbId = cbObj.optString("id", "")
+                            val from = cbObj.optJSONObject("from")
+                            val cbMsg = cbObj.optJSONObject("message")
+                            val chatId = cbMsg?.optJSONObject("chat")?.opt("id")?.toString()
+                                ?: from?.opt("id")?.toString().orEmpty()
+                            val firstName = from?.optString("first_name", "").orEmpty()
+                            val lastName = from?.optString("last_name", "").orEmpty()
+                            val senderName = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
+                                .ifBlank { "کاربر بله $chatId" }
+                            if (cbId.isNotBlank() && chatId.isNotBlank()) {
+                                callbacks.add(
+                                    BaleCallbackQuery(
+                                        id = cbId,
+                                        updateId = updateId,
+                                        chatId = chatId,
+                                        senderName = senderName,
+                                        senderUsername = from?.optString("username", "").orEmpty(),
+                                        data = cbObj.optString("data", ""),
+                                        messageId = cbMsg?.optLong("message_id", 0L) ?: 0L
+                                    )
+                                )
+                            }
+                            continue
+                        }
+
+                        val msg = update.optJSONObject("message")
+                            ?: update.optJSONObject("edited_message")
+                            ?: continue
+                        val chat = msg.optJSONObject("chat") ?: continue
+                        val from = msg.optJSONObject("from")
+                        val chatId = chat.opt("id")?.toString().orEmpty()
+                        if (chatId.isBlank()) continue
+
+                        val firstName = from?.optString("first_name", "").orEmpty()
+                        val lastName = from?.optString("last_name", "").orEmpty()
+                        val senderName = listOf(firstName, lastName)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" ")
+                            .ifBlank { chat.optString("title", "کاربر بله $chatId") }
+                        val username = from?.optString("username", "").orEmpty()
+
+                        val text = msg.optString("text", "")
+                            .ifBlank { msg.optString("caption", "") }
+
+                        val photos = msg.optJSONArray("photo")
+                        var bestPhotoFileId: String? = null
+                        if (photos != null && photos.length() > 0) {
+                            val lastPhoto = photos.optJSONObject(photos.length() - 1)
+                            bestPhotoFileId = lastPhoto?.optString("file_id", "")?.takeIf { it.isNotBlank() }
+                        }
+
+                        val resolvedPhotoUrl = if (bestPhotoFileId != null) {
+                            getFileDownloadUrl(cleanToken, bestPhotoFileId)
+                        } else {
+                            null
+                        }
+
+                        val voiceObj = msg.optJSONObject("voice") ?: msg.optJSONObject("audio")
+                        val voiceFileId = voiceObj?.optString("file_id", "")?.takeIf { it.isNotBlank() }
+                        val voiceDuration = voiceObj?.optInt("duration", 0) ?: 0
+                        val resolvedVoiceUrl = if (voiceFileId != null) {
+                            getFileDownloadUrl(cleanToken, voiceFileId)
+                        } else {
+                            null
+                        }
+
+                        val fallbackText = when {
+                            text.isNotBlank() -> text
+                            voiceFileId != null -> "[پیام صوتی مشتری${if (voiceDuration > 0) " (${voiceDuration} ثانیه)" else ""}]"
+                            bestPhotoFileId != null -> "[تصویر ارسال‌شده توسط مشتری]"
+                            else -> ""
+                        }
+
+                        messages.add(
+                            IncomingBaleMessage(
+                                updateId = updateId,
+                                messageId = msg.optLong("message_id", 0L),
+                                chatId = chatId,
+                                senderName = senderName,
+                                senderUsername = username,
+                                text = fallbackText,
+                                photoFileId = bestPhotoFileId,
+                                photoDownloadUrl = resolvedPhotoUrl,
+                                voiceFileId = voiceFileId,
+                                voiceDownloadUrl = resolvedVoiceUrl,
+                                voiceDurationSec = voiceDuration,
+                                dateEpochSeconds = msg.optLong("date", 0L)
+                            )
+                        )
+                    }
+
+                    BaleApiResult.Success(
+                        BaleUpdatesBatch(
+                            messages = messages.sortedByDescending { it.updateId },
+                            callbackQueries = callbacks,
+                            nextOffset = if (maxUpdateId > 0L) maxUpdateId + 1L else null
+                        )
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("getUpdates", e)
         }
     }
 
@@ -113,142 +398,69 @@ class BaleBotService(
         token: String,
         offset: Long? = null,
         limit: Int = 25
-    ): Result<List<IncomingBaleMessage>> = withContext(Dispatchers.IO) {
-        try {
-            require(token.isNotBlank()) { "ابتدا توکن ربات بله را در تنظیمات وارد کنید." }
-            val body = JSONObject().apply {
-                if (offset != null) put("offset", offset)
-                put("limit", limit)
-            }
-            val json = postJson(token, "getUpdates", body)
-            val array = json.optJSONArray("result") ?: JSONArray()
-            val messages = mutableListOf<IncomingBaleMessage>()
-
-            for (i in 0 until array.length()) {
-                val update = array.optJSONObject(i) ?: continue
-                val updateId = update.optLong("update_id", 0L)
-                val msg = update.optJSONObject("message")
-                    ?: update.optJSONObject("edited_message")
-                    ?: continue
-                val chat = msg.optJSONObject("chat") ?: continue
-                val from = msg.optJSONObject("from")
-                val chatId = chat.opt("id")?.toString().orEmpty()
-                if (chatId.isBlank()) continue
-
-                val firstName = from?.optString("first_name", "").orEmpty()
-                val lastName = from?.optString("last_name", "").orEmpty()
-                val senderName = listOf(firstName, lastName)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" ")
-                    .ifBlank { chat.optString("title", "کاربر بله $chatId") }
-                val username = from?.optString("username", "").orEmpty()
-
-                val text = msg.optString("text", "")
-                    .ifBlank { msg.optString("caption", "") }
-
-                val photos = msg.optJSONArray("photo")
-                var bestPhotoFileId: String? = null
-                if (photos != null && photos.length() > 0) {
-                    val lastPhoto = photos.optJSONObject(photos.length() - 1)
-                    bestPhotoFileId = lastPhoto?.optString("file_id", "")?.takeIf { it.isNotBlank() }
-                }
-
-                val resolvedPhotoUrl = if (bestPhotoFileId != null) {
-                    getFileDownloadUrl(token, bestPhotoFileId)
-                } else {
-                    null
-                }
-
-                messages.add(
-                    IncomingBaleMessage(
-                        updateId = updateId,
-                        messageId = msg.optLong("message_id", 0L),
-                        chatId = chatId,
-                        senderName = senderName,
-                        senderUsername = username,
-                        text = text.ifBlank { if (bestPhotoFileId != null) "[تصویر ارسال‌شده توسط مشتری]" else "" },
-                        photoFileId = bestPhotoFileId,
-                        photoDownloadUrl = resolvedPhotoUrl,
-                        dateEpochSeconds = msg.optLong("date", 0L)
-                    )
-                )
-            }
-            Result.success(messages.sortedByDescending { it.updateId })
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "getUpdates failed", e)
-            Result.failure(e)
+    ): Result<List<IncomingBaleMessage>> =
+        when (val batch = getUpdatesBatch(token, offset, limit)) {
+            is BaleApiResult.Success -> Result.success(batch.data.messages)
+            is BaleApiResult.Error -> batch.toKotlinResult()
         }
-    }
 
-    private fun buildInlineKeyboard(buttonText: String?, buttonUrl: String?): JSONObject? {
-        val text = buttonText?.trim().orEmpty()
-        val url = buttonUrl?.trim().orEmpty()
-        if (text.isBlank() || url.isBlank()) return null
-        val button = JSONObject()
-            .put("text", text)
-            .put("url", url)
-        val row = JSONArray().put(button)
-        val keyboard = JSONArray().put(row)
-        return JSONObject().put("inline_keyboard", keyboard)
-    }
-
+    // --- 4. sendMessage (supports rich InlineKeyboardMarkup or single URL button) ---
     suspend fun sendMessage(
         token: String,
         chatId: String,
         text: String,
         inlineButtonText: String? = null,
-        inlineButtonUrl: String? = null
+        inlineButtonUrl: String? = null,
+        replyMarkup: JSONObject? = null
     ): Result<Long> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "توکن ربات بله ثبت نشده است." }
+            val cleanToken = requireValidToken(token)
             require(chatId.isNotBlank()) { "شناسه چت (chat_id) خالی است." }
+            val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
             val body = JSONObject().apply {
                 put("chat_id", chatId.trim())
                 put("text", text)
-                buildInlineKeyboard(inlineButtonText, inlineButtonUrl)?.let {
-                    put("reply_markup", it)
-                }
+                if (markup != null) put("reply_markup", markup)
             }
-            val json = postJson(token, "sendMessage", body)
-            val msgId = json.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
-            Result.success(msgId)
+            when (val res = postJson(cleanToken, "sendMessage", body)) {
+                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "sendMessage failed", e)
-            Result.failure(e)
+            mapException("sendMessage", e).toKotlinResult()
         }
     }
 
+    // --- 5. sendPhoto (URL and Multipart) ---
     suspend fun sendPhotoByUrl(
         token: String,
         chatId: String,
         photoUrl: String,
         caption: String = "",
         inlineButtonText: String? = null,
-        inlineButtonUrl: String? = null
+        inlineButtonUrl: String? = null,
+        replyMarkup: JSONObject? = null
     ): Result<Long> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "توکن ربات بله ثبت نشده است." }
+            val cleanToken = requireValidToken(token)
             require(chatId.isNotBlank()) { "شناسه چت خالی است." }
+            val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
             val body = JSONObject().apply {
                 put("chat_id", chatId.trim())
                 put("photo", photoUrl.trim())
                 if (caption.isNotBlank()) put("caption", caption.take(1024))
-                buildInlineKeyboard(inlineButtonText, inlineButtonUrl)?.let {
-                    put("reply_markup", it)
-                }
+                if (markup != null) put("reply_markup", markup)
             }
-            val json = postJson(token, "sendPhoto", body)
-            val msgId = json.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
-            Result.success(msgId)
+            when (val res = postJson(cleanToken, "sendPhoto", body)) {
+                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "sendPhotoByUrl failed", e)
-            Result.failure(e)
+            mapException("sendPhotoByUrl", e).toKotlinResult()
         }
     }
 
@@ -259,55 +471,185 @@ class BaleBotService(
         photoUri: Uri,
         caption: String = "",
         inlineButtonText: String? = null,
-        inlineButtonUrl: String? = null
+        inlineButtonUrl: String? = null,
+        replyMarkup: JSONObject? = null
     ): Result<Long> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "توکن ربات بله ثبت نشده است." }
+            val cleanToken = requireValidToken(token)
             require(chatId.isNotBlank()) { "شناسه چت خالی است." }
 
             val bytes = context.contentResolver.openInputStream(photoUri)?.use { it.readBytes() }
                 ?: throw IllegalStateException("خطا در خواندن فایل تصویر انتخاب‌شده")
             val mimeType = context.contentResolver.getType(photoUri) ?: "image/jpeg"
             val ext = if (mimeType.contains("png")) "png" else "jpg"
+            val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
 
-            val multipartBuilder = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("chat_id", chatId.trim())
-                .addFormDataPart(
-                    "photo",
-                    "leather_photo.$ext",
-                    bytes.toRequestBody(mimeType.toMediaType())
-                )
-            if (caption.isNotBlank()) {
-                multipartBuilder.addFormDataPart("caption", caption.take(1024))
+            val res = executeJsonWithRetry {
+                val multipartBuilder = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("chat_id", chatId.trim())
+                    .addFormDataPart("photo", "leather_photo.$ext", bytes.toRequestBody(mimeType.toMediaType()))
+                if (caption.isNotBlank()) multipartBuilder.addFormDataPart("caption", caption.take(1024))
+                if (markup != null) multipartBuilder.addFormDataPart("reply_markup", markup.toString())
+                Request.Builder()
+                    .url(apiUrl(cleanToken, "sendPhoto"))
+                    .post(multipartBuilder.build())
+                    .build()
             }
-            buildInlineKeyboard(inlineButtonText, inlineButtonUrl)?.let { markup ->
-                multipartBuilder.addFormDataPart("reply_markup", markup.toString())
-            }
-
-            val request = Request.Builder()
-                .url(apiUrl(token, "sendPhoto"))
-                .post(multipartBuilder.build())
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (raw.isBlank()) throw IllegalStateException("پاسخ خالی هنگام ارسال عکس (${response.code})")
-                val json = JSONObject(raw)
-                if (!json.optBoolean("ok", false)) {
-                    throw IllegalStateException(json.optString("description", "خطا در ارسال عکس در بله"))
-                }
-                val msgId = json.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
-                Result.success(msgId)
+            when (res) {
+                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
+                is BaleApiResult.Error -> res.toKotlinResult()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "sendPhotoByUri failed", e)
-            Result.failure(e)
+            mapException("sendPhotoByUri", e).toKotlinResult()
         }
     }
 
+    suspend fun sendPhotoFile(
+        token: String,
+        chatId: String,
+        photoFile: File,
+        caption: String = "",
+        inlineButtonText: String? = null,
+        inlineButtonUrl: String? = null,
+        replyMarkup: JSONObject? = null
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            require(chatId.isNotBlank()) { "شناسه چت یا کانال خالی است." }
+            require(photoFile.exists() && photoFile.length() > 0L) { "فایل تصویر پوستر یافت نشد." }
+
+            val bytes = photoFile.readBytes()
+            val ext = photoFile.extension.lowercase().ifBlank { "png" }
+            val mimeType = if (ext == "jpg" || ext == "jpeg") "image/jpeg" else "image/png"
+            val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+
+            val res = executeJsonWithRetry {
+                val multipartBuilder = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("chat_id", chatId.trim())
+                    .addFormDataPart("photo", "charmyar_poster.$ext", bytes.toRequestBody(mimeType.toMediaType()))
+                if (caption.isNotBlank()) multipartBuilder.addFormDataPart("caption", caption.take(1024))
+                if (markup != null) multipartBuilder.addFormDataPart("reply_markup", markup.toString())
+                Request.Builder()
+                    .url(apiUrl(cleanToken, "sendPhoto"))
+                    .post(multipartBuilder.build())
+                    .build()
+            }
+            when (res) {
+                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("sendPhotoFile", e).toKotlinResult()
+        }
+    }
+
+    // --- 6. sendVoice & sendAudio (explicit methods + smart fallback helper) ---
+    suspend fun sendVoice(
+        token: String,
+        chatId: String,
+        audioFile: File,
+        caption: String = "",
+        inlineButtonText: String? = null,
+        inlineButtonUrl: String? = null,
+        replyMarkup: JSONObject? = null
+    ): Result<Long> = uploadAudioMultipart(
+        token = token,
+        chatId = chatId,
+        audioFile = audioFile,
+        method = "sendVoice",
+        fieldName = "voice",
+        caption = caption,
+        replyMarkup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+    )
+
+    suspend fun sendAudio(
+        token: String,
+        chatId: String,
+        audioFile: File,
+        caption: String = "",
+        inlineButtonText: String? = null,
+        inlineButtonUrl: String? = null,
+        replyMarkup: JSONObject? = null
+    ): Result<Long> = uploadAudioMultipart(
+        token = token,
+        chatId = chatId,
+        audioFile = audioFile,
+        method = "sendAudio",
+        fieldName = "audio",
+        caption = caption,
+        replyMarkup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+    )
+
+    suspend fun sendVoiceFile(
+        token: String,
+        chatId: String,
+        audioFile: File,
+        caption: String = "",
+        inlineButtonText: String? = null,
+        inlineButtonUrl: String? = null,
+        replyMarkup: JSONObject? = null
+    ): Result<Long> {
+        val voiceRes = sendVoice(token, chatId, audioFile, caption, inlineButtonText, inlineButtonUrl, replyMarkup)
+        if (voiceRes.isSuccess) return voiceRes
+        if (BuildConfig.DEBUG) {
+            Log.w(TAG, "sendVoice failed (${SecretMasker.safeMessage(voiceRes.exceptionOrNull())}); trying sendAudio")
+        }
+        return sendAudio(token, chatId, audioFile, caption, inlineButtonText, inlineButtonUrl, replyMarkup)
+    }
+
+    private suspend fun uploadAudioMultipart(
+        token: String,
+        chatId: String,
+        audioFile: File,
+        method: String,
+        fieldName: String,
+        caption: String,
+        replyMarkup: JSONObject?
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            require(chatId.isNotBlank()) { "شناسه چت خالی است." }
+            require(audioFile.exists() && audioFile.length() > 0L) { "فایل صوتی یافت نشد یا خالی است." }
+
+            val bytes = audioFile.readBytes()
+            val ext = audioFile.extension.lowercase().ifBlank { "m4a" }
+            val mimeType = when (ext) {
+                "wav" -> "audio/wav"
+                "ogg", "oga" -> "audio/ogg"
+                "mp3" -> "audio/mpeg"
+                else -> "audio/mp4"
+            }
+
+            val res = executeJsonWithRetry {
+                val multipart = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("chat_id", chatId.trim())
+                    .addFormDataPart(fieldName, "charmyar_voice.$ext", bytes.toRequestBody(mimeType.toMediaType()))
+                if (caption.isNotBlank()) multipart.addFormDataPart("caption", caption.take(1024))
+                if (replyMarkup != null) multipart.addFormDataPart("reply_markup", replyMarkup.toString())
+                Request.Builder()
+                    .url(apiUrl(cleanToken, method))
+                    .post(multipart.build())
+                    .build()
+            }
+            when (res) {
+                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException(method, e).toKotlinResult()
+        }
+    }
+
+    // --- 7. sendInvoice ---
     suspend fun sendInvoice(
         token: String,
         chatId: String,
@@ -318,7 +660,7 @@ class BaleBotService(
         amountToman: Long
     ): Result<Long> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "توکن ربات بله ثبت نشده است." }
+            val cleanToken = requireValidToken(token)
             require(chatId.isNotBlank()) { "شناسه چت مشتری خالی است." }
             require(providerToken.isNotBlank()) { "توکن درگاه پرداخت بله (provider_token) در تنظیمات ثبت نشده است." }
             val amountRial = amountToman * 10L
@@ -335,37 +677,50 @@ class BaleBotService(
                 put("provider_token", providerToken.trim())
                 put("prices", prices)
             }
-            val json = postJson(token, "sendInvoice", body)
-            val msgId = json.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
-            Result.success(msgId)
+            when (val res = postJson(cleanToken, "sendInvoice", body)) {
+                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "sendInvoice failed", e)
-            Result.failure(e)
+            mapException("sendInvoice", e).toKotlinResult()
         }
     }
 
-    suspend fun getChatMembersCount(token: String, chatId: String): Result<Int> = withContext(Dispatchers.IO) {
+    // --- 8. answerCallbackQuery ---
+    suspend fun answerCallbackQuery(
+        token: String,
+        callbackQueryId: String,
+        text: String = "",
+        showAlert: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "توکن ربات بله ثبت نشده است." }
-            val body = JSONObject().put("chat_id", chatId.trim())
-            val json = postJson(token, "getChatMembersCount", body)
-            Result.success(json.optInt("result", 0))
+            val cleanToken = requireValidToken(token)
+            require(callbackQueryId.isNotBlank()) { "شناسه callback_query_id خالی است." }
+            val body = JSONObject().apply {
+                put("callback_query_id", callbackQueryId.trim())
+                if (text.isNotBlank()) put("text", text.take(200))
+                if (showAlert) put("show_alert", true)
+            }
+            when (val res = postJson(cleanToken, "answerCallbackQuery", body)) {
+                is BaleApiResult.Success -> Result.success(Unit)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "getChatMembersCount failed", e)
-            Result.failure(e)
+            mapException("answerCallbackQuery", e).toKotlinResult()
         }
     }
 
+    // --- 9. Bot Profile Management: setMyCommands / Name / Description / ShortDescription ---
     suspend fun setMyCommands(
         token: String,
         commands: List<BaleBotCommandSpec>
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "توکن ربات بله ثبت نشده است." }
+            val cleanToken = requireValidToken(token)
             val arr = JSONArray()
             commands.forEach { cmd ->
                 arr.put(
@@ -374,58 +729,167 @@ class BaleBotService(
                         .put("description", cmd.description)
                 )
             }
-            postJson(token, "setMyCommands", JSONObject().put("commands", arr))
-            Result.success(Unit)
+            when (val res = postJson(cleanToken, "setMyCommands", JSONObject().put("commands", arr))) {
+                is BaleApiResult.Success -> Result.success(Unit)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "setMyCommands failed", e)
-            Result.failure(e)
+            mapException("setMyCommands", e).toKotlinResult()
         }
     }
 
-    suspend fun getWebhookInfo(token: String): Result<BaleWebhookStatus> = withContext(Dispatchers.IO) {
+    suspend fun setMyName(token: String, name: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "توکن ربات بله ثبت نشده است." }
-            val json = getJson(token, "getWebhookInfo")
-            val result = json.optJSONObject("result")
-            Result.success(
-                BaleWebhookStatus(
-                    url = result?.optString("url", "").orEmpty(),
-                    pendingUpdateCount = result?.optInt("pending_update_count", 0) ?: 0
-                )
-            )
+            val cleanToken = requireValidToken(token)
+            val body = JSONObject().put("name", name.trim().take(64))
+            when (val res = postJson(cleanToken, "setMyName", body)) {
+                is BaleApiResult.Success -> Result.success(Unit)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "getWebhookInfo failed", e)
-            Result.failure(e)
+            mapException("setMyName", e).toKotlinResult()
+        }
+    }
+
+    suspend fun setMyDescription(token: String, description: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            val body = JSONObject().put("description", description.trim().take(512))
+            when (val res = postJson(cleanToken, "setMyDescription", body)) {
+                is BaleApiResult.Success -> Result.success(Unit)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("setMyDescription", e).toKotlinResult()
+        }
+    }
+
+    suspend fun setMyShortDescription(token: String, shortDescription: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            val body = JSONObject().put("short_description", shortDescription.trim().take(120))
+            when (val res = postJson(cleanToken, "setMyShortDescription", body)) {
+                is BaleApiResult.Success -> Result.success(Unit)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("setMyShortDescription", e).toKotlinResult()
+        }
+    }
+
+    // --- 10. getChat & getChatMembersCount ---
+    suspend fun getChat(token: String, chatId: String): Result<BaleChatInfo> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            require(chatId.isNotBlank()) { "شناسه چت یا کانال خالی است." }
+            val body = JSONObject().put("chat_id", chatId.trim())
+            when (val res = postJson(cleanToken, "getChat", body)) {
+                is BaleApiResult.Success -> {
+                    val obj = res.data.getJSONObject("result")
+                    Result.success(
+                        BaleChatInfo(
+                            id = obj.opt("id")?.toString().orEmpty(),
+                            type = obj.optString("type", ""),
+                            title = obj.optString("title", ""),
+                            username = obj.optString("username", ""),
+                            firstName = obj.optString("first_name", ""),
+                            lastName = obj.optString("last_name", ""),
+                            description = obj.optString("description", "")
+                        )
+                    )
+                }
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("getChat", e).toKotlinResult()
+        }
+    }
+
+    suspend fun getChatMembersCount(token: String, chatId: String): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            require(chatId.isNotBlank()) { "شناسه چت یا کانال خالی است." }
+            val body = JSONObject().put("chat_id", chatId.trim())
+            when (val res = postJson(cleanToken, "getChatMembersCount", body)) {
+                is BaleApiResult.Success -> Result.success(res.data.optInt("result", 0))
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("getChatMembersCount", e).toKotlinResult()
+        }
+    }
+
+    // --- 11. Webhooks ---
+    suspend fun getWebhookInfo(token: String): Result<BaleWebhookStatus> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            when (val res = getJson(cleanToken, "getWebhookInfo")) {
+                is BaleApiResult.Success -> {
+                    val result = res.data.optJSONObject("result")
+                    Result.success(
+                        BaleWebhookStatus(
+                            url = result?.optString("url", "").orEmpty(),
+                            pendingUpdateCount = result?.optInt("pending_update_count", 0) ?: 0
+                        )
+                    )
+                }
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("getWebhookInfo", e).toKotlinResult()
         }
     }
 
     suspend fun setWebhook(token: String, url: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "توکن ربات بله ثبت نشده است." }
-            postJson(token, "setWebhook", JSONObject().put("url", url.trim()))
-            Result.success(Unit)
+            val cleanToken = requireValidToken(token)
+            when (val res = postJson(cleanToken, "setWebhook", JSONObject().put("url", url.trim()))) {
+                is BaleApiResult.Success -> Result.success(Unit)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "setWebhook failed", e)
-            Result.failure(e)
+            mapException("setWebhook", e).toKotlinResult()
         }
     }
 
     suspend fun deleteWebhook(token: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            require(token.isNotBlank()) { "توکن ربات بله ثبت نشده است." }
-            postJson(token, "deleteWebhook", JSONObject())
-            Result.success(Unit)
+            val cleanToken = requireValidToken(token)
+            when (val res = postJson(cleanToken, "deleteWebhook", JSONObject())) {
+                is BaleApiResult.Success -> Result.success(Unit)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "deleteWebhook failed", e)
-            Result.failure(e)
+            mapException("deleteWebhook", e).toKotlinResult()
         }
+    }
+
+    companion object {
+        fun defaultOkHttpClient(
+            loggingInterceptor: MaskedBaleLoggingInterceptor = MaskedBaleLoggingInterceptor()
+        ): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .addInterceptor(loggingInterceptor)
+            .build()
     }
 }

@@ -63,22 +63,40 @@ enum class RuleCategory(val faLabel: String) {
 }
 
 enum class GatewayType(val faLabel: String) {
+    BALE_WALLET("بله (کیف پول / فاکتور)"),
     BALE_INVOICE("فاکتور بومی بله"),
-    ZARINPAL("درگاه زرین‌پال"),
-    IDPAY("درگاه آیدی‌پی"),
-    CARD_TO_CARD("کارت به کارت"),
-    CUSTOM_LINK("لینک پرداخت اختصاصی");
+    SNAPP_PAY("اسنپ‌پی"),
+    TOROB_PAY("ترب‌پی"),
+    DIGIPAY("دیجی‌پی"),
+    CARD_TO_CARD("کارت‌به‌کارت"),
+    ZARINPAL("زرین‌پال"),
+    IDPAY("آیدی‌پی"),
+    CUSTOM_LINK("لینک اختصاصی");
 
     companion object {
+        /** The 8 distinct payment methods exposed in UI and Strategy Registry. */
+        val PRIMARY_EIGHT: List<GatewayType> = listOf(
+            BALE_WALLET,
+            SNAPP_PAY,
+            TOROB_PAY,
+            DIGIPAY,
+            CARD_TO_CARD,
+            ZARINPAL,
+            IDPAY,
+            CUSTOM_LINK
+        )
+
         fun fromRaw(raw: String): GatewayType =
-            entries.firstOrNull { it.name == raw } ?: ZARINPAL
+            entries.firstOrNull { it.name == raw } ?: BALE_WALLET
     }
 }
 
-enum class PaymentStatus(val faLabel: String) {
-    PENDING("در انتظار پرداخت"),
-    PAID("پرداخت‌شده"),
-    EXPIRED("منقضی‌شده");
+enum class PaymentStatus(val faLabel: String, val stageIndex: Int) {
+    PENDING("ایجادشده (در انتظار پرداخت)", 0),
+    PAID("پرداخت‌شده", 1),
+    CONFIRMED("تأییدشده", 2),
+    SHIPPED("ارسال‌شده", 3),
+    EXPIRED("لغو / منقضی", -1);
 
     companion object {
         fun fromRaw(raw: String): PaymentStatus =
@@ -231,6 +249,27 @@ data class BotContact(
 ) {
     fun segmentEnum(): ContactSegment = ContactSegment.fromRaw(segment)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class MessageTemplate(
+    val id: String = "",
+    val title: String = "",
+    val category: String = "فروش و پیگیری",
+    val body: String = "",
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ContentDraft(
+    val id: String = "",
+    val title: String = "",
+    val channel: String = "BALE_CHANNEL",
+    val body: String = "",
+    val status: String = "DRAFT",
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
+)
 
 fun formatToman(amount: Long): String {
     val formatted = NumberFormat.getNumberInstance(Locale.US).format(amount)

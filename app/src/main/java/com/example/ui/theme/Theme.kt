@@ -1,29 +1,81 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
+
+@Immutable
+data class AtelierColors(
+    val bannerGradientStart: Color,
+    val bannerGradientEnd: Color,
+    val scrimTop: Color,
+    val scrimBottom: Color,
+    val scrimAuthBottom: Color,
+    val scrimPill: Color,
+    val goldSpotlight: Color,
+    val goldGrain: Color,
+    val stitchGoldStrong: Color,
+    val stitchGoldSoft: Color,
+    val medallionStart: Color,
+    val medallionEnd: Color,
+    val badgeBg: Color,
+    val badgeText: Color,
+    val onBannerTitle: Color,
+    val onBannerSubtitle: Color,
+    val onBannerMuted: Color,
+    val goldIconTint: Color,
+    val success: Color
+)
+
+private val DefaultAtelierColors = AtelierColors(
+    bannerGradientStart = AtelierBannerStart,
+    bannerGradientEnd = AtelierBannerEnd,
+    scrimTop = AtelierScrimTop,
+    scrimBottom = AtelierScrimBottom,
+    scrimAuthBottom = AtelierScrimAuthBottom,
+    scrimPill = AtelierScrimPill,
+    goldSpotlight = AtelierGoldSpotlight,
+    goldGrain = AtelierGoldGrain,
+    stitchGoldStrong = AtelierStitchGoldStrong,
+    stitchGoldSoft = AtelierStitchGoldSoft,
+    medallionStart = BrassGoldBright,
+    medallionEnd = LeatherCognac,
+    badgeBg = AtelierGoldSpotlight,
+    badgeText = AtelierBadgeGoldText,
+    onBannerTitle = AtelierOnDarkBanner,
+    onBannerSubtitle = AtelierBannerSubtitle,
+    onBannerMuted = AtelierBannerMuted,
+    goldIconTint = AtelierGoldIconTint,
+    success = SuccessEmerald
+)
+
+val LocalAtelierColors = staticCompositionLocalOf { DefaultAtelierColors }
+
+val MaterialTheme.atelierColors: AtelierColors
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalAtelierColors.current
 
 private val LightLeatherColors = lightColorScheme(
     primary = LeatherCognac,
-    onPrimary = Color.White,
+    onPrimary = AtelierOnDarkBanner,
     primaryContainer = LeatherSandContainer,
     onPrimaryContainer = OnLeatherSandContainer,
     secondary = AntiqueBrass,
-    onSecondary = Color.White,
+    onSecondary = AtelierOnDarkBanner,
     secondaryContainer = BrassContainer,
     onSecondaryContainer = OnBrassContainer,
     tertiary = BaleTeal,
-    onTertiary = Color.White,
+    onTertiary = AtelierOnDarkBanner,
     tertiaryContainer = BaleTealContainer,
     onTertiaryContainer = OnBaleTealContainer,
     background = ParchmentBg,
@@ -40,15 +92,15 @@ private val LightLeatherColors = lightColorScheme(
 
 private val DarkLeatherColors = darkColorScheme(
     primary = DarkCognacLight,
-    onPrimary = Color(0xFF3E1803),
+    onPrimary = DarkOnPrimary,
     primaryContainer = DarkCognacContainer,
     onPrimaryContainer = LeatherSandContainer,
     secondary = DarkGoldAccent,
-    onSecondary = Color(0xFF332300),
+    onSecondary = DarkOnSecondary,
     secondaryContainer = DarkGoldContainer,
     onSecondaryContainer = BrassContainer,
     tertiary = DarkTealAccent,
-    onTertiary = Color(0xFF003736),
+    onTertiary = DarkOnTertiary,
     tertiaryContainer = DarkTealContainer,
     onTertiaryContainer = BaleTealContainer,
     background = DarkEspressoBg,
@@ -58,15 +110,9 @@ private val DarkLeatherColors = darkColorScheme(
     surfaceVariant = DarkMahoganyHigh,
     onSurfaceVariant = DarkWarmMuted,
     outline = DarkLeatherBorder,
-    outlineVariant = Color(0xFF372921)
-)
-
-val CharmYarShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    outlineVariant = DarkOutlineVariant,
+    error = DarkErrorRed,
+    errorContainer = DarkErrorContainer
 )
 
 @Composable
@@ -75,7 +121,10 @@ fun CharmYarTheme(
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkLeatherColors else LightLeatherColors
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+    CompositionLocalProvider(
+        LocalLayoutDirection provides LayoutDirection.Rtl,
+        LocalAtelierColors provides DefaultAtelierColors
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = Typography,

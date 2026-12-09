@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,18 +20,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -52,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -60,39 +69,61 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.BotContact
+import com.example.data.model.BotSettings
+import com.example.data.model.CrmCustomerThread
 import com.example.data.model.GatewayType
 import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
 import com.example.data.model.PaymentStatus
 import com.example.data.model.formatToman
+import com.example.finance.OrderLifecycleManager
+import com.example.finance.PaymentExecutionMode
+import com.example.finance.PaymentStrategyRegistry
+import com.example.finance.TrackingCodeGenerator
+import com.example.ui.components.AtelierBannerHeader
+import com.example.ui.components.AtelierMetricTile
+import com.example.ui.components.leatherStitchBorder
+import com.example.ui.theme.MonoCodeTextStyle
+import com.example.util.SecretMasker
 
 @Composable
 fun PaymentsScreen(
     links: List<PaymentLink>,
     products: List<LeatherProduct>,
     contacts: List<BotContact>,
-    defaultGatewayUrl: String,
+    crmThreads: List<CrmCustomerThread>,
+    settings: BotSettings,
     isBusy: Boolean,
     onCreateLink: (PaymentLink) -> Unit,
     onMarkStatus: (String, PaymentStatus) -> Unit,
+    onAdvanceOrderStatus: (PaymentLink, PaymentStatus, String) -> Unit,
     onDeleteLink: (String) -> Unit,
     onSendToBale: (PaymentLink) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedStatus by remember { mutableStateOf<PaymentStatus?>(null) }
+    var selectedGateway by remember { mutableStateOf<GatewayType?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var shippingDialogOrder by remember { mutableStateOf<PaymentLink?>(null) }
 
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
+    val settledStatuses = setOf(PaymentStatus.PAID, PaymentStatus.CONFIRMED, PaymentStatus.SHIPPED)
     val paidTotal = remember(links) {
-        links.filter { it.statusEnum() == PaymentStatus.PAID }.sumOf { it.amountToman }
+        links.filter { it.statusEnum() in settledStatuses }.sumOf { it.amountToman }
+    }
+    val paidCount = remember(links) {
+        links.count { it.statusEnum() in settledStatuses }
     }
     val pendingTotal = remember(links) {
         links.filter { it.statusEnum() == PaymentStatus.PENDING }.sumOf { it.amountToman }
     }
+    val pendingCount = remember(links) {
+        links.count { it.statusEnum() == PaymentStatus.PENDING }
+    }
 
-    val filtered = remember(links, searchQuery, selectedStatus) {
+    val filtered = remember(links, searchQuery, selectedStatus, selectedGateway) {
         val q = searchQuery.trim().lowercase()
         links.filter { l ->
             val matchesQuery = q.isEmpty() ||
@@ -101,7 +132,8 @@ fun PaymentsScreen(
                 l.productName.lowercase().contains(q) ||
                 l.trackingCode.lowercase().contains(q)
             val matchesStatus = selectedStatus == null || l.statusEnum() == selectedStatus
-            matchesQuery && matchesStatus
+            val matchesGw = selectedGateway == null || l.gatewayEnum() == selectedGateway
+            matchesQuery && matchesStatus && matchesGw
         }.sortedByDescending { it.createdAt?.seconds ?: 0L }
     }
 
@@ -111,49 +143,58 @@ fun PaymentsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Financial summary
+            item {
+                AtelierBannerHeader(
+                    badge = "۸ روش پرداخت + چرخه ۴ مرحله‌ای سفارش",
+                    title = "مالی، درگاه‌ها و پیگیری سفارش",
+                    subtitle = "بله، اسنپ‌پی، ترب‌پی، دیجی‌پی، کارت‌به‌کارت رمزنگاری‌شده، زرین‌پال، آیدی‌پی و لینک اختصاصی با کد پیگیری یکتا و ارسال خودکار.",
+                    icon = Icons.Default.AccountBalanceWallet
+                )
+            }
+
+            // Sales Analytics Tiles
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Card(
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "پرداخت‌شده",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
-                            )
-                            Text(
-                                text = formatToman(paidTotal),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
+                    AtelierMetricTile(
+                        title = "فروش تسویه‌شده",
+                        value = formatToman(paidTotal),
+                        subtitle = "$paidCount سفارش پرداخت/تأیید/ارسال",
+                        icon = Icons.Default.CheckCircle,
+                        accent = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    AtelierMetricTile(
+                        title = "در انتظار پرداخت",
+                        value = formatToman(pendingTotal),
+                        subtitle = "$pendingCount سفارش باز",
+                        icon = Icons.Default.HourglassTop,
+                        accent = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 8 Payment Gateways filter strip
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        FilterChip(
+                            selected = selectedGateway == null,
+                            onClick = { selectedGateway = null },
+                            label = { Text("همه ۸ روش") }
+                        )
                     }
-                    Card(
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "در انتظار پرداخت",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                            Text(
-                                text = formatToman(pendingTotal),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        }
+                    items(GatewayType.PRIMARY_EIGHT) { gw ->
+                        val count = links.count { it.gatewayEnum() == gw }
+                        FilterChip(
+                            selected = selectedGateway == gw,
+                            onClick = { selectedGateway = if (selectedGateway == gw) null else gw },
+                            label = { Text(if (count > 0) "${gw.faLabel} ($count)" else gw.faLabel) },
+                            modifier = Modifier.testTag("gateway_filter_${gw.name}")
+                        )
                     }
                 }
             }
@@ -185,7 +226,7 @@ fun PaymentsScreen(
                         FilterChip(
                             selected = selectedStatus == null,
                             onClick = { selectedStatus = null },
-                            label = { Text("همه (${links.size})") }
+                            label = { Text("همه مراحل (${links.size})") }
                         )
                     }
                     items(PaymentStatus.entries) { st ->
@@ -218,9 +259,9 @@ fun PaymentsScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(38.dp)
                             )
-                            Text("لینک پرداخت یا فاکتوری ثبت نشده است", style = MaterialTheme.typography.titleSmall)
+                            Text("سفارش یا فاکتوری ثبت نشده است", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "دکمه «+» را بزنید تا فاکتور بومی بله یا لینک درگاه زرین‌پال/آیدی‌پی بسازید.",
+                                "دکمه «+» را بزنید تا سفارش جدید با یکی از ۸ روش پرداخت و کد پیگیری یکتا بسازید.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -229,12 +270,21 @@ fun PaymentsScreen(
                 }
             } else {
                 items(filtered, key = { it.id }) { link ->
+                    val resolution = remember(link, settings) {
+                        PaymentStrategyRegistry.resolve(link, settings)
+                    }
                     PaymentLinkCard(
                         link = link,
+                        executionMode = resolution.mode,
+                        safeDisplay = resolution.uiSafeDisplay,
                         isBusy = isBusy,
                         onCopy = {
-                            val textToCopy = link.url.ifBlank {
-                                "${link.title} - ${formatToman(link.amountToman)} - کد: ${link.trackingCode}"
+                            val textToCopy = buildString {
+                                append("${link.title} — ${formatToman(link.amountToman)}")
+                                if (link.trackingCode.isNotBlank()) append(" | کد پیگیری: ${link.trackingCode}")
+                                if (link.url.startsWith("http://") || link.url.startsWith("https://")) {
+                                    append("\n${link.url}")
+                                }
                             }
                             clipboard.setText(AnnotatedString(textToCopy))
                         },
@@ -243,14 +293,17 @@ fun PaymentsScreen(
                                 append("🧾 ${link.title}\n")
                                 if (link.productName.isNotBlank()) append("محصول: ${link.productName}\n")
                                 append("مبلغ: ${formatToman(link.amountToman)}\n")
+                                append("روش پرداخت: ${link.gatewayEnum().faLabel}\n")
                                 if (link.trackingCode.isNotBlank()) append("کد پیگیری: ${link.trackingCode}\n")
-                                if (link.url.isNotBlank()) append("لینک/اطلاعات پرداخت:\n${link.url}")
+                                if (link.url.startsWith("http://") || link.url.startsWith("https://")) {
+                                    append("لینک پرداخت:\n${link.url}")
+                                }
                             }
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, shareText)
                             }
-                            context.startActivity(Intent.createChooser(intent, "اشتراک‌گذاری لینک پرداخت"))
+                            context.startActivity(Intent.createChooser(intent, "اشتراک‌گذاری فاکتور"))
                         },
                         onOpenUrl = {
                             if (link.url.startsWith("http://") || link.url.startsWith("https://")) {
@@ -260,7 +313,14 @@ fun PaymentsScreen(
                             }
                         },
                         onSendToBale = { onSendToBale(link) },
-                        onMarkPaid = { onMarkStatus(link.id, PaymentStatus.PAID) },
+                        onAdvanceNextStage = { nextStage ->
+                            if (nextStage == PaymentStatus.SHIPPED) {
+                                shippingDialogOrder = link
+                            } else {
+                                onAdvanceOrderStatus(link, nextStage, "")
+                            }
+                        },
+                        onCancelOrder = { onMarkStatus(link.id, PaymentStatus.EXPIRED) },
                         onDelete = { onDeleteLink(link.id) }
                     )
                 }
@@ -276,7 +336,7 @@ fun PaymentsScreen(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary
         ) {
-            Icon(Icons.Default.Add, contentDescription = "ساخت لینک پرداخت جدید")
+            Icon(Icons.Default.Add, contentDescription = "ساخت فاکتور و سفارش جدید")
         }
     }
 
@@ -284,7 +344,9 @@ fun PaymentsScreen(
         CreatePaymentLinkDialog(
             products = products,
             contacts = contacts,
-            defaultGatewayUrl = defaultGatewayUrl,
+            crmThreads = crmThreads,
+            existingCodes = links.map { it.trackingCode }.toSet(),
+            settings = settings,
             onDismiss = { showCreateDialog = false },
             onCreate = {
                 onCreateLink(it)
@@ -292,33 +354,144 @@ fun PaymentsScreen(
             }
         )
     }
+
+    val orderToShip = shippingDialogOrder
+    if (orderToShip != null) {
+        var postalCode by remember(orderToShip.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { shippingDialogOrder = null },
+            title = { Text("ثبت ارسال سفارش و ارسال کد رهگیری") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "کد پیگیری یکتای سفارش (${orderToShip.trackingCode}) به‌صورت خودکار در بله برای مشتری ارسال می‌شود. در صورت تمایل کد مرسوله پست/تیپاکس را هم وارد کنید:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = postalCode,
+                        onValueChange = { postalCode = it },
+                        label = { Text("کد رهگیری پست / تیپاکس (اختیاری)") },
+                        modifier = Modifier.fillMaxWidth().testTag("postal_tracking_input"),
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onAdvanceOrderStatus(orderToShip, PaymentStatus.SHIPPED, postalCode.trim())
+                        shippingDialogOrder = null
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_ship_order_btn")
+                ) {
+                    Icon(Icons.Default.LocalShipping, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("ثبت ارسال و اطلاع‌رسانی")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { shippingDialogOrder = null }) { Text("انصراف") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun OrderLifecycleStepper(currentStatus: PaymentStatus) {
+    val stages = OrderLifecycleManager.lifecycleStages
+    val currentRank = currentStatus.stageIndex
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        stages.forEachIndexed { idx, stage ->
+            val reached = currentRank >= stage.stageIndex && currentStatus != PaymentStatus.EXPIRED
+            val isCurrent = currentStatus == stage
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                isCurrent -> MaterialTheme.colorScheme.primary
+                                reached -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${idx + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                            isCurrent -> MaterialTheme.colorScheme.onPrimary
+                            reached -> MaterialTheme.colorScheme.onTertiary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = when (stage) {
+                        PaymentStatus.PENDING -> "ایجاد"
+                        PaymentStatus.PAID -> "پرداخت"
+                        PaymentStatus.CONFIRMED -> "تأیید"
+                        PaymentStatus.SHIPPED -> "ارسال"
+                        PaymentStatus.EXPIRED -> "لغو"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (reached) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                )
+            }
+        }
+    }
 }
 
 @Composable
 private fun PaymentLinkCard(
     link: PaymentLink,
+    executionMode: PaymentExecutionMode,
+    safeDisplay: String,
     isBusy: Boolean,
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onOpenUrl: () -> Unit,
     onSendToBale: () -> Unit,
-    onMarkPaid: () -> Unit,
+    onAdvanceNextStage: (PaymentStatus) -> Unit,
+    onCancelOrder: () -> Unit,
     onDelete: () -> Unit
 ) {
     val status = link.statusEnum()
+    val nextStage = OrderLifecycleManager.nextStage(status)
+    val nextActionLabel = OrderLifecycleManager.nextActionLabelFa(status)
+
     val statusContainer = when (status) {
-        PaymentStatus.PAID -> MaterialTheme.colorScheme.tertiaryContainer
+        PaymentStatus.SHIPPED -> MaterialTheme.colorScheme.primaryContainer
+        PaymentStatus.CONFIRMED, PaymentStatus.PAID -> MaterialTheme.colorScheme.tertiaryContainer
         PaymentStatus.PENDING -> MaterialTheme.colorScheme.secondaryContainer
         PaymentStatus.EXPIRED -> MaterialTheme.colorScheme.errorContainer
     }
     val statusTextColor = when (status) {
-        PaymentStatus.PAID -> MaterialTheme.colorScheme.tertiary
-        PaymentStatus.PENDING -> MaterialTheme.colorScheme.secondary
-        PaymentStatus.EXPIRED -> MaterialTheme.colorScheme.error
+        PaymentStatus.SHIPPED -> MaterialTheme.colorScheme.onPrimaryContainer
+        PaymentStatus.CONFIRMED, PaymentStatus.PAID -> MaterialTheme.colorScheme.onTertiaryContainer
+        PaymentStatus.PENDING -> MaterialTheme.colorScheme.onSecondaryContainer
+        PaymentStatus.EXPIRED -> MaterialTheme.colorScheme.onErrorContainer
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .leatherStitchBorder(cornerRadius = 18.dp),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -338,77 +511,144 @@ private fun PaymentLinkCard(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
                 }
-                Text(
-                    text = link.gatewayEnum().faLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(99.dp)
+                    ) {
+                        Text(
+                            text = link.gatewayEnum().faLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(99.dp)
+                    ) {
+                        Text(
+                            text = executionMode.faLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
+            // 4-stage visual order lifecycle stepper
+            OrderLifecycleStepper(currentStatus = status)
+
             Text(link.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(
-                text = formatToman(link.amountToman),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = formatToman(link.amountToman),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                if (link.trackingCode.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = link.trackingCode,
+                            style = MonoCodeTextStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
 
             val meta = buildString {
                 if (link.customerName.isNotBlank()) append("مشتری: ${link.customerName}  ")
-                if (link.customerChatId.isNotBlank()) append("چت: ${link.customerChatId}  ")
-                if (link.trackingCode.isNotBlank()) append("کد: ${link.trackingCode}")
+                if (link.customerChatId.isNotBlank()) append("چت بله: ${link.customerChatId}")
             }
             if (meta.isNotBlank()) {
                 Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (link.url.isNotBlank()) {
-                Text(link.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+            if (safeDisplay.isNotBlank()) {
+                Text(
+                    text = SecretMasker.sanitizeText(safeDisplay),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
             }
 
+            // Primary Actions: Send Invoice to Bale + Advance Lifecycle Stage
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                OutlinedButton(
                     onClick = onSendToBale,
                     enabled = !isBusy && link.customerChatId.isNotBlank(),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("send_invoice_bale_${link.id}"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("ارسال در بله")
+                    Text("ارسال فاکتور")
                 }
-                if (status != PaymentStatus.PAID) {
-                    OutlinedButton(
-                        onClick = onMarkPaid,
-                        modifier = Modifier.weight(1f),
+                if (nextStage != null && nextActionLabel != null) {
+                    Button(
+                        onClick = { onAdvanceNextStage(nextStage) },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .heightIn(min = 48.dp)
+                            .testTag("advance_order_${link.id}"),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            imageVector = if (nextStage == PaymentStatus.SHIPPED) Icons.Default.LocalShipping else Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(Modifier.width(4.dp))
-                        Text("تأیید پرداخت")
+                        Text(nextActionLabel, maxLines = 1)
                     }
                 }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onCopy) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = "کپی لینک پرداخت")
-                }
-                IconButton(onClick = onShare) {
-                    Icon(Icons.Default.Share, contentDescription = "اشتراک‌گذاری فاکتور")
-                }
-                if (link.url.startsWith("http://") || link.url.startsWith("https://")) {
-                    IconButton(onClick = onOpenUrl) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "باز کردن در مرورگر")
+                if (status == PaymentStatus.PENDING) {
+                    TextButton(onClick = onCancelOrder) {
+                        Text("لغو سفارش", color = MaterialTheme.colorScheme.error)
                     }
+                } else {
+                    Spacer(Modifier.width(1.dp))
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "حذف فاکتور", tint = MaterialTheme.colorScheme.error)
+                Row {
+                    IconButton(onClick = onCopy) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "کپی اطلاعات سفارش")
+                    }
+                    IconButton(onClick = onShare) {
+                        Icon(Icons.Default.Share, contentDescription = "اشتراک‌گذاری فاکتور")
+                    }
+                    if (link.url.startsWith("http://") || link.url.startsWith("https://")) {
+                        IconButton(onClick = onOpenUrl) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "باز کردن لینک")
+                        }
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Default.Delete, contentDescription = "حذف سفارش", tint = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
@@ -419,38 +659,65 @@ private fun PaymentLinkCard(
 private fun CreatePaymentLinkDialog(
     products: List<LeatherProduct>,
     contacts: List<BotContact>,
-    defaultGatewayUrl: String,
+    crmThreads: List<CrmCustomerThread>,
+    existingCodes: Set<String>,
+    settings: BotSettings,
     onDismiss: () -> Unit,
     onCreate: (PaymentLink) -> Unit
 ) {
+    fun defaultUrlFor(gw: GatewayType): String = when (gw) {
+        GatewayType.SNAPP_PAY -> settings.snappPayUrl
+        GatewayType.TOROB_PAY -> settings.torobPayUrl
+        GatewayType.DIGIPAY -> settings.digiPayUrl
+        GatewayType.ZARINPAL -> settings.zarinpalManualUrl.ifBlank { settings.defaultCardOrGateway }
+        GatewayType.IDPAY -> settings.idpayManualUrl.ifBlank { settings.defaultCardOrGateway }
+        GatewayType.CARD_TO_CARD -> "" // Card number comes from encrypted SecretStore, never stored plaintext in URL
+        else -> settings.defaultCardOrGateway
+    }
+
     var title by remember { mutableStateOf("") }
     var productName by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
-    var customerName by remember { mutableStateOf("") }
-    var customerChatId by remember { mutableStateOf("") }
-    var gatewayType by remember { mutableStateOf(GatewayType.ZARINPAL) }
-    var url by remember { mutableStateOf(defaultGatewayUrl) }
-    var trackingCode by remember { mutableStateOf("CHM-${(1000..9999).random()}") }
+    var customerName by remember { mutableStateOf(crmThreads.firstOrNull()?.displayName.orEmpty()) }
+    var customerChatId by remember { mutableStateOf(crmThreads.firstOrNull()?.chatId.orEmpty()) }
+    var gatewayType by remember { mutableStateOf(GatewayType.BALE_WALLET) }
+    var url by remember { mutableStateOf(defaultUrlFor(GatewayType.BALE_WALLET)) }
+    val generatedTrackingCode = remember { TrackingCodeGenerator.generateUnique(existingCodes = existingCodes) }
+
+    val previewResolution = remember(gatewayType, url, title, amountText, settings) {
+        PaymentStrategyRegistry.resolve(
+            link = PaymentLink(
+                title = title.ifBlank { "فاکتور جدید" },
+                amountToman = amountText.toLongOrNull() ?: 0L,
+                gatewayType = gatewayType.name,
+                url = url.trim(),
+                trackingCode = generatedTrackingCode
+            ),
+            settings = settings
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("ساخت لینک پرداخت و فاکتور بله") },
+        title = { Text("ثبت سفارش و انتخاب روش پرداخت") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (products.isNotEmpty()) {
-                    Text("انتخاب سریع از محصولات کاتالوگ:", style = MaterialTheme.typography.labelMedium)
+                    Text("انتخاب سریع از کاتالوگ:", style = MaterialTheme.typography.labelMedium)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(products) { prod ->
                             FilterChip(
                                 selected = productName == prod.title,
                                 onClick = {
                                     productName = prod.title
-                                    if (title.isBlank()) title = "فاکتور ${prod.title}"
+                                    if (title.isBlank()) title = "سفارش ${prod.title}"
                                     amountText = prod.priceToman.toString()
-                                    if (!prod.paymentUrl.isNullOrBlank()) url = prod.paymentUrl
+                                    if (!prod.paymentUrl.isNullOrBlank() && gatewayType != GatewayType.CARD_TO_CARD) {
+                                        url = prod.paymentUrl
+                                    }
                                 },
                                 label = { Text(prod.title) }
                             )
@@ -460,7 +727,7 @@ private fun CreatePaymentLinkDialog(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("عنوان فاکتور *") },
+                    label = { Text("عنوان سفارش / فاکتور *") },
                     modifier = Modifier.fillMaxWidth().testTag("payment_title_input"),
                     singleLine = true
                 )
@@ -472,28 +739,59 @@ private fun CreatePaymentLinkDialog(
                     modifier = Modifier.fillMaxWidth().testTag("payment_amount_input"),
                     singleLine = true
                 )
-                Text("درگاه / روش پرداخت:", style = MaterialTheme.typography.labelMedium)
+                Text("انتخاب از ۸ روش پرداخت:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(GatewayType.entries) { gw ->
+                    items(GatewayType.PRIMARY_EIGHT) { gw ->
                         FilterChip(
                             selected = gatewayType == gw,
-                            onClick = { gatewayType = gw },
-                            label = { Text(gw.faLabel) }
+                            onClick = {
+                                gatewayType = gw
+                                url = defaultUrlFor(gw)
+                            },
+                            label = { Text(gw.faLabel) },
+                            modifier = Modifier.testTag("create_gw_${gw.name}")
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = {
+
+                // Transparent Strategy Mode indicator (Official vs Manual Link vs Encrypted Card)
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            if (gatewayType == GatewayType.CARD_TO_CARD) "شماره کارت و نام صاحب حساب"
-                            else "آدرس لینک درگاه پرداخت (https://...)"
+                            text = "حالت اجرا: ${previewResolution.mode.faLabel}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            fontWeight = FontWeight.Bold
                         )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
+                        Text(
+                            text = previewResolution.uiSafeDisplay,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+
+                if (gatewayType != GatewayType.CARD_TO_CARD) {
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = {
+                            Text(
+                                when (gatewayType) {
+                                    GatewayType.BALE_WALLET -> "لینک پرداخت دستی (اختیاری؛ در صورت ثبت توکن بله فاکتور بومی ارسال می‌شود)"
+                                    else -> "لینک پرداخت دستی (${gatewayType.faLabel})"
+                                }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                }
+
                 OutlinedTextField(
                     value = customerName,
                     onValueChange = { customerName = it },
@@ -504,12 +802,22 @@ private fun CreatePaymentLinkDialog(
                 OutlinedTextField(
                     value = customerChatId,
                     onValueChange = { customerChatId = it },
-                    label = { Text("شناسه چت بله مشتری (برای ارسال مستقیم)") },
+                    label = { Text("شناسه چت بله مشتری (برای ارسال فاکتور و کد رهگیری)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
-                if (contacts.isNotEmpty()) {
+                if (crmThreads.isNotEmpty() || contacts.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(crmThreads) { t ->
+                            FilterChip(
+                                selected = customerChatId == t.chatId,
+                                onClick = {
+                                    customerChatId = t.chatId
+                                    if (customerName.isBlank()) customerName = t.displayName
+                                },
+                                label = { Text(t.displayName) }
+                            )
+                        }
                         items(contacts) { c ->
                             FilterChip(
                                 selected = customerChatId == c.chatId,
@@ -522,13 +830,18 @@ private fun CreatePaymentLinkDialog(
                         }
                     }
                 }
-                OutlinedTextField(
-                    value = trackingCode,
-                    onValueChange = { trackingCode = it },
-                    label = { Text("کد پیگیری سفارش") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "کد پیگیری یکتای خودکار: $generatedTrackingCode",
+                        style = MonoCodeTextStyle,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
         },
         confirmButton = {
@@ -542,16 +855,16 @@ private fun CreatePaymentLinkDialog(
                             productName = productName.trim(),
                             amountToman = amountText.toLongOrNull() ?: 0L,
                             gatewayType = gatewayType.name,
-                            url = url.trim(),
-                            trackingCode = trackingCode.trim(),
+                            url = if (gatewayType == GatewayType.CARD_TO_CARD) "" else url.trim(),
+                            trackingCode = generatedTrackingCode,
                             status = PaymentStatus.PENDING.name
                         )
                     )
                 },
                 enabled = title.isNotBlank() && (amountText.toLongOrNull() ?: 0L) > 0L,
-                modifier = Modifier.testTag("save_payment_link_btn")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("save_payment_link_btn")
             ) {
-                Text("ثبت فاکتور")
+                Text("ثبت سفارش")
             }
         },
         dismissButton = {

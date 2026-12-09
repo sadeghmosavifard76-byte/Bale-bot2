@@ -9,12 +9,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,28 +28,43 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,19 +78,31 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.AiTrainingItem
 import com.example.data.model.BotContact
+import com.example.data.model.CrmCustomerThread
+import com.example.data.model.LeatherProduct
+import com.example.data.model.formatToman
 import com.example.ui.AiChatMessage
 import com.example.ui.AiStreamState
+import com.example.ui.components.AtelierBannerHeader
+import com.example.ui.components.leatherStitchBorder
 
-private val LEATHER_QUICK_PROMPTS = listOf(
-    "تفاوت چرم گاوی، بزی و شتر برای کیف اداری چیه؟",
-    "راهنمای انتخاب سایز کفش مجلسی چرم برای پای پهن",
-    "ست رنگ کیف، کفش و کمربند چرم برای کت‌وشلوار سرمه‌ای",
-    "چطور از کیف و کفش چرم طبیعی در باران مراقبت کنیم؟",
-    "پیشنهاد هدیه چرم طبیعی برای مدیران با متن آماده بله"
+private val CUSTOMER_AND_PRICE_PROMPTS = listOf(
+    "حدود قیمت مناسب کیف اداری چرم گاوی طبیعی الان چنده؟",
+    "حدود قیمت کفش مجلسی چرم طبیعی و راهنمای سایز پای پهن",
+    "تفاوت چرم گاوی، بزی و شتر برای خرید کیف روزمره",
+    "پیشنهاد ست کیف و کفش چرم عسلی با قیمت تقریبی"
+)
+
+private val SELLER_COACHING_PROMPTS = listOf(
+    "چطور مشتریانی که فقط قیمت می‌پرسند را به خریدار تبدیل کنم؟",
+    "یه متن کوتاه فروش با پرداخت اقساطی اسنپ‌پی و ترب‌پی بنویس",
+    "پیشنهاد کمپین آخر هفته برای فروش بیشتر کفش چرم"
 )
 
 @Composable
@@ -81,15 +110,94 @@ fun AiConsultantScreen(
     messages: List<AiChatMessage>,
     streamState: AiStreamState,
     contacts: List<BotContact>,
+    crmThreads: List<CrmCustomerThread>,
+    products: List<LeatherProduct>,
+    trainingItems: List<AiTrainingItem>,
     onSendPrompt: (String, Uri?) -> Unit,
+    onExpandResponse: (AiChatMessage) -> Unit,
+    onRunSellerCoaching: () -> Unit,
+    onSpeakAdvice: (String) -> Unit,
+    onSendVoiceAdviceToBale: (String, String, String, String) -> Unit,
+    onSendTextWithPhotoToBale: (String, String, String, String, LeatherProduct?, Uri?) -> Unit,
     onSaveAsAutoReply: (String, String, String) -> Unit,
-    onSendTextToBale: (String, String) -> Unit,
-    onClearChat: () -> Unit
+    onSaveTrainingItem: (AiTrainingItem) -> Unit,
+    onToggleTrainingItem: (String, Boolean) -> Unit,
+    onDeleteTrainingItem: (String) -> Unit,
+    onClearChat: () -> Unit,
+    playingAudioKey: String? = null
+) {
+    var selectedSubTab by remember { mutableIntStateOf(0) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TabRow(selectedTabIndex = selectedSubTab) {
+            Tab(
+                selected = selectedSubTab == 0,
+                onClick = { selectedSubTab = 0 },
+                text = { Text("مشاوره و قیمت", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            )
+            Tab(
+                selected = selectedSubTab == 1,
+                onClick = { selectedSubTab = 1 },
+                text = { Text("پیشنهاد فروش به من", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            )
+            Tab(
+                selected = selectedSubTab == 2,
+                onClick = { selectedSubTab = 2 },
+                text = { Text("آموزش AI (${trainingItems.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            )
+        }
+
+        when (selectedSubTab) {
+            2 -> AiTrainingKnowledgeTab(
+                items = trainingItems,
+                onSave = onSaveTrainingItem,
+                onToggle = onToggleTrainingItem,
+                onDelete = onDeleteTrainingItem
+            )
+            else -> AiChatWorkspaceTab(
+                sellerMode = selectedSubTab == 1,
+                messages = messages,
+                streamState = streamState,
+                contacts = contacts,
+                crmThreads = crmThreads,
+                products = products,
+                onSendPrompt = onSendPrompt,
+                onExpandResponse = onExpandResponse,
+                onRunSellerCoaching = onRunSellerCoaching,
+                onSpeakAdvice = onSpeakAdvice,
+                onSendVoiceAdviceToBale = onSendVoiceAdviceToBale,
+                onSendTextWithPhotoToBale = onSendTextWithPhotoToBale,
+                onSaveAsAutoReply = onSaveAsAutoReply,
+                onClearChat = onClearChat,
+                playingAudioKey = playingAudioKey
+            )
+        }
+    }
+}
+
+@Composable
+private fun AiChatWorkspaceTab(
+    sellerMode: Boolean,
+    messages: List<AiChatMessage>,
+    streamState: AiStreamState,
+    contacts: List<BotContact>,
+    crmThreads: List<CrmCustomerThread>,
+    products: List<LeatherProduct>,
+    onSendPrompt: (String, Uri?) -> Unit,
+    onExpandResponse: (AiChatMessage) -> Unit,
+    onRunSellerCoaching: () -> Unit,
+    onSpeakAdvice: (String) -> Unit,
+    onSendVoiceAdviceToBale: (String, String, String, String) -> Unit,
+    onSendTextWithPhotoToBale: (String, String, String, String, LeatherProduct?, Uri?) -> Unit,
+    onSaveAsAutoReply: (String, String, String) -> Unit,
+    onClearChat: () -> Unit,
+    playingAudioKey: String? = null
 ) {
     var inputText by remember { mutableStateOf("") }
     var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
     var textToSaveRule by remember { mutableStateOf<String?>(null) }
     var textToSendBale by remember { mutableStateOf<String?>(null) }
+    var sendAsVoiceMode by remember { mutableStateOf(false) }
 
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
@@ -107,8 +215,10 @@ fun AiConsultantScreen(
         }
     }
 
+    val isRunning = streamState is AiStreamState.Loading || streamState is AiStreamState.Streaming
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // Header strip
+        // Luxury Header Strip
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
@@ -117,13 +227,14 @@ fun AiConsultantScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_ai_artisan_1796491867064),
@@ -135,12 +246,13 @@ fun AiConsultantScreen(
                     )
                     Column {
                         Text(
-                            text = "استاد چرم‌یار (مشاور AI فروش)",
+                            text = if (sellerMode) "مربی فروش هوشمند شما" else "استاد چرم‌یار (مشاور کوتاه و دقیق)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "متخصص کیف، کفش و چرم طبیعی • تحلیل متن و عکس",
+                            text = if (sellerMode) "تحلیل مشتریان CRM و راهکار فروش بیشتر"
+                            else "پاسخ کوتاه • توضیح بیشتر • مشاوره صوتی و قیمت چرم",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.tertiary
                         )
@@ -155,16 +267,32 @@ fun AiConsultantScreen(
             }
         }
 
+        if (sellerMode) {
+            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Button(
+                    onClick = onRunSellerCoaching,
+                    enabled = !isRunning,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_seller_coaching_btn"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.TrendingUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("تحلیل هوشمند فروشگاه و پیشنهاد فروش به من")
+                }
+            }
+        }
+
         // Quick Domain Chips
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(LEATHER_QUICK_PROMPTS) { prompt ->
+            val prompts = if (sellerMode) SELLER_COACHING_PROMPTS else CUSTOMER_AND_PRICE_PROMPTS
+            items(prompts) { prompt ->
                 AssistChip(
-                    onClick = {
-                        onSendPrompt(prompt, null)
-                    },
+                    onClick = { onSendPrompt(prompt, null) },
                     label = { Text(prompt, style = MaterialTheme.typography.labelSmall) }
                 )
             }
@@ -180,11 +308,23 @@ fun AiConsultantScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(messages, key = { it.id }) { msg ->
+                val isSpeaking = playingAudioKey == "tts_${msg.text.hashCode()}"
                 AiChatBubble(
                     message = msg,
+                    isBusy = isRunning,
+                    isSpeaking = isSpeaking,
+                    onExpand = { onExpandResponse(msg) },
+                    onSpeak = { onSpeakAdvice(msg.text) },
+                    onSendVoiceBale = {
+                        sendAsVoiceMode = true
+                        textToSendBale = msg.text
+                    },
                     onCopy = { clipboard.setText(AnnotatedString(msg.text)) },
                     onSaveAsRule = { textToSaveRule = msg.text },
-                    onSendToBale = { textToSendBale = msg.text }
+                    onSendToBale = {
+                        sendAsVoiceMode = false
+                        textToSendBale = msg.text
+                    }
                 )
             }
 
@@ -198,7 +338,7 @@ fun AiConsultantScreen(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Text(
-                                text = "استاد چرم‌یار در حال بررسی و نگارش مشاوره تخصصی…",
+                                text = "استاد چرم‌یار در حال آماده‌سازی پاسخ کوتاه و دقیق…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -209,6 +349,10 @@ fun AiConsultantScreen(
                     item(key = "streaming_bubble") {
                         AiChatBubble(
                             message = AiChatMessage("streaming", fromUser = false, text = streamState.partialText),
+                            isBusy = true,
+                            onExpand = {},
+                            onSpeak = {},
+                            onSendVoiceBale = {},
                             onCopy = {},
                             onSaveAsRule = {},
                             onSendToBale = {},
@@ -236,7 +380,6 @@ fun AiConsultantScreen(
             }
         }
 
-        // Attached photo preview if any
         if (attachedImageUri != null) {
             Row(
                 modifier = Modifier
@@ -279,9 +422,7 @@ fun AiConsultantScreen(
             ) {
                 IconButton(
                     onClick = {
-                        imagePicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
                     modifier = Modifier.testTag("ai_attach_photo_btn")
                 ) {
@@ -297,11 +438,10 @@ fun AiConsultantScreen(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("ai_prompt_input"),
-                    placeholder = { Text("سؤال مشتری یا مشاوره چرم طبیعی را بنویسید…") },
+                    placeholder = { Text("سؤال مشتری، حدود قیمت یا مشاوره فروش بنویسید…") },
                     maxLines = 3,
                     shape = RoundedCornerShape(16.dp)
                 )
-                val isRunning = streamState is AiStreamState.Loading || streamState is AiStreamState.Streaming
                 IconButton(
                     onClick = {
                         val toSend = inputText
@@ -329,7 +469,7 @@ fun AiConsultantScreen(
 
     textToSaveRule?.let { replyText ->
         var ruleTitle by remember { mutableStateOf("پاسخ مشاور هوشمند چرم") }
-        var keywords by remember { mutableStateOf("چرم طبیعی، مشاوره، خرید") }
+        var keywords by remember { mutableStateOf("چرم طبیعی، قیمت، خرید") }
         AlertDialog(
             onDismissRequest = { textToSaveRule = null },
             title = { Text("ذخیره به عنوان قانون پاسخ خودکار") },
@@ -364,51 +504,146 @@ fun AiConsultantScreen(
     }
 
     textToSendBale?.let { replyText ->
-        var chatId by remember { mutableStateOf(contacts.firstOrNull()?.chatId.orEmpty()) }
-        AlertDialog(
-            onDismissRequest = { textToSendBale = null },
-            title = { Text("ارسال مشاوره به مشتری در بله") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = chatId,
-                        onValueChange = { chatId = it },
-                        label = { Text("شناسه چت (chat_id) یا @کانال") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (contacts.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(contacts) { c ->
-                                FilterChip(
-                                    selected = chatId == c.chatId,
-                                    onClick = { chatId = c.chatId },
-                                    label = { Text(c.displayName) }
-                                )
-                            }
-                        }
-                    }
-                }
+        SendAiReplyToBaleDialog(
+            replyText = replyText,
+            sendAsVoice = sendAsVoiceMode,
+            contacts = contacts,
+            crmThreads = crmThreads,
+            products = products,
+            onDismiss = { textToSendBale = null },
+            onSendVoice = { chatId, name ->
+                onSendVoiceAdviceToBale(chatId, name, "", replyText)
+                textToSendBale = null
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSendTextToBale(chatId, replyText)
-                        textToSendBale = null
-                    },
-                    enabled = chatId.isNotBlank()
-                ) { Text("ارسال در بله") }
-            },
-            dismissButton = {
-                TextButton(onClick = { textToSendBale = null }) { Text("انصراف") }
+            onSendTextOrPhoto = { chatId, name, prod, galleryUri ->
+                onSendTextWithPhotoToBale(chatId, name, "", replyText, prod, galleryUri)
+                textToSendBale = null
             }
         )
     }
 }
 
 @Composable
+private fun SendAiReplyToBaleDialog(
+    replyText: String,
+    sendAsVoice: Boolean,
+    contacts: List<BotContact>,
+    crmThreads: List<CrmCustomerThread>,
+    products: List<LeatherProduct>,
+    onDismiss: () -> Unit,
+    onSendVoice: (String, String) -> Unit,
+    onSendTextOrPhoto: (String, String, LeatherProduct?, Uri?) -> Unit
+) {
+    val defaultTarget = crmThreads.firstOrNull()?.chatId ?: contacts.firstOrNull()?.chatId.orEmpty()
+    val defaultName = crmThreads.firstOrNull()?.displayName ?: contacts.firstOrNull()?.displayName ?: "مشتری بله"
+    var chatId by remember { mutableStateOf(defaultTarget) }
+    var customerName by remember { mutableStateOf(defaultName) }
+    var selectedProduct by remember { mutableStateOf<LeatherProduct?>(null) }
+    var galleryUri by remember { mutableStateOf<Uri?>(null) }
+
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            galleryUri = uri
+            selectedProduct = null
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (sendAsVoice) "ارسال مشاوره صوتی کوتاه در بله" else "ارسال مشاوره (+ عکس محصول) در بله")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = chatId,
+                    onValueChange = { chatId = it },
+                    label = { Text("شناسه چت (chat_id) یا @کانال") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (crmThreads.isNotEmpty() || contacts.isNotEmpty()) {
+                    Text("انتخاب سریع مشتری:", style = MaterialTheme.typography.labelSmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(crmThreads) { t ->
+                            FilterChip(
+                                selected = chatId == t.chatId,
+                                onClick = {
+                                    chatId = t.chatId
+                                    customerName = t.displayName
+                                },
+                                label = { Text("${t.displayName} (${t.totalMessageCount})") }
+                            )
+                        }
+                        items(contacts) { c ->
+                            FilterChip(
+                                selected = chatId == c.chatId,
+                                onClick = {
+                                    chatId = c.chatId
+                                    customerName = c.displayName
+                                },
+                                label = { Text(c.displayName) }
+                            )
+                        }
+                    }
+                }
+                if (!sendAsVoice) {
+                    if (products.isNotEmpty()) {
+                        Text("پیوست عکس محصول از کاتالوگ (اختیاری):", style = MaterialTheme.typography.labelSmall)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(products) { prod ->
+                                FilterChip(
+                                    selected = selectedProduct?.id == prod.id,
+                                    onClick = {
+                                        selectedProduct = if (selectedProduct?.id == prod.id) null else prod
+                                        galleryUri = null
+                                    },
+                                    label = { Text("${prod.title} (${formatToman(prod.priceToman)})") }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (galleryUri != null) "عکس گالری پیوست شد (تغییر)" else "یا پیوست عکس از گالری گوشی")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (sendAsVoice) onSendVoice(chatId.trim(), customerName)
+                    else onSendTextOrPhoto(chatId.trim(), customerName, selectedProduct, galleryUri)
+                },
+                enabled = chatId.isNotBlank()
+            ) {
+                Text(if (sendAsVoice) "ارسال ویس در بله" else "ارسال در بله")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("انصراف") }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AiChatBubble(
     message: AiChatMessage,
+    isBusy: Boolean,
+    isSpeaking: Boolean = false,
+    onExpand: () -> Unit,
+    onSpeak: () -> Unit,
+    onSendVoiceBale: () -> Unit,
     onCopy: () -> Unit,
     onSaveAsRule: () -> Unit,
     onSendToBale: () -> Unit,
@@ -419,7 +654,9 @@ private fun AiChatBubble(
         contentAlignment = if (message.fromUser) Alignment.CenterStart else Alignment.CenterEnd
     ) {
         Card(
-            modifier = Modifier.fillMaxWidth(0.92f),
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .leatherStitchBorder(cornerRadius = 18.dp),
             shape = RoundedCornerShape(
                 topStart = 18.dp,
                 topEnd = 18.dp,
@@ -434,7 +671,7 @@ private fun AiChatBubble(
                 }
             )
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (message.hasImage) {
                     Text(
                         text = "📎 همراه با تصویر پیوست‌شده",
@@ -448,26 +685,210 @@ private fun AiChatBubble(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 if (!message.fromUser && showActions && message.id != "welcome" && message.id != "welcome_reset") {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        TextButton(onClick = onCopy) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                        FilledTonalButton(
+                            onClick = onSpeak,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("ai_bubble_tts_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isSpeaking) Icons.Default.StopCircle else Icons.Default.VolumeUp,
+                                contentDescription = if (isSpeaking) "توقف پخش صوتی" else "پخش صوتی پاسخ",
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(Modifier.width(4.dp))
-                            Text("کپی", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                text = if (isSpeaking) "توقف پخش" else "پخش صوتی",
+                                style = MaterialTheme.typography.labelSmall
+                            )
                         }
-                        TextButton(onClick = onSaveAsRule) {
-                            Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                        FilledTonalButton(
+                            onClick = onSendVoiceBale,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("ai_bubble_send_voice_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.RecordVoiceOver,
+                                contentDescription = "ارسال ویس به مشتری",
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(Modifier.width(4.dp))
-                            Text("ذخیره پاسخ خودکار", style = MaterialTheme.typography.labelSmall)
+                            Text("ارسال ویس به مشتری", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (message.isConcise) {
+                            FilledTonalButton(
+                                onClick = onExpand,
+                                enabled = !isBusy,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("ai_bubble_expand_${message.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.UnfoldMore,
+                                    contentDescription = "توضیح بیشتر",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("توضیح بیشتر", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                         TextButton(onClick = onSendToBale) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(3.dp))
                             Text("ارسال به بله", style = MaterialTheme.typography.labelSmall)
                         }
+                        TextButton(onClick = onSaveAsRule) {
+                            Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("قانون خودکار", style = MaterialTheme.typography.labelSmall)
+                        }
+                        TextButton(onClick = onCopy) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("کپی", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiTrainingKnowledgeTab(
+    items: List<AiTrainingItem>,
+    onSave: (AiTrainingItem) -> Unit,
+    onToggle: (String, Boolean) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("قیمت‌گذاری") }
+    var content by remember { mutableStateOf("") }
+
+    val categories = listOf("قیمت‌گذاری", "قوانین فروشگاه", "ارسال و تعویض", "پرداخت و اقساط", "پاسخ متداول")
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            AtelierBannerHeader(
+                badge = "پایگاه دانش اختصاصی فروشگاه",
+                title = "آموزش هوش مصنوعی چرم‌یار",
+                subtitle = "هر قانون، حدود قیمت، شرایط ارسال یا نکته فروش که اینجا ثبت کنید، AI در تمام پاسخ‌های خودکار بله دقیقاً از آن پیروی می‌کند.",
+                icon = Icons.Default.School
+            )
+        }
+
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .leatherStitchBorder(cornerRadius = 18.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("افزودن دانش جدید به AI", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("عنوان (مثلاً تخفیف خرید بالای ۵ میلیون)") },
+                        modifier = Modifier.fillMaxWidth().testTag("ai_training_title_input"),
+                        singleLine = true
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(categories) { cat ->
+                            FilterChip(
+                                selected = category == cat,
+                                onClick = { category = cat },
+                                label = { Text(cat) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = content,
+                        onValueChange = { content = it },
+                        label = { Text("متن آموزش یا قانون فروشگاه *") },
+                        placeholder = { Text("مثلاً: ارسال سفارش‌های بالای ۳ میلیون تومان رایگان است و کیف‌های چرم گاوی ۱ سال ضمانت دوخت دارند.") },
+                        modifier = Modifier.fillMaxWidth().testTag("ai_training_content_input"),
+                        minLines = 3
+                    )
+                    Button(
+                        onClick = {
+                            onSave(
+                                AiTrainingItem(
+                                    id = "",
+                                    title = title.trim().ifBlank { category },
+                                    category = category,
+                                    content = content.trim(),
+                                    enabled = true
+                                )
+                            )
+                            title = ""
+                            content = ""
+                        },
+                        enabled = content.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_training_save_btn"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("آموزش به هوش مصنوعی")
+                    }
+                }
+            }
+        }
+
+        items(items, key = { it.id }) { item ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(item.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(
+                                checked = item.enabled,
+                                onCheckedChange = { onToggle(item.id, it) }
+                            )
+                            IconButton(onClick = { onDelete(item.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "حذف مورد آموزشی", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    Text(
+                        text = item.content,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
