@@ -15,9 +15,14 @@ import com.example.data.local.database.entities.BroadcastLogEntity
 import com.example.data.local.database.entities.ChatOrderStateEntity
 import com.example.data.local.database.entities.ChatPreferenceEntity
 import com.example.data.local.database.entities.ContentDraftEntity
+import com.example.data.local.database.entities.CrmCustomerMetaEntity
+import com.example.data.local.database.entities.CustomerEntity
 import com.example.data.local.database.entities.CustomerNeedProfileEntity
+import com.example.data.local.database.entities.FinancialEventEntity
+import com.example.data.local.database.entities.FollowUpScheduleEntity
 import com.example.data.local.database.entities.LeatherProductEntity
 import com.example.data.local.database.entities.MessageTemplateEntity
+import com.example.data.local.database.entities.OrderEntity
 import com.example.data.local.database.entities.PaymentLinkEntity
 import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.local.database.entities.SavedChatEntity
@@ -284,7 +289,9 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_2_3,
                 CharmYarDatabase.MIGRATION_3_4,
                 CharmYarDatabase.MIGRATION_4_5,
-                CharmYarDatabase.MIGRATION_5_6
+                CharmYarDatabase.MIGRATION_5_6,
+                CharmYarDatabase.MIGRATION_6_7,
+                CharmYarDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -381,7 +388,9 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_2_3,
                 CharmYarDatabase.MIGRATION_3_4,
                 CharmYarDatabase.MIGRATION_4_5,
-                CharmYarDatabase.MIGRATION_5_6
+                CharmYarDatabase.MIGRATION_5_6,
+                CharmYarDatabase.MIGRATION_6_7,
+                CharmYarDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -446,7 +455,9 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_2_3,
                 CharmYarDatabase.MIGRATION_3_4,
                 CharmYarDatabase.MIGRATION_4_5,
-                CharmYarDatabase.MIGRATION_5_6
+                CharmYarDatabase.MIGRATION_5_6,
+                CharmYarDatabase.MIGRATION_6_7,
+                CharmYarDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -512,7 +523,9 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_2_3,
                 CharmYarDatabase.MIGRATION_3_4,
                 CharmYarDatabase.MIGRATION_4_5,
-                CharmYarDatabase.MIGRATION_5_6
+                CharmYarDatabase.MIGRATION_5_6,
+                CharmYarDatabase.MIGRATION_6_7,
+                CharmYarDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -595,7 +608,9 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_2_3,
                 CharmYarDatabase.MIGRATION_3_4,
                 CharmYarDatabase.MIGRATION_4_5,
-                CharmYarDatabase.MIGRATION_5_6
+                CharmYarDatabase.MIGRATION_5_6,
+                CharmYarDatabase.MIGRATION_6_7,
+                CharmYarDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -632,6 +647,234 @@ class CharmYarDatabaseTest {
             assertEquals("زنانه", savedNeed.consumerGender)
             assertEquals(CustomerNeedProfileEntity.SOURCE_CUSTOMER_BUTTON, savedNeed.usageSource)
             assertEquals(1_750_000_000_200L, savedNeed.usageUpdatedAt)
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun migration6To7_preservesExistingDataAndCreatesCustomersAndOrdersTables() = runBlocking {
+        val dbName = "test_migration_6_7_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        val openHelper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+            .create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(6) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) = Unit
+                        override fun onUpgrade(
+                            db: androidx.sqlite.db.SupportSQLiteDatabase,
+                            oldVersion: Int,
+                            newVersion: Int
+                        ) = Unit
+                    })
+                    .build()
+            )
+        openHelper.writableDatabase.use { supportDb ->
+            CharmYarDatabase.MIGRATION_1_2.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_2_3.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_3_4.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_4_5.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_5_6.migrate(supportDb)
+            supportDb.execSQL(
+                """
+                INSERT INTO `customer_need_profiles` (
+                    `chatId`, `recipient`, `recipientSource`, `recipientUpdatedAt`,
+                    `consumerGender`, `consumerGenderSource`, `consumerGenderUpdatedAt`,
+                    `ageGroup`, `ageGroupSource`, `ageGroupUpdatedAt`,
+                    `productType`, `productTypeSource`, `productTypeUpdatedAt`,
+                    `usage`, `usageSource`, `usageUpdatedAt`,
+                    `priority`, `prioritySource`, `priorityUpdatedAt`,
+                    `colorAndMatching`, `colorAndMatchingSource`, `colorAndMatchingUpdatedAt`,
+                    `sizeAndFootWidth`, `sizeAndFootWidthSource`, `sizeAndFootWidthUpdatedAt`,
+                    `carrySize`, `carrySizeSource`, `carrySizeUpdatedAt`,
+                    `budget`, `budgetSource`, `budgetUpdatedAt`,
+                    `neededBy`, `neededBySource`, `neededByUpdatedAt`,
+                    `questionsAskedCount`, `lastAskedStep`, `awaitingOtherStep`,
+                    `browsingOnly`, `firstRecommendationSent`, `updatedAtEpochMs`
+                ) VALUES (
+                    'chat_v6_keep', 'برای خودش', 'CUSTOMER_TEXT', 1750000000000,
+                    'مردانه', 'CUSTOMER_TEXT', 1750000000000,
+                    '', '', 0,
+                    'کیف اداری', 'CUSTOMER_TEXT', 1750000000000,
+                    'اداری', 'CUSTOMER_BUTTON', 1750000000000,
+                    'دوام', 'CUSTOMER_BUTTON', 1750000000000,
+                    'عسلی', 'CUSTOMER_TEXT', 1750000000000,
+                    '', '', 0,
+                    'لپ‌تاپ ۱۵ اینچ', 'CUSTOMER_TEXT', 1750000000000,
+                    '۶ میلیون', 'CUSTOMER_TEXT', 1750000000000,
+                    '', '', 0,
+                    3, 'budget', '',
+                    0, 1, 1750000000000
+                )
+                """.trimIndent()
+            )
+            supportDb.version = 6
+        }
+        openHelper.close()
+
+        val migratedDb = Room.databaseBuilder(context, CharmYarDatabase::class.java, dbName)
+            .addMigrations(
+                CharmYarDatabase.MIGRATION_1_2,
+                CharmYarDatabase.MIGRATION_2_3,
+                CharmYarDatabase.MIGRATION_3_4,
+                CharmYarDatabase.MIGRATION_4_5,
+                CharmYarDatabase.MIGRATION_5_6,
+                CharmYarDatabase.MIGRATION_6_7,
+                CharmYarDatabase.MIGRATION_7_8
+            )
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            // Existing v6 need profile row must remain completely intact
+            val existingNeed = migratedDb.customerNeedProfileDao().getByChatId("chat_v6_keep")
+            assertNotNull(existingNeed)
+            assertEquals("کیف اداری", existingNeed!!.productType)
+
+            // New customers & orders tables must work cleanly
+            migratedDb.customerDao().upsert(
+                CustomerEntity(
+                    chatId = "chat_v6_keep",
+                    customerCode = "EC-1042",
+                    fullName = "علی رضایی",
+                    mobileEncrypted = "enc_mobile",
+                    primaryAddressEncrypted = "enc_addr"
+                )
+            )
+            assertEquals("EC-1042", migratedDb.customerDao().getByCustomerCode("EC-1042")?.customerCode)
+
+            migratedDb.orderDao().upsert(
+                OrderEntity(
+                    id = "ord_v7_1",
+                    orderCode = "ORD-1042-1",
+                    chatId = "chat_v6_keep",
+                    customerCode = "EC-1042",
+                    productTitle = "کیف اداری چرم گاوی",
+                    unitPriceToman = 6_500_000L,
+                    totalPriceToman = 6_500_000L,
+                    status = OrderEntity.STATUS_CONFIRMED_AWAITING_PAYMENT
+                )
+            )
+            assertEquals(1, migratedDb.orderDao().countForChat("chat_v6_keep"))
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun migration7To8_preservesExistingDataAndCreatesFinancialCrmAndFollowUpTables() = runBlocking {
+        val dbName = "test_migration_7_8_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        val openHelper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+            .create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(7) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) = Unit
+                        override fun onUpgrade(
+                            db: androidx.sqlite.db.SupportSQLiteDatabase,
+                            oldVersion: Int,
+                            newVersion: Int
+                        ) = Unit
+                    })
+                    .build()
+            )
+        openHelper.writableDatabase.use { supportDb ->
+            CharmYarDatabase.MIGRATION_1_2.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_2_3.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_3_4.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_4_5.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_5_6.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_6_7.migrate(supportDb)
+            supportDb.execSQL(
+                """
+                INSERT INTO `customers` (
+                    `chatId`, `customerCode`, `fullName`, `baleUsername`, `mobileEncrypted`,
+                    `landlineEncrypted`, `primaryAddressEncrypted`, `savedAddressesEncrypted`,
+                    `birthDateJalali`, `leatherPreference`, `createdAtEpochMs`, `updatedAtEpochMs`
+                ) VALUES (
+                    'chat_v7_keep', 'EC-2088', 'رضا کریمی', 'reza_k', 'enc_0912',
+                    '', 'enc_addr', '',
+                    '1370/02/15', 'چرم گاوی عسلی', 1750000000000, 1750000000000
+                )
+                """.trimIndent()
+            )
+            supportDb.version = 7
+        }
+        openHelper.close()
+
+        val migratedDb = Room.databaseBuilder(context, CharmYarDatabase::class.java, dbName)
+            .addMigrations(
+                CharmYarDatabase.MIGRATION_1_2,
+                CharmYarDatabase.MIGRATION_2_3,
+                CharmYarDatabase.MIGRATION_3_4,
+                CharmYarDatabase.MIGRATION_4_5,
+                CharmYarDatabase.MIGRATION_5_6,
+                CharmYarDatabase.MIGRATION_6_7,
+                CharmYarDatabase.MIGRATION_7_8
+            )
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            // Existing v7 customer row must remain intact
+            val existingCustomer = migratedDb.customerDao().getByChatId("chat_v7_keep")
+            assertNotNull(existingCustomer)
+            assertEquals("EC-2088", existingCustomer!!.customerCode)
+
+            // New Stage 8 tables: financial_events, crm_customer_meta, follow_up_schedules
+            migratedDb.financialEventDao().upsert(
+                FinancialEventEntity(
+                    id = "fe_v8_1",
+                    timestampEpochMs = 1_750_000_100_000L,
+                    chatId = "chat_v7_keep",
+                    customerCode = "EC-2088",
+                    customerName = "رضا",
+                    productTitle = "کفش چرم گاوی",
+                    amountToman = 5_400_000L,
+                    gatewayType = "زرین‌پال",
+                    trackingCode = "TRK-2088",
+                    eventType = FinancialEventEntity.EVENT_PAYMENT_REQUESTED,
+                    financeStatus = FinancialEventEntity.STATUS_AWAITING_PAYMENT
+                )
+            )
+            assertEquals("EC-2088", migratedDb.financialEventDao().getLatestForChat("chat_v7_keep")?.customerCode)
+
+            migratedDb.crmCustomerMetaDao().upsert(
+                CrmCustomerMetaEntity(
+                    chatId = "chat_v7_keep",
+                    funnelStage = CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT,
+                    hotnessScore = 88,
+                    viewedProductsJson = "[\"کفش چرم گاوی\"]",
+                    managerNotes = "مشتری وفادار",
+                    birthdayOptIn = true
+                )
+            )
+            assertEquals(88, migratedDb.crmCustomerMetaDao().getByChatId("chat_v7_keep")?.hotnessScore)
+
+            migratedDb.followUpScheduleDao().upsert(
+                FollowUpScheduleEntity(
+                    chatId = "chat_v7_keep",
+                    customerCode = "EC-2088",
+                    customerName = "رضا",
+                    productContext = "کفش چرم گاوی",
+                    stepIndex = 0,
+                    sentCount = 0,
+                    nextDueEpochMs = 1_750_000_300_000L,
+                    status = FollowUpScheduleEntity.STATUS_ACTIVE
+                )
+            )
+            assertEquals(
+                FollowUpScheduleEntity.STATUS_ACTIVE,
+                migratedDb.followUpScheduleDao().getByChatId("chat_v7_keep")?.status
+            )
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)

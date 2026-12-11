@@ -7,15 +7,21 @@ import com.example.ai.AiRequestConfig
 import com.example.ai.ChannelProductAiExtractor
 import com.example.ai.LeatherAiRepository
 import com.example.ai.VoiceDispatchLogEntry
+import com.example.crm.BirthdayReminderEngine
+import com.example.crm.FollowUpEngine
 import com.example.data.local.BotPreferencesRepository
 import com.example.data.local.ChatOrderStateStore
 import com.example.data.local.ChatVoicePreferenceStore
 import com.example.data.local.CrmStore
 import com.example.data.local.CustomerNeedProfileStore
+import com.example.data.local.CustomerOrderStore
+import com.example.data.local.FinanceCrmFollowUpStore
 import com.example.data.local.PendingChannelProductStore
 import com.example.data.local.SecretStore
 import com.example.data.local.VoiceAudioHelper
 import com.example.data.local.database.CharmYarDatabase
+import com.example.service.BirthdayReminderWorker
+import com.example.util.PiiEncryptor
 import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.model.AutoReplyRule
 import com.example.data.model.BaleChannelPost
@@ -156,6 +162,51 @@ class AppContainer(context: Context) {
         CustomerNeedProfileStore(database.customerNeedProfileDao())
     }
 
+    val piiEncryptor: PiiEncryptor by lazy {
+        PiiEncryptor()
+    }
+
+    val customerOrderStore: CustomerOrderStore by lazy {
+        CustomerOrderStore(
+            customerDao = database.customerDao(),
+            orderDao = database.orderDao(),
+            encryptor = piiEncryptor
+        )
+    }
+
+    val financeCrmFollowUpStore: FinanceCrmFollowUpStore by lazy {
+        FinanceCrmFollowUpStore(
+            financialEventDao = database.financialEventDao(),
+            crmMetaDao = database.crmCustomerMetaDao(),
+            followUpDao = database.followUpScheduleDao()
+        )
+    }
+
+    val followUpEngine: FollowUpEngine by lazy {
+        FollowUpEngine(
+            store = financeCrmFollowUpStore,
+            baleService = baleService,
+            aiRepository = aiRepository,
+            crmStore = crmStore,
+            needProfileStore = customerNeedProfileStore,
+            appContext = appContext
+        )
+    }
+
+    val birthdayReminderEngine: BirthdayReminderEngine by lazy {
+        BirthdayReminderEngine(
+            customerOrderStore = customerOrderStore,
+            financeCrmStore = financeCrmFollowUpStore,
+            baleService = baleService,
+            aiRepository = aiRepository,
+            crmStore = crmStore
+        )
+    }
+
+    init {
+        runCatching { BirthdayReminderWorker.schedulePeriodic(appContext) }
+    }
+
     val autoResponderEngine: BaleAutoResponderEngine by lazy {
         BaleAutoResponderEngine(
             baleService = baleService,
@@ -167,7 +218,10 @@ class AppContainer(context: Context) {
             onVoiceLog = ::recordVoiceDispatch,
             chatVoicePreferenceStore = chatVoicePreferenceStore,
             chatOrderStateStore = chatOrderStateStore,
-            customerNeedProfileStore = customerNeedProfileStore
+            customerNeedProfileStore = customerNeedProfileStore,
+            customerOrderStore = customerOrderStore,
+            financeCrmFollowUpStore = financeCrmFollowUpStore,
+            followUpEngine = followUpEngine
         )
     }
 
@@ -461,6 +515,15 @@ class AppContainer(context: Context) {
                 crmStore.upsertMessages(listOf(outcome.updatedMessage))
             } else {
                 processed.add(incoming)
+            }
+        }
+
+        if (autoRespondMatches && settings.followUpEnabled) {
+            runCatching {
+                followUpEngine.processDueFollowUps(
+                    settings = settings,
+                    catalogProducts = products
+                )
             }
         }
 

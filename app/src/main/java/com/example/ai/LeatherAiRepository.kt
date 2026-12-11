@@ -792,6 +792,90 @@ class LeatherAiRepository(
         )
     }
 
+    /**
+     * Generates a personalized, non-repetitive, strictly truthful Persian follow-up message
+     * grounded in recent conversation, customer need profile, viewed products, and real catalog stock.
+     */
+    suspend fun generateFollowUpMessage(
+        shopName: String,
+        customerName: String,
+        stepIndex: Int,
+        maxReminders: Int,
+        needProfileSummary: String,
+        viewedProducts: List<String>,
+        recentConversation: String,
+        catalogProducts: List<LeatherProduct>,
+        previousFollowUps: List<String>,
+        primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
+        customApiKey: String = "",
+        aiConfig: AiRequestConfig? = null
+    ): String {
+        val catalogSnippet = buildCatalogContext(shopName, catalogProducts)
+        val prevSnippet = if (previousFollowUps.isEmpty()) {
+            "ندارد (این اولین یادآوری است)"
+        } else {
+            previousFollowUps.takeLast(5).mapIndexed { i, m -> "${i + 1}) ${m.take(180)}" }.joinToString("\n")
+        }
+        val prompt = buildString {
+            appendLine("تو فروشنده متخصص و محترمانه فروشگاه چرم طبیعی «$shopName» هستی.")
+            appendLine("یک پیام پیگیری کوتاه (۲ تا ۳ خط)، گرم، محترمانه و کاملاً فارسی برای مشتری بنویس (یادآوری شماره ${stepIndex + 1} از $maxReminders).")
+            appendLine("قواعد اکید و غیرقابل نقض:")
+            appendLine("۱) هرگز ادعای ساختگی درباره کمبود موجودی، آخرین عدد، گران شدن فردا، یا تخفیف محدود تا امشب نگو!")
+            appendLine("۲) پیام باید کاملاً جدید و غیرتکراری نسبت به پیام‌های قبلی باشد و یک ارزش واقعی اضافه کند (مثلاً پیشنهاد سایزبندی، نگهداری چرم، ست مکمل، یا مقایسه شفاف مدل‌ها).")
+            appendLine("۳) فقط از اطلاعات واقعی کاتالوگ زیر استفاده کن و هیچ قیمت یا موجودی را حدس نزن.")
+            if (customerName.isNotBlank()) appendLine("نام مشتری: $customerName")
+            if (viewedProducts.isNotEmpty()) appendLine("محصولات دیده‌شده: ${viewedProducts.take(5).joinToString("، ")}")
+            if (needProfileSummary.isNotBlank()) appendLine("پروفایل نیازسنجی:\n$needProfileSummary")
+            if (recentConversation.isNotBlank()) appendLine("خلاصه گفتگوی اخیر:\n$recentConversation")
+            appendLine("پیام‌های پیگیری قبلی (تکرار نشوند):\n$prevSnippet")
+            appendLine(catalogSnippet)
+            appendLine("فقط متن نهایی پیام مشتری را بدون پیش‌گفتار یا علامت نقل‌قول برگردان.")
+        }
+        return executeSinglePrompt(
+            prompt = prompt,
+            primaryModelName = primaryModelName,
+            customApiKey = customApiKey,
+            aiConfig = aiConfig
+        ).trim()
+    }
+
+    /**
+     * Generates a warm Jalali birthday greeting with an optional grounded leather gift idea.
+     */
+    suspend fun generateBirthdayGreeting(
+        shopName: String,
+        customerName: String,
+        daysUntilBirthday: Int,
+        leatherPreference: String,
+        catalogProducts: List<LeatherProduct>,
+        primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
+        customApiKey: String = "",
+        aiConfig: AiRequestConfig? = null
+    ): String {
+        val timing = when (daysUntilBirthday) {
+            0 -> "امروز روز تولد مشتری است"
+            1 -> "فردا روز تولد مشتری است"
+            else -> "$daysUntilBirthday روز تا تولد شمسی مشتری باقی مانده است"
+        }
+        val catalogSnippet = buildCatalogContext(shopName, catalogProducts.filter { it.stockCount > 0 }.take(6))
+        val prompt = buildString {
+            appendLine("تو فروشنده صمیمی و محترمانه فروشگاه چرم طبیعی «$shopName» هستی.")
+            appendLine("یک پیام کوتاه و گرم تبریک تولد (۲ تا ۳ خط، فارسی روان) بنویس.")
+            appendLine("وضعیت زمان: $timing")
+            if (customerName.isNotBlank()) appendLine("نام مشتری: $customerName")
+            if (leatherPreference.isNotBlank()) appendLine("سلیقه چرمی مشتری: $leatherPreference")
+            appendLine("در انتها می‌توانی یک پیشنهاد هدیه شیک فقط از کاتالوگ واقعی زیر اضافه کنی. هرگز تخفیف یا موجودی ساختگی ادعا نکن.")
+            appendLine(catalogSnippet)
+            appendLine("فقط متن نهایی پیام را بدون توضیح اضافه برگردان.")
+        }
+        return executeSinglePrompt(
+            prompt = prompt,
+            primaryModelName = primaryModelName,
+            customApiKey = customApiKey,
+            aiConfig = aiConfig
+        ).trim()
+    }
+
     suspend fun streamConsultation(
         shopName: String,
         products: List<LeatherProduct>,

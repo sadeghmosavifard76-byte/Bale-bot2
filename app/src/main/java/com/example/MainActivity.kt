@@ -277,6 +277,10 @@ private fun AuthenticatedBotWorkspace(
     val pendingChannelProducts by viewModel.pendingChannelProducts.collectAsStateWithLifecycle()
     val customerAnalysisMap by viewModel.customerAnalysisMap.collectAsStateWithLifecycle()
     val customerNeedProfiles by viewModel.customerNeedProfiles.collectAsStateWithLifecycle()
+    val customersMap by viewModel.customersMap.collectAsStateWithLifecycle()
+    val financialEvents by viewModel.financialEvents.collectAsStateWithLifecycle()
+    val crmMetaMap by viewModel.crmMetaMap.collectAsStateWithLifecycle()
+    val followUpSchedulesMap by viewModel.followUpSchedulesMap.collectAsStateWithLifecycle()
     val isLiveAutoResponderActive by viewModel.isLiveAutoResponderActive.collectAsStateWithLifecycle()
     val pollingServiceState by viewModel.pollingServiceState.collectAsStateWithLifecycle()
     val broadcastState by viewModel.broadcastState.collectAsStateWithLifecycle()
@@ -646,6 +650,15 @@ private fun AuthenticatedBotWorkspace(
                                         budget = budget,
                                         neededBy = neededBy
                                     )
+                                },
+                                customersMap = customersMap,
+                                crmMetaMap = crmMetaMap,
+                                followUpSchedulesMap = followUpSchedulesMap,
+                                onSaveCrmMeta = { chatId, stage, hotness, notes, birthdayOptIn ->
+                                    viewModel.saveCrmMeta(chatId, stage, hotness, notes, birthdayOptIn)
+                                },
+                                onStopFollowUp = { chatId ->
+                                    viewModel.stopFollowUpManually(chatId)
                                 }
                             )
                         }
@@ -765,6 +778,16 @@ private fun AuthenticatedBotWorkspace(
                                 },
                                 onSaveNeedsDiscoverySettings = { cfg ->
                                     viewModel.saveNeedsDiscoverySettings(cfg)
+                                },
+                                financialEvents = financialEvents,
+                                onChangeFinancialEventStatus = { eventId, newStatus ->
+                                    viewModel.updateFinancialEventStatus(eventId, newStatus)
+                                },
+                                onApproveReceipt = { ev ->
+                                    viewModel.approveReceiptAndMarkPaid(ev)
+                                },
+                                onSaveFollowUpSettings = { cfg ->
+                                    viewModel.saveFollowUpSettings(cfg)
                                 }
                             )
                         }

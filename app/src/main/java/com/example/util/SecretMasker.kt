@@ -66,6 +66,45 @@ object SecretMasker {
         return if (cleanOwner.isNotEmpty()) "$maskedPart – $cleanOwner" else maskedPart
     }
 
+    private val IRAN_MOBILE_REGEX = Regex("(?<![0-9۰-۹٠-٩])(?:\\+98|\\+۹۸|0098|۰۰۹۸|98|۹۸|0|۰)?[9۹٩][0-9۰-۹٠-٩]{9}(?![0-9۰-۹٠-٩])")
+    private val POSTAL_CODE_10_REGEX = Regex("(?<![0-9۰-۹٠-٩])[0-9۰-۹٠-٩]{5}[\\s\\-]?[0-9۰-۹٠-٩]{5}(?![0-9۰-۹٠-٩])")
+    private val BANK_CARD_16_UNICODE_REGEX = Regex("(?<![0-9۰-۹٠-٩])[0-9۰-۹٠-٩]{4}[\\s\\-]?[0-9۰-۹٠-٩]{4}[\\s\\-]?[0-9۰-۹٠-٩]{4}[\\s\\-]?[0-9۰-۹٠-٩]{4}(?![0-9۰-۹٠-٩])")
+
+    fun maskMobile(raw: String): String {
+        val digits = toAsciiDigits(raw).filter { it.isDigit() }
+        if (digits.length < 7) return "•••••••"
+        return "${digits.take(4)}•••${digits.takeLast(3)}"
+    }
+
+    fun maskPostalCode(raw: String): String {
+        val digits = toAsciiDigits(raw).filter { it.isDigit() }
+        if (digits.length < 6) return "••••••••••"
+        return "${digits.take(3)}••••${digits.takeLast(3)}"
+    }
+
+    fun maskAddressPreview(
+        province: String,
+        city: String,
+        streetAddress: String,
+        plaque: String,
+        unit: String,
+        postalCode: String
+    ): String = buildString {
+        if (province.isNotBlank()) append("استان $province")
+        if (city.isNotBlank()) {
+            if (isNotEmpty()) append("، ")
+            append("شهر $city")
+        }
+        if (streetAddress.isNotBlank()) {
+            if (isNotEmpty()) append("، ")
+            val shortStreet = streetAddress.trim().take(18)
+            append(if (streetAddress.trim().length > 18) "$shortStreet…" else shortStreet)
+        }
+        if (plaque.isNotBlank()) append(" (پلاک ثبت‌شده)")
+        if (unit.isNotBlank()) append(" (واحد ثبت‌شده)")
+        if (postalCode.isNotBlank()) append(" • کد پستی: ${maskPostalCode(postalCode)}")
+    }.trim()
+
     fun sanitizeText(input: String?): String {
         if (input.isNullOrBlank()) return ""
         return input
@@ -84,8 +123,20 @@ object SecretMasker {
             .replace(JSON_SECRET_FIELD, "\"$1\":\"***MASKED***\"")
     }
 
+    /**
+     * Strict log & note sanitizer: masks tokens, API keys, bank cards, Iranian mobile numbers,
+     * and 10-digit postal codes (supporting Persian/Arabic/ASCII digits without altering unrelated Persian numbers).
+     */
+    fun sanitizeForLog(input: String?): String {
+        if (input.isNullOrBlank()) return ""
+        return sanitizeText(input)
+            .replace(BANK_CARD_16_UNICODE_REGEX) { match -> maskCardNumber(match.value) }
+            .replace(IRAN_MOBILE_REGEX) { match -> maskMobile(match.value) }
+            .replace(POSTAL_CODE_10_REGEX) { match -> maskPostalCode(match.value) }
+    }
+
     fun safeMessage(throwable: Throwable?, fallback: String = "خطای نامشخص"): String {
-        val cleaned = sanitizeText(throwable?.localizedMessage ?: throwable?.message)
+        val cleaned = sanitizeForLog(throwable?.localizedMessage ?: throwable?.message)
         return cleaned.ifBlank { fallback }
     }
 }

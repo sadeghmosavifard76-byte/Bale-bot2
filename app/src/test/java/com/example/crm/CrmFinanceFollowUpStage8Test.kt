@@ -213,16 +213,19 @@ class CrmFinanceFollowUpStage8Test {
     @Test
     fun followUpConfig_defaultsAndCustomIntervals() {
         val defaults = FollowUpSettings()
-        assertEquals(listOf(5, 30, 180, 1440, 2880, 5760, 10080), defaults.intervalsMinutes)
+        assertEquals(listOf(5L, 30L, 180L, 1_440L, 2_880L, 5_760L, 10_080L), defaults.intervalsMinutes)
         assertEquals(7, defaults.effectiveMaxReminders())
-        assertEquals(5, defaults.delayMinutesForStep(0))
-        assertEquals(10080, defaults.delayMinutesForStep(6))
+        assertEquals(5L, defaults.delayMinutesForStep(0))
+        assertEquals(10_080L, defaults.delayMinutesForStep(6))
         assertEquals(null, defaults.delayMinutesForStep(7))
 
         val parsed = FollowUpSettings.parseIntervalsCsv("۱۰, ۴۵, ۱۲۰")
-        assertEquals(listOf(10, 45, 120), parsed)
-        val custom = FollowUpSettings(enabled = true, maxReminders = 5, intervalsMinutes = parsed)
+        assertEquals(listOf(10L, 45L, 120L, 1_440L, 2_880L, 5_760L, 10_080L), parsed)
+        val custom = FollowUpSettings(enabled = true, maxReminders = 3, intervalsMinutes = parsed)
         assertEquals(3, custom.effectiveMaxReminders())
+        assertEquals(10L, custom.delayMinutesForStep(0))
+        assertEquals(120L, custom.delayMinutesForStep(2))
+        assertEquals(null, custom.delayMinutesForStep(3))
     }
 
     @Test

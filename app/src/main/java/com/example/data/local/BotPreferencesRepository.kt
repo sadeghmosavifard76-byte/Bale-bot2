@@ -14,6 +14,7 @@ import com.example.ai.NeedsDiscoverySettings
 import com.example.ai.TtsCatalog
 import com.example.ai.TtsConfig
 import com.example.ai.TtsProvider
+import com.example.crm.FollowUpSettings
 import com.example.data.model.AiProvider
 import com.example.data.model.BotSettings
 import kotlinx.coroutines.CoroutineScope
@@ -95,6 +96,11 @@ class BotPreferencesRepository(
         val NEEDS_DISCOVERY_ENABLED = booleanPreferencesKey("needs_discovery_enabled")
         val NEEDS_DISCOVERY_MAX_QUESTIONS = intPreferencesKey("needs_discovery_max_questions")
         val NEEDS_DISCOVERY_QUESTIONS_JSON = stringPreferencesKey("needs_discovery_questions_json")
+        val FOLLOW_UP_ENABLED = booleanPreferencesKey("follow_up_enabled")
+        val FOLLOW_UP_MAX_COUNT = intPreferencesKey("follow_up_max_count")
+        val FOLLOW_UP_INTERVALS_CSV = stringPreferencesKey("follow_up_intervals_csv")
+        val BIRTHDAY_REMINDER_ENABLED = booleanPreferencesKey("birthday_reminder_enabled")
+        val BIRTHDAY_REMINDER_DAYS_BEFORE = intPreferencesKey("birthday_reminder_days_before")
     }
 
     init {
@@ -252,6 +258,15 @@ class BotPreferencesRepository(
                 ?: NeedsDiscoverySettings.DEFAULT_MAX_QUESTIONS)
                 .coerceIn(NeedsDiscoverySettings.MIN_QUESTIONS, NeedsDiscoverySettings.MAX_QUESTIONS),
             needsDiscoveryQuestionsJson = prefs[Keys.NEEDS_DISCOVERY_QUESTIONS_JSON].orEmpty(),
+            followUpEnabled = prefs[Keys.FOLLOW_UP_ENABLED] ?: true,
+            followUpMaxCount = (prefs[Keys.FOLLOW_UP_MAX_COUNT] ?: FollowUpSettings.DEFAULT_MAX_REMINDERS)
+                .coerceIn(FollowUpSettings.MIN_REMINDERS, FollowUpSettings.MAX_REMINDERS),
+            followUpIntervalsMinutesCsv = prefs[Keys.FOLLOW_UP_INTERVALS_CSV]?.takeIf { it.isNotBlank() }
+                ?: FollowUpSettings.DEFAULT_INTERVALS_CSV,
+            birthdayReminderEnabled = prefs[Keys.BIRTHDAY_REMINDER_ENABLED] ?: true,
+            birthdayReminderDaysBefore = (prefs[Keys.BIRTHDAY_REMINDER_DAYS_BEFORE]
+                ?: FollowUpSettings.DEFAULT_BIRTHDAY_DAYS_BEFORE)
+                .coerceIn(FollowUpSettings.MIN_BIRTHDAY_DAYS_BEFORE, FollowUpSettings.MAX_BIRTHDAY_DAYS_BEFORE),
             broadcastRateLimitMs = prefs[Keys.BROADCAST_RATE_LIMIT_MS] ?: DEFAULT_BROADCAST_RATE_LIMIT_MS
         )
     }
@@ -336,6 +351,18 @@ class BotPreferencesRepository(
                 NeedsDiscoverySettings.MAX_QUESTIONS
             )
             prefs[Keys.NEEDS_DISCOVERY_QUESTIONS_JSON] = settings.needsDiscoveryQuestionsJson.trim()
+            prefs[Keys.FOLLOW_UP_ENABLED] = settings.followUpEnabled
+            prefs[Keys.FOLLOW_UP_MAX_COUNT] = settings.followUpMaxCount.coerceIn(
+                FollowUpSettings.MIN_REMINDERS,
+                FollowUpSettings.MAX_REMINDERS
+            )
+            prefs[Keys.FOLLOW_UP_INTERVALS_CSV] = settings.followUpIntervalsMinutesCsv.trim()
+                .ifBlank { FollowUpSettings.DEFAULT_INTERVALS_CSV }
+            prefs[Keys.BIRTHDAY_REMINDER_ENABLED] = settings.birthdayReminderEnabled
+            prefs[Keys.BIRTHDAY_REMINDER_DAYS_BEFORE] = settings.birthdayReminderDaysBefore.coerceIn(
+                FollowUpSettings.MIN_BIRTHDAY_DAYS_BEFORE,
+                FollowUpSettings.MAX_BIRTHDAY_DAYS_BEFORE
+            )
             prefs[Keys.BROADCAST_RATE_LIMIT_MS] = settings.broadcastRateLimitMs.coerceIn(150L, 5_000L)
         }
     }
@@ -358,6 +385,17 @@ class BotPreferencesRepository(
             prefs[Keys.NEEDS_DISCOVERY_ENABLED] = config.enabled
             prefs[Keys.NEEDS_DISCOVERY_MAX_QUESTIONS] = config.effectiveMaxQuestions()
             prefs[Keys.NEEDS_DISCOVERY_QUESTIONS_JSON] = config.toQuestionsJson()
+        }
+    }
+
+    /** Saves ONLY the Stage 8 automated follow-up and Jalali birthday reminder settings. */
+    suspend fun saveFollowUpSettings(config: FollowUpSettings) {
+        context.applicationContext.botSettingsDataStore.edit { prefs ->
+            prefs[Keys.FOLLOW_UP_ENABLED] = config.enabled
+            prefs[Keys.FOLLOW_UP_MAX_COUNT] = config.effectiveMaxReminders()
+            prefs[Keys.FOLLOW_UP_INTERVALS_CSV] = config.toIntervalsCsv()
+            prefs[Keys.BIRTHDAY_REMINDER_ENABLED] = config.birthdayReminderEnabled
+            prefs[Keys.BIRTHDAY_REMINDER_DAYS_BEFORE] = config.effectiveBirthdayDaysBefore()
         }
     }
 

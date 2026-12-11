@@ -269,6 +269,11 @@ data class BotSettings(
     val needsDiscoveryEnabled: Boolean = true,
     val needsDiscoveryMaxQuestions: Int = com.example.ai.NeedsDiscoverySettings.DEFAULT_MAX_QUESTIONS,
     val needsDiscoveryQuestionsJson: String = "",
+    val followUpEnabled: Boolean = true,
+    val followUpMaxCount: Int = com.example.crm.FollowUpSettings.DEFAULT_MAX_REMINDERS,
+    val followUpIntervalsMinutesCsv: String = com.example.crm.FollowUpSettings.DEFAULT_INTERVALS_CSV,
+    val birthdayReminderEnabled: Boolean = true,
+    val birthdayReminderDaysBefore: Int = com.example.crm.FollowUpSettings.DEFAULT_BIRTHDAY_DAYS_BEFORE,
     val broadcastRateLimitMs: Long = 500L
 ) {
     val isConfigured: Boolean
@@ -285,6 +290,9 @@ data class BotSettings(
 
     fun needsDiscoverySettings(): com.example.ai.NeedsDiscoverySettings =
         com.example.ai.NeedsDiscoverySettings.fromSettings(this)
+
+    fun followUpSettings(): com.example.crm.FollowUpSettings =
+        com.example.crm.FollowUpSettings.fromSettings(this)
 
     fun activeAiModelLabel(): String = when (aiProviderEnum()) {
         AiProvider.FIREBASE_GEMINI -> aiPrimaryModel.ifBlank { AiProvider.FIREBASE_GEMINI.defaultModel }

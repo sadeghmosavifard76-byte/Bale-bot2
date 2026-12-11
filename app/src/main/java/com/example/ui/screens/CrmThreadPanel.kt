@@ -75,11 +75,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.example.data.local.database.entities.CrmCustomerMetaEntity
 import com.example.data.local.database.entities.CustomerNeedProfileEntity
+import com.example.data.local.database.entities.FollowUpScheduleEntity
 import com.example.data.model.CrmCustomerThread
 import com.example.data.model.IncomingBaleMessage
 import com.example.data.model.LeatherProduct
 import com.example.data.model.formatToman
+import com.example.ui.components.CrmFunnelAndFollowUpCard
 import com.example.ui.components.CustomerNeedProfileCard
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -117,7 +120,12 @@ fun CrmThreadDetailDialog(
         carrySize: String,
         budget: String,
         neededBy: String
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> }
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
+    customerCode: String = "",
+    crmMeta: CrmCustomerMetaEntity? = null,
+    followUpSchedule: FollowUpScheduleEntity? = null,
+    onSaveCrmMeta: (funnelStage: String, hotnessScore: Int, managerNotes: String, birthdayOptIn: Boolean) -> Unit = { _, _, _, _ -> },
+    onStopFollowUp: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var replyText by remember { mutableStateOf("") }
@@ -196,12 +204,26 @@ fun CrmThreadDetailDialog(
                                     shape = RoundedCornerShape(99.dp)
                                 ) {
                                     Text(
-                                        text = "امتیاز ${thread.leadScore}",
+                                        text = "امتیاز ${crmMeta?.hotnessScore ?: thread.leadScore}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
+                                }
+                                if (customerCode.isNotBlank()) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                                        shape = RoundedCornerShape(99.dp)
+                                    ) {
+                                        Text(
+                                            text = customerCode,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
                             }
                             Text(
@@ -256,6 +278,16 @@ fun CrmThreadDetailDialog(
                             chatId = thread.chatId,
                             profile = needProfile,
                             onSaveManualEdit = onSaveNeedProfile
+                        )
+                    }
+                    item {
+                        CrmFunnelAndFollowUpCard(
+                            chatId = thread.chatId,
+                            crmMeta = crmMeta,
+                            fallbackHotness = thread.leadScore,
+                            followUpSchedule = followUpSchedule,
+                            onSaveCrmMeta = onSaveCrmMeta,
+                            onStopFollowUp = onStopFollowUp
                         )
                     }
                     item {

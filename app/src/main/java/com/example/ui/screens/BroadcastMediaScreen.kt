@@ -92,7 +92,10 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.crm.CrmFolder
 import com.example.crm.CrmIntelligence
+import com.example.data.local.CustomerRecord
+import com.example.data.local.database.entities.CrmCustomerMetaEntity
 import com.example.data.local.database.entities.CustomerNeedProfileEntity
+import com.example.data.local.database.entities.FollowUpScheduleEntity
 import com.example.data.model.BotContact
 import com.example.data.model.BroadcastCampaign
 import com.example.data.model.ContactSegment
@@ -158,7 +161,12 @@ fun BroadcastMediaScreen(
         carrySize: String,
         budget: String,
         neededBy: String
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> }
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    customersMap: Map<String, CustomerRecord> = emptyMap(),
+    crmMetaMap: Map<String, CrmCustomerMetaEntity> = emptyMap(),
+    followUpSchedulesMap: Map<String, FollowUpScheduleEntity> = emptyMap(),
+    onSaveCrmMeta: (chatId: String, funnelStage: String, hotnessScore: Int, managerNotes: String, birthdayOptIn: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onStopFollowUp: (chatId: String) -> Unit = {}
 ) {
     var selectedSubTab by remember { mutableIntStateOf(0) }
     val unreadThreadsCount = remember(crmThreads) { crmThreads.count { it.isUnread } }
@@ -215,7 +223,12 @@ fun BroadcastMediaScreen(
                 onCancelVoiceRecording = onCancelVoiceRecording,
                 onTogglePlayAudio = onTogglePlayAudio,
                 customerNeedProfiles = customerNeedProfiles,
-                onSaveCustomerNeedProfile = onSaveCustomerNeedProfile
+                onSaveCustomerNeedProfile = onSaveCustomerNeedProfile,
+                customersMap = customersMap,
+                crmMetaMap = crmMetaMap,
+                followUpSchedulesMap = followUpSchedulesMap,
+                onSaveCrmMeta = onSaveCrmMeta,
+                onStopFollowUp = onStopFollowUp
             )
             1 -> BulkBroadcastTab(
                 contacts = contacts,
@@ -287,7 +300,12 @@ private fun CrmInboxTab(
         carrySize: String,
         budget: String,
         neededBy: String
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> }
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    customersMap: Map<String, CustomerRecord> = emptyMap(),
+    crmMetaMap: Map<String, CrmCustomerMetaEntity> = emptyMap(),
+    followUpSchedulesMap: Map<String, FollowUpScheduleEntity> = emptyMap(),
+    onSaveCrmMeta: (chatId: String, funnelStage: String, hotnessScore: Int, managerNotes: String, birthdayOptIn: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onStopFollowUp: (chatId: String) -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFolder by remember { mutableStateOf(CrmFolder.ALL) }
@@ -676,7 +694,14 @@ private fun CrmInboxTab(
                     recipient, gender, age, prodType, usage, priority,
                     color, size, carry, budget, neededBy
                 )
-            }
+            },
+            customerCode = customersMap[thread.chatId]?.customerCode.orEmpty(),
+            crmMeta = crmMetaMap[thread.chatId],
+            followUpSchedule = followUpSchedulesMap[thread.chatId],
+            onSaveCrmMeta = { stage, hotness, notes, birthdayOptIn ->
+                onSaveCrmMeta(thread.chatId, stage, hotness, notes, birthdayOptIn)
+            },
+            onStopFollowUp = { onStopFollowUp(thread.chatId) }
         )
     }
 }

@@ -37,6 +37,11 @@ import com.example.data.remote.BaleBotService
 import com.example.data.remote.BaleCallbackAction
 import com.example.data.remote.BaleInlineKeyboards
 import com.example.crm.CrmIntelligence
+import com.example.crm.FollowUpEngine
+import com.example.data.local.CustomerOrderStore
+import com.example.data.local.FinanceCrmFollowUpStore
+import com.example.data.local.database.entities.CrmCustomerMetaEntity
+import com.example.data.local.database.entities.FinancialEventEntity
 import com.example.data.repository.ShopDataSource
 import com.example.finance.PaymentExecutionMode
 import com.example.finance.PaymentGatewayCatalog
@@ -69,7 +74,10 @@ class BaleAutoResponderEngine(
     private val onVoiceLog: (VoiceDispatchLogEntry) -> Unit = {},
     private val chatVoicePreferenceStore: ChatVoicePreferenceStore = ChatVoicePreferenceStore(),
     private val chatOrderStateStore: ChatOrderStateStore = ChatOrderStateStore(),
-    private val customerNeedProfileStore: CustomerNeedProfileStore = CustomerNeedProfileStore()
+    private val customerNeedProfileStore: CustomerNeedProfileStore = CustomerNeedProfileStore(),
+    private val customerOrderStore: CustomerOrderStore? = null,
+    private val financeCrmFollowUpStore: FinanceCrmFollowUpStore? = null,
+    private val followUpEngine: FollowUpEngine? = null
 ) {
     private data class VoiceDeliveryResult(
         val sentFilePath: String? = null,
@@ -311,6 +319,9 @@ class BaleAutoResponderEngine(
         val token = settings.botToken
         if (token.isBlank()) return false
 
+        // Stage 8: Customer clicked an interactive button -> immediately stop any active automated follow-up
+        runCatching { followUpEngine?.stopOnCustomerReply(callback.chatId) }
+
         val action = BaleInlineKeyboards.parseCallbackData(callback.data)
         val matchedProduct = when (action) {
             is BaleCallbackAction.ViewProduct ->
@@ -322,6 +333,50 @@ class BaleAutoResponderEngine(
             is BaleCallbackAction.SelectGateway ->
                 products.firstOrNull { it.id.take(18).equals(action.trackingCode, ignoreCase = true) }
             else -> null
+        }
+
+        // Stage 8: Track viewed product, funnel progression, and gateway selection financial event
+        runCatching {
+            val cust = customerOrderStore?.getOrCreateCustomer(
+                chatId = callback.chatId,
+                displayName = callback.senderName,
+                username = callback.senderUsername
+            )
+            if (matchedProduct != null) {
+                financeCrmFollowUpStore?.recordViewedProduct(callback.chatId, matchedProduct.title)
+            }
+            when (action) {
+                is BaleCallbackAction.OrderProduct -> {
+                    financeCrmFollowUpStore?.updateFunnelStage(callback.chatId, CrmCustomerMetaEntity.STAGE_ORDER_INTAKE, hotnessScore = 75)
+                    financeCrmFollowUpStore?.recordFinancialEvent(
+                        chatId = callback.chatId,
+                        customerCode = cust?.customerCode.orEmpty(),
+                        customerName = cust?.fullName?.ifBlank { callback.senderName } ?: callback.senderName,
+                        productTitle = matchedProduct?.title.orEmpty(),
+                        amountToman = matchedProduct?.priceToman ?: 0L,
+                        eventType = FinancialEventEntity.EVENT_PAYMENT_REQUESTED,
+                        financeStatus = FinancialEventEntity.STATUS_INCOMPLETE_INFO,
+                        note = "کلیک روی دکمه سفارش محصول"
+                    )
+                }
+                is BaleCallbackAction.SelectGateway -> {
+                    val gw = PaymentGatewayRouter.gatewayFromCallbackCode(action.gatewayCode)
+                    financeCrmFollowUpStore?.updateFunnelStage(callback.chatId, CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT, hotnessScore = 90)
+                    financeCrmFollowUpStore?.recordFinancialEvent(
+                        chatId = callback.chatId,
+                        customerCode = cust?.customerCode.orEmpty(),
+                        customerName = cust?.fullName?.ifBlank { callback.senderName } ?: callback.senderName,
+                        productTitle = matchedProduct?.title.orEmpty(),
+                        amountToman = matchedProduct?.priceToman ?: 0L,
+                        gatewayType = gw.faLabel,
+                        trackingCode = action.trackingCode,
+                        eventType = FinancialEventEntity.EVENT_LINK_OR_CARD_SENT,
+                        financeStatus = FinancialEventEntity.STATUS_AWAITING_PAYMENT,
+                        note = "ارسال اطلاعات درگاه ${gw.faLabel}"
+                    )
+                }
+                else -> Unit
+            }
         }
 
         val voiceEnabled = chatVoicePreferenceStore.isVoiceEnabled(callback.chatId)
@@ -976,6 +1031,86 @@ class BaleAutoResponderEngine(
             return AutoRespondOutcome(incoming.copy(matchedRuleTitle = matchedRule?.title))
         }
 
+        // Stage 7 & 8: Ensure customer has a readable EC-XXXX code and immediately stop active follow-ups on reply
+        val customerRecord = runCatching {
+            customerOrderStore?.getOrCreateCustomer(
+                chatId = incoming.chatId,
+                displayName = incoming.senderName,
+                username = incoming.senderUsername
+            )
+        }.getOrNull()
+        runCatching { followUpEngine?.stopOnCustomerReply(incoming.chatId) }
+
+        // Stage 8: Detect bank transfer receipt photo submission and log RECEIPT_SUBMITTED for Finance review & approval
+        if (!incoming.photoFileId.isNullOrBlank()) {
+            val crmMeta = runCatching { financeCrmFollowUpStore?.getCrmMeta(incoming.chatId) }.getOrNull()
+            val textNorm = incoming.text.lowercase()
+            val looksLikeReceipt = crmMeta?.funnelStage == CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT ||
+                listOf("رسید", "فیش", "واریز", "پرداخت کردم", "کارت به کارت", "کارت‌به‌کارت", "تراکنش", "شماره پیگیری", "انتقال دادم")
+                    .any { it in textNorm }
+            if (looksLikeReceipt) {
+                val localReceiptUri = runCatching {
+                    val dl = baleService.downloadFileBytes(token, incoming.photoFileId)
+                    if (dl is BaleApiResult.Success && dl.data.isNotEmpty()) {
+                        val saved = voiceAudioHelper.saveDownloadedMedia(
+                            prefix = "rcpt_${incoming.chatId.take(10)}",
+                            extension = "jpg",
+                            bytes = dl.data
+                        )
+                        saved?.let { Uri.fromFile(it).toString() }
+                    } else null
+                }.getOrNull() ?: incoming.photoDownloadUrl
+
+                val latestOrder = runCatching { customerOrderStore?.getLatestOrderForChat(incoming.chatId) }.getOrNull()
+                val recorded = runCatching {
+                    financeCrmFollowUpStore?.recordFinancialEvent(
+                        chatId = incoming.chatId,
+                        customerCode = customerRecord?.customerCode.orEmpty(),
+                        customerName = customerRecord?.fullName?.ifBlank { incoming.senderName } ?: incoming.senderName,
+                        orderCode = latestOrder?.orderCode.orEmpty(),
+                        productTitle = latestOrder?.productTitle.orEmpty(),
+                        amountToman = latestOrder?.totalPriceToman ?: 0L,
+                        gatewayType = "کارت‌به‌کارت / رسید بانکی",
+                        eventType = FinancialEventEntity.EVENT_RECEIPT_SUBMITTED,
+                        financeStatus = FinancialEventEntity.STATUS_NEEDS_FOLLOW_UP,
+                        receiptPhotoUrl = localReceiptUri,
+                        receiptFileId = incoming.photoFileId,
+                        receiptApproved = false,
+                        note = incoming.text.ifBlank { "تصویر رسید واریز ارسال شد" }
+                    )
+                }.getOrNull()
+
+                val codeLine = customerRecord?.customerCode?.takeIf { it.isNotBlank() }?.let { "\n🔖 کد مشتری: $it" }.orEmpty()
+                val trackLine = recorded?.trackingCode?.takeIf { it.isNotBlank() }?.let { "\n🧾 کد ثبت رسید: $it" }.orEmpty()
+                val ackText = "✅ تصویر رسید شما با موفقیت دریافت و در بخش مالی فروشگاه ${settings.shopName} ثبت شد.$codeLine$trackLine\nهمکاران ما به‌زودی واریزی را بررسی و تأییدیه نهایی ارسال را برای شما می‌فرستند 🌿"
+                val voiceEnabled = chatVoicePreferenceStore.isVoiceEnabled(incoming.chatId)
+                val ackRes = baleService.sendMessage(
+                    token = token,
+                    chatId = incoming.chatId,
+                    text = ackText,
+                    replyMarkup = BaleInlineKeyboards.voiceToggleReplyKeyboard(voiceEnabled)
+                )
+                if (ackRes.isSuccess) {
+                    crmStore.appendOutgoing(
+                        chatId = incoming.chatId,
+                        customerName = incoming.senderName,
+                        customerUsername = incoming.senderUsername,
+                        text = ackText,
+                        replySource = "AUTO_RULE"
+                    )
+                    return AutoRespondOutcome(
+                        updatedMessage = incoming.copy(
+                            matchedRuleTitle = "ثبت رسید پرداخت مشتری",
+                            autoReplied = true,
+                            replySource = "AUTO_RULE"
+                        ),
+                        repliedByRule = true,
+                        textSent = true
+                    )
+                }
+            }
+        }
+
         // 0. Handle persistent ReplyKeyboard voice preference toggle button ("🔇 لغو پیام صوتی" / "🔊 فعال‌سازی پیام صوتی")
         val requestedVoiceState = BaleInlineKeyboards.detectVoiceToggleTextCommand(incoming.text)
         if (requestedVoiceState != null) {
@@ -1207,6 +1342,29 @@ class BaleAutoResponderEngine(
                             replySource = "AUTO_RULE",
                             voiceFilePath = voiceDelivery.sentFilePath
                         )
+                        runCatching {
+                            financeCrmFollowUpStore?.updateFunnelStage(
+                                effectiveIncoming.chatId,
+                                CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT,
+                                hotnessScore = 90
+                            )
+                            financeCrmFollowUpStore?.recordFinancialEvent(
+                                chatId = effectiveIncoming.chatId,
+                                customerCode = customerRecord?.customerCode.orEmpty(),
+                                customerName = customerRecord?.fullName?.ifBlank { effectiveIncoming.senderName } ?: effectiveIncoming.senderName,
+                                gatewayType = requestedGw.faLabel,
+                                eventType = FinancialEventEntity.EVENT_LINK_OR_CARD_SENT,
+                                financeStatus = FinancialEventEntity.STATUS_AWAITING_PAYMENT,
+                                note = "ارسال مستقیم درگاه ${requestedGw.faLabel} بر اساس درخواست مشتری"
+                            )
+                            followUpEngine?.scheduleAfterBotReply(
+                                chatId = effectiveIncoming.chatId,
+                                customerCode = customerRecord?.customerCode.orEmpty(),
+                                customerName = customerRecord?.fullName?.ifBlank { effectiveIncoming.senderName } ?: effectiveIncoming.senderName,
+                                productContext = "",
+                                settings = settings
+                            )
+                        }
                         return AutoRespondOutcome(
                             updatedMessage = effectiveIncoming.copy(
                                 matchedRuleTitle = "ارسال مستقیم درگاه (${requestedGw.faLabel})",
@@ -1624,6 +1782,53 @@ class BaleAutoResponderEngine(
                     voiceFilePath = voiceDelivery.sentFilePath
                 )
                 crmStore.appendAiNote(effectiveIncoming.chatId, payload.extractedInsight)
+                runCatching {
+                    val mentionedTitle = matchedProduct?.title.orEmpty()
+                    if (mentionedTitle.isNotBlank()) {
+                        financeCrmFollowUpStore?.recordViewedProduct(effectiveIncoming.chatId, mentionedTitle)
+                    }
+                    if (directGatewayResolution != null) {
+                        financeCrmFollowUpStore?.updateFunnelStage(
+                            effectiveIncoming.chatId,
+                            CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT,
+                            hotnessScore = 88
+                        )
+                        financeCrmFollowUpStore?.recordFinancialEvent(
+                            chatId = effectiveIncoming.chatId,
+                            customerCode = customerRecord?.customerCode.orEmpty(),
+                            customerName = customerRecord?.fullName?.ifBlank { effectiveIncoming.senderName } ?: effectiveIncoming.senderName,
+                            productTitle = mentionedTitle,
+                            amountToman = matchedProduct?.priceToman ?: 0L,
+                            gatewayType = directGatewayResolution.gateway.faLabel,
+                            eventType = FinancialEventEntity.EVENT_LINK_OR_CARD_SENT,
+                            financeStatus = FinancialEventEntity.STATUS_AWAITING_PAYMENT,
+                            note = "ارسال درگاه در پاسخ هوشمند"
+                        )
+                    } else if (payload.suggestPayment) {
+                        financeCrmFollowUpStore?.updateFunnelStage(
+                            effectiveIncoming.chatId,
+                            CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT,
+                            hotnessScore = 82
+                        )
+                        financeCrmFollowUpStore?.recordFinancialEvent(
+                            chatId = effectiveIncoming.chatId,
+                            customerCode = customerRecord?.customerCode.orEmpty(),
+                            customerName = customerRecord?.fullName?.ifBlank { effectiveIncoming.senderName } ?: effectiveIncoming.senderName,
+                            productTitle = mentionedTitle,
+                            amountToman = matchedProduct?.priceToman ?: 0L,
+                            eventType = FinancialEventEntity.EVENT_PAYMENT_REQUESTED,
+                            financeStatus = FinancialEventEntity.STATUS_AWAITING_PAYMENT,
+                            note = "درخواست پرداخت مشتری در گفتگو"
+                        )
+                    }
+                    followUpEngine?.scheduleAfterBotReply(
+                        chatId = effectiveIncoming.chatId,
+                        customerCode = customerRecord?.customerCode.orEmpty(),
+                        customerName = customerRecord?.fullName?.ifBlank { effectiveIncoming.senderName } ?: effectiveIncoming.senderName,
+                        productContext = mentionedTitle,
+                        settings = settings
+                    )
+                }
                 AutoRespondOutcome(
                     updatedMessage = effectiveIncoming.copy(
                         matchedRuleTitle = "مشاور هوشمند AI (${smartResult.analysis.primaryIntent.faLabel})",
@@ -2008,6 +2213,30 @@ class BaleAutoResponderEngine(
                 replySource = "SELLER_MANUAL",
                 voiceFilePath = voiceDelivery.sentFilePath
             )
+            runCatching {
+                val cust = customerOrderStore?.getOrCreateCustomer(
+                    chatId = link.customerChatId,
+                    displayName = link.customerName
+                )
+                financeCrmFollowUpStore?.updateFunnelStage(
+                    link.customerChatId,
+                    CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT,
+                    hotnessScore = 90
+                )
+                financeCrmFollowUpStore?.recordFinancialEvent(
+                    chatId = link.customerChatId,
+                    customerCode = cust?.customerCode.orEmpty(),
+                    customerName = cust?.fullName?.ifBlank { link.customerName } ?: link.customerName,
+                    orderCode = link.trackingCode,
+                    productTitle = link.productName.ifBlank { link.title },
+                    amountToman = link.amountToman,
+                    gatewayType = gateway.faLabel,
+                    trackingCode = link.trackingCode,
+                    eventType = FinancialEventEntity.EVENT_LINK_OR_CARD_SENT,
+                    financeStatus = FinancialEventEntity.STATUS_AWAITING_PAYMENT,
+                    note = "ارسال دستی لینک پرداخت یا شماره کارت از پنل مالی"
+                )
+            }
         }
         return res
     }

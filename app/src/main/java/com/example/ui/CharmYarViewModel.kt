@@ -13,10 +13,17 @@ import com.example.ai.NeedsDiscoverySettings
 import com.example.ai.TtsCatalog
 import com.example.ai.TtsConfig
 import com.example.ai.VoiceDispatchLogEntry
+import com.example.crm.FollowUpSettings
 import com.example.data.local.BotPreferencesRepository
 import com.example.data.local.CrmStore
+import com.example.data.local.CustomerRecord
+import com.example.data.local.OrderRecord
 import com.example.data.local.VoiceAudioHelper
+import com.example.data.local.database.entities.CrmCustomerMetaEntity
 import com.example.data.local.database.entities.CustomerNeedProfileEntity
+import com.example.data.local.database.entities.FinancialEventEntity
+import com.example.data.local.database.entities.FollowUpScheduleEntity
+import com.example.data.local.database.entities.OrderEntity
 import com.example.data.model.AiProvider
 import com.example.data.model.AiTrainingItem
 import com.example.data.model.AutoReplyRule
@@ -182,6 +189,46 @@ class CharmYarViewModel(
 
     val customerNeedProfiles: StateFlow<Map<String, CustomerNeedProfileEntity>> =
         appContainer.customerNeedProfileStore.observeAllAsMap()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyMap()
+            )
+
+    val customersMap: StateFlow<Map<String, CustomerRecord>> =
+        appContainer.customerOrderStore.observeCustomersMap()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyMap()
+            )
+
+    val ordersList: StateFlow<List<OrderRecord>> =
+        appContainer.customerOrderStore.observeAllOrders()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyList()
+            )
+
+    val financialEvents: StateFlow<List<FinancialEventEntity>> =
+        appContainer.financeCrmFollowUpStore.observeFinancialEvents()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyList()
+            )
+
+    val crmMetaMap: StateFlow<Map<String, CrmCustomerMetaEntity>> =
+        appContainer.financeCrmFollowUpStore.observeCrmMetaMap()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyMap()
+            )
+
+    val followUpSchedulesMap: StateFlow<Map<String, FollowUpScheduleEntity>> =
+        appContainer.financeCrmFollowUpStore.observeFollowUpSchedulesMap()
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000L),
@@ -591,7 +638,13 @@ class CharmYarViewModel(
     fun markPaymentStatus(linkId: String, status: PaymentStatus) {
         viewModelScope.launch {
             shopRepository.updatePaymentStatus(linkId, status)
-                .onSuccess { showNotice("وضعیت پرداخت به «${status.faLabel}» تغییر کرد.") }
+                .onSuccess {
+                    if (status == PaymentStatus.PAID) {
+                        val links = (paymentLinksState.value as? DataState.Success)?.data.orEmpty()
+                        links.firstOrNull { it.id == linkId }?.let { recordPaidLifecycleHook(it) }
+                    }
+                    showNotice("وضعیت پرداخت به «${status.faLabel}» تغییر کرد.")
+                }
                 .onFailure { showNotice("خطا در تغییر وضعیت پرداخت: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -619,6 +672,9 @@ class CharmYarViewModel(
                 _isBusyAction.value = false
                 showNotice("خطا در به‌روزرسانی وضعیت سفارش: ${SecretMasker.safeMessage(updateRes.exceptionOrNull())}")
                 return@launch
+            }
+            if (targetStatus == PaymentStatus.PAID) {
+                recordPaidLifecycleHook(order)
             }
 
             val settings = botSettings.value
@@ -2376,6 +2432,165 @@ class CharmYarViewModel(
             preferencesRepository.saveNeedsDiscoverySettings(config)
             val statusLabel = if (config.enabled) "فعال (حداکثر ${config.effectiveMaxQuestions()} سؤال)" else "غیرفعال"
             showNotice("تنظیمات نیازسنجی مشتری ذخیره شد: $statusLabel")
+        }
+    }
+
+    // --- Stage 8: Financial Events Ledger, Receipt Approval, Enriched CRM & Automated Follow-Up ---
+
+    private suspend fun recordPaidLifecycleHook(order: PaymentLink) {
+        runCatching {
+            val customer = appContainer.customerOrderStore.getOrCreateCustomer(
+                chatId = order.customerChatId,
+                displayName = order.customerName
+            )
+            appContainer.financeCrmFollowUpStore.recordFinancialEvent(
+                chatId = order.customerChatId,
+                customerCode = customer.customerCode,
+                customerName = customer.fullName.ifBlank { order.customerName },
+                orderCode = order.trackingCode,
+                productTitle = order.productName.ifBlank { order.title },
+                amountToman = order.amountToman,
+                gatewayType = order.gatewayEnum().faLabel,
+                trackingCode = order.trackingCode,
+                eventType = FinancialEventEntity.EVENT_PAYMENT_SUCCEEDED,
+                financeStatus = FinancialEventEntity.STATUS_PAID,
+                receiptApproved = true,
+                note = "ثبت پرداخت موفق در بخش مالی"
+            )
+            appContainer.financeCrmFollowUpStore.updateFunnelStage(
+                chatId = order.customerChatId,
+                stage = CrmCustomerMetaEntity.STAGE_PAID_CUSTOMER,
+                hotnessScore = 100,
+                forceStage = true
+            )
+            appContainer.followUpEngine.stopOnPurchaseCompleted(order.customerChatId)
+        }
+    }
+
+    fun updateFinancialEventStatus(eventId: String, newStatus: String) {
+        viewModelScope.launch {
+            runCatching {
+                appContainer.financeCrmFollowUpStore.updateFinancialStatus(eventId, newStatus)
+                if (newStatus == FinancialEventEntity.STATUS_PAID) {
+                    val event = financialEvents.value.firstOrNull { it.id == eventId }
+                    if (event != null && event.chatId.isNotBlank()) {
+                        appContainer.followUpEngine.stopOnPurchaseCompleted(event.chatId)
+                        appContainer.financeCrmFollowUpStore.updateFunnelStage(
+                            chatId = event.chatId,
+                            stage = CrmCustomerMetaEntity.STAGE_PAID_CUSTOMER,
+                            hotnessScore = 100,
+                            forceStage = true
+                        )
+                    }
+                }
+            }.onSuccess {
+                showNotice("وضعیت رویداد مالی به «${FinancialEventEntity.financeStatusLabelFa(newStatus)}» تغییر کرد.")
+            }.onFailure { err ->
+                showNotice("خطا در تغییر وضعیت مالی: ${SecretMasker.safeMessage(err)}")
+            }
+        }
+    }
+
+    fun approveReceiptAndMarkPaid(event: FinancialEventEntity, notifyCustomerInBale: Boolean = true) {
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            runCatching {
+                appContainer.financeCrmFollowUpStore.approveReceiptAndMarkPaid(event.id)
+                appContainer.followUpEngine.stopOnPurchaseCompleted(event.chatId)
+
+                val linkedOrder = ordersList.value.firstOrNull {
+                    (event.orderCode.isNotBlank() && it.orderCode == event.orderCode) ||
+                        (it.chatId == event.chatId && it.status == OrderEntity.STATUS_CONFIRMED_AWAITING_PAYMENT)
+                }
+                if (linkedOrder != null) {
+                    appContainer.customerOrderStore.updateOrderStatus(linkedOrder.id, OrderEntity.STATUS_PAID)
+                }
+
+                val settings = botSettings.value
+                if (notifyCustomerInBale && settings.botToken.isNotBlank() && event.chatId.isNotBlank()) {
+                    val msg = buildString {
+                        append("✅ پرداخت شما توسط فروشگاه ${settings.shopName} تأیید شد!\n")
+                        if (event.customerCode.isNotBlank()) append("🔖 کد مشتری: ${event.customerCode}\n")
+                        if (event.productTitle.isNotBlank()) append("👜 محصول: ${event.productTitle}\n")
+                        if (event.trackingCode.isNotBlank()) append("🧾 کد پیگیری: ${event.trackingCode}\n")
+                        append("سفارش شما وارد مرحله آماده‌سازی و ارسال شد. سپاس از خرید شما 🌿")
+                    }
+                    baleService.sendMessage(
+                        token = settings.botToken,
+                        chatId = event.chatId,
+                        text = msg,
+                        bypassDedupe = false
+                    ).onSuccess {
+                        crmStore.appendOutgoing(
+                            chatId = event.chatId,
+                            customerName = event.customerName.ifBlank { "مشتری بله" },
+                            customerUsername = "",
+                            text = msg,
+                            replySource = "SELLER_MANUAL"
+                        )
+                    }
+                }
+            }.onSuccess {
+                _isBusyAction.value = false
+                showNotice("رسید تأیید شد و وضعیت به «پرداخت‌شده» تغییر کرد.")
+            }.onFailure { err ->
+                _isBusyAction.value = false
+                showNotice("خطا در تأیید رسید: ${SecretMasker.safeMessage(err)}")
+            }
+        }
+    }
+
+    fun saveCrmMeta(
+        chatId: String,
+        funnelStage: String,
+        hotnessScore: Int,
+        managerNotes: String,
+        birthdayOptIn: Boolean
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                appContainer.financeCrmFollowUpStore.saveManagerNoteAndMeta(
+                    chatId = chatId,
+                    funnelStage = funnelStage,
+                    hotnessScore = hotnessScore,
+                    managerNotes = managerNotes,
+                    birthdayOptIn = birthdayOptIn
+                )
+            }.onSuccess {
+                showNotice("پروفایل CRM، مرحله قیف و یادداشت مدیر ذخیره شد.")
+            }.onFailure { err ->
+                showNotice("خطا در ذخیره پروفایل CRM: ${SecretMasker.safeMessage(err)}")
+            }
+        }
+    }
+
+    fun stopFollowUpManually(chatId: String) {
+        viewModelScope.launch {
+            runCatching {
+                appContainer.followUpEngine.stopManually(chatId)
+            }.onSuccess {
+                showNotice("پیگیری خودکار برای این مشتری متوقف شد.")
+            }.onFailure { err ->
+                showNotice("خطا در توقف پیگیری: ${SecretMasker.safeMessage(err)}")
+            }
+        }
+    }
+
+    fun saveFollowUpSettings(config: FollowUpSettings) {
+        viewModelScope.launch {
+            preferencesRepository.saveFollowUpSettings(config)
+            if (!config.enabled) {
+                com.example.service.FollowUpWorker.cancelPending(appContext)
+            } else {
+                appContainer.followUpEngine.scheduleNextWorkerIfPossible()
+            }
+            if (config.birthdayReminderEnabled) {
+                com.example.service.BirthdayReminderWorker.schedulePeriodic(appContext)
+            } else {
+                com.example.service.BirthdayReminderWorker.cancel(appContext)
+            }
+            val label = if (config.enabled) "فعال (حداکثر ${config.effectiveMaxReminders()} مرحله)" else "غیرفعال"
+            showNotice("تنظیمات پیگیری خودکار و یادآور تولد ذخیره شد: $label")
         }
     }
 }

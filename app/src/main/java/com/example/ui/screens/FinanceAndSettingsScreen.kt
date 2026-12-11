@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CloudSync
@@ -22,7 +23,9 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
@@ -49,6 +52,8 @@ import com.example.R
 import com.example.ai.NeedsDiscoverySettings
 import com.example.ai.TtsConfig
 import com.example.ai.VoiceDispatchLogEntry
+import com.example.crm.FollowUpSettings
+import com.example.data.local.database.entities.FinancialEventEntity
 import com.example.data.model.BotContact
 import com.example.data.model.BotSettings
 import com.example.data.model.CrmCustomerThread
@@ -58,6 +63,8 @@ import com.example.data.model.PaymentStatus
 import com.example.ui.components.AtelierPrimaryButton
 import com.example.ui.components.AtelierSectionHeader
 import com.example.ui.components.AtelierTonalButton
+import com.example.ui.components.FinancialLedgerSection
+import com.example.ui.components.FollowUpSettingsDialog
 import com.example.ui.components.HeroBanner
 import com.example.ui.components.NeedsDiscoverySettingsDialog
 import com.example.ui.components.VoiceSettingsSection
@@ -95,43 +102,62 @@ fun FinanceAndSettingsScreen(
     onRefreshGeminiTtsModels: () -> Unit = {},
     onPreviewTtsVoice: (TtsConfig, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
     onSaveDefaultTtsConfig: (TtsConfig) -> Unit = {},
-    onSaveNeedsDiscoverySettings: (NeedsDiscoverySettings) -> Unit = {}
+    onSaveNeedsDiscoverySettings: (NeedsDiscoverySettings) -> Unit = {},
+    financialEvents: List<FinancialEventEntity> = emptyList(),
+    onChangeFinancialEventStatus: (String, String) -> Unit = { _, _ -> },
+    onApproveReceipt: (FinancialEventEntity) -> Unit = {},
+    onSaveFollowUpSettings: (FollowUpSettings) -> Unit = {}
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
     var showNeedsDiscoveryDialog by rememberSaveable { mutableStateOf(false) }
+    var showFollowUpSettingsDialog by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = selectedSubTab != 0) {
         selectedSubTab = 0
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = selectedSubTab == 0,
-                onClick = { selectedSubTab = 0 },
-                label = { Text("${stringResource(R.string.finance_tab_payments)} (${links.size})") },
-                leadingIcon = { Icon(Icons.Default.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                modifier = Modifier.testTag("finance_subtab_payments")
-            )
-            FilterChip(
-                selected = selectedSubTab == 1,
-                onClick = { selectedSubTab = 1 },
-                label = { Text(stringResource(R.string.finance_tab_settings_backup)) },
-                leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                modifier = Modifier.testTag("finance_subtab_settings")
-            )
-            FilterChip(
-                selected = selectedSubTab == 2,
-                onClick = { selectedSubTab = 2 },
-                label = { Text(stringResource(R.string.finance_tab_voice)) },
-                leadingIcon = { Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                modifier = Modifier.testTag("finance_subtab_voice")
-            )
+            item {
+                FilterChip(
+                    selected = selectedSubTab == 0,
+                    onClick = { selectedSubTab = 0 },
+                    label = { Text("${stringResource(R.string.finance_tab_payments)} (${links.size})") },
+                    leadingIcon = { Icon(Icons.Default.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("finance_subtab_payments")
+                )
+            }
+            item {
+                FilterChip(
+                    selected = selectedSubTab == 3,
+                    onClick = { selectedSubTab = 3 },
+                    label = { Text("رویدادها و رسیدها (${financialEvents.size})") },
+                    leadingIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("finance_subtab_ledger")
+                )
+            }
+            item {
+                FilterChip(
+                    selected = selectedSubTab == 1,
+                    onClick = { selectedSubTab = 1 },
+                    label = { Text(stringResource(R.string.finance_tab_settings_backup)) },
+                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("finance_subtab_settings")
+                )
+            }
+            item {
+                FilterChip(
+                    selected = selectedSubTab == 2,
+                    onClick = { selectedSubTab = 2 },
+                    label = { Text(stringResource(R.string.finance_tab_voice)) },
+                    leadingIcon = { Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("finance_subtab_voice")
+                )
+            }
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -150,6 +176,12 @@ fun FinanceAndSettingsScreen(
                     onSendToBale = onSendToBale,
                     onOpenBotSettings = onOpenBotSettings
                 )
+                3 -> FinancialLedgerSection(
+                    events = financialEvents,
+                    isBusy = isBusy,
+                    onChangeStatus = onChangeFinancialEventStatus,
+                    onApproveReceipt = onApproveReceipt
+                )
                 2 -> VoiceSettingsPanel(
                     settings = settings,
                     dynamicGeminiModels = dynamicGeminiTtsModels,
@@ -166,6 +198,7 @@ fun FinanceAndSettingsScreen(
                     onOpenBotSettings = onOpenBotSettings,
                     onOpenVoiceSettings = { selectedSubTab = 2 },
                     onOpenNeedsDiscoverySettings = { showNeedsDiscoveryDialog = true },
+                    onOpenFollowUpSettings = { showFollowUpSettingsDialog = true },
                     onOpenHtmlExport = onOpenHtmlExport,
                     onExportJsonBackup = onExportJsonBackup,
                     onRestoreJsonBackup = onRestoreJsonBackup,
@@ -183,6 +216,17 @@ fun FinanceAndSettingsScreen(
             onSave = { updated ->
                 onSaveNeedsDiscoverySettings(updated)
                 showNeedsDiscoveryDialog = false
+            }
+        )
+    }
+
+    if (showFollowUpSettingsDialog) {
+        FollowUpSettingsDialog(
+            initial = settings.followUpSettings(),
+            onDismiss = { showFollowUpSettingsDialog = false },
+            onSave = { updated ->
+                onSaveFollowUpSettings(updated)
+                showFollowUpSettingsDialog = false
             }
         )
     }
@@ -255,6 +299,7 @@ private fun SettingsAndBackupPanel(
     onOpenBotSettings: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onOpenNeedsDiscoverySettings: () -> Unit,
+    onOpenFollowUpSettings: () -> Unit,
     onOpenHtmlExport: () -> Unit,
     onExportJsonBackup: () -> Unit,
     onRestoreJsonBackup: () -> Unit,
@@ -350,6 +395,16 @@ private fun SettingsAndBackupPanel(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (ndCfg.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    val fuCfg = settings.followUpSettings()
+                    Text(
+                        text = "پیگیری خودکار مشتری: " + if (fuCfg.enabled) {
+                            "فعال • حداکثر ${fuCfg.effectiveMaxReminders()} یادآوری"
+                        } else {
+                            "غیرفعال"
+                        } + " • یادآور تولد: " + if (fuCfg.birthdayReminderEnabled) "فعال" else "غیرفعال",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (fuCfg.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -372,6 +427,12 @@ private fun SettingsAndBackupPanel(
                         icon = Icons.Default.Psychology,
                         onClick = onOpenNeedsDiscoverySettings,
                         modifier = Modifier.fillMaxWidth().testTag("settings_hub_open_needs_discovery_btn")
+                    )
+                    AtelierTonalButton(
+                        text = "تنظیمات پیگیری خودکار و یادآور تولد",
+                        icon = Icons.Default.ScheduleSend,
+                        onClick = onOpenFollowUpSettings,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_hub_open_followup_btn")
                     )
                     AtelierTonalButton(
                         text = stringResource(R.string.export_html),

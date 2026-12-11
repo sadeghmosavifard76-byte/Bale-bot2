@@ -13,9 +13,14 @@ import com.example.data.local.database.dao.BroadcastLogDao
 import com.example.data.local.database.dao.ChatOrderStateDao
 import com.example.data.local.database.dao.ChatPreferenceDao
 import com.example.data.local.database.dao.ContentDraftDao
+import com.example.data.local.database.dao.CrmCustomerMetaDao
+import com.example.data.local.database.dao.CustomerDao
 import com.example.data.local.database.dao.CustomerNeedProfileDao
+import com.example.data.local.database.dao.FinancialEventDao
+import com.example.data.local.database.dao.FollowUpScheduleDao
 import com.example.data.local.database.dao.LeatherProductDao
 import com.example.data.local.database.dao.MessageTemplateDao
+import com.example.data.local.database.dao.OrderDao
 import com.example.data.local.database.dao.PaymentLinkDao
 import com.example.data.local.database.dao.ProcessedUpdateDao
 import com.example.data.local.database.dao.SavedChatDao
@@ -26,9 +31,14 @@ import com.example.data.local.database.entities.BroadcastLogEntity
 import com.example.data.local.database.entities.ChatOrderStateEntity
 import com.example.data.local.database.entities.ChatPreferenceEntity
 import com.example.data.local.database.entities.ContentDraftEntity
+import com.example.data.local.database.entities.CrmCustomerMetaEntity
+import com.example.data.local.database.entities.CustomerEntity
 import com.example.data.local.database.entities.CustomerNeedProfileEntity
+import com.example.data.local.database.entities.FinancialEventEntity
+import com.example.data.local.database.entities.FollowUpScheduleEntity
 import com.example.data.local.database.entities.LeatherProductEntity
 import com.example.data.local.database.entities.MessageTemplateEntity
+import com.example.data.local.database.entities.OrderEntity
 import com.example.data.local.database.entities.PaymentLinkEntity
 import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.local.database.entities.SavedChatEntity
@@ -47,9 +57,14 @@ import com.example.data.local.database.entities.SavedChatEntity
         ProcessedUpdateEntity::class,
         ChatPreferenceEntity::class,
         ChatOrderStateEntity::class,
-        CustomerNeedProfileEntity::class
+        CustomerNeedProfileEntity::class,
+        CustomerEntity::class,
+        OrderEntity::class,
+        FinancialEventEntity::class,
+        CrmCustomerMetaEntity::class,
+        FollowUpScheduleEntity::class
     ],
-    version = 6,
+    version = 8,
     exportSchema = true
 )
 abstract class CharmYarDatabase : RoomDatabase() {
@@ -66,6 +81,11 @@ abstract class CharmYarDatabase : RoomDatabase() {
     abstract fun chatPreferenceDao(): ChatPreferenceDao
     abstract fun chatOrderStateDao(): ChatOrderStateDao
     abstract fun customerNeedProfileDao(): CustomerNeedProfileDao
+    abstract fun customerDao(): CustomerDao
+    abstract fun orderDao(): OrderDao
+    abstract fun financialEventDao(): FinancialEventDao
+    abstract fun crmCustomerMetaDao(): CrmCustomerMetaDao
+    abstract fun followUpScheduleDao(): FollowUpScheduleDao
 
     companion object {
         const val DB_NAME = "charmyar_crm_room.db"
@@ -438,6 +458,148 @@ abstract class CharmYarDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit lossless migration from v6 to v7 adding `customers` and `orders` tables (Stage 7)
+         * with AES-256-GCM encrypted PII columns and unique readable Customer Codes (`EC-XXXX`).
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `customers` (
+                        `chatId` TEXT NOT NULL,
+                        `customerCode` TEXT NOT NULL,
+                        `fullName` TEXT NOT NULL DEFAULT '',
+                        `baleUsername` TEXT NOT NULL DEFAULT '',
+                        `mobileEncrypted` TEXT NOT NULL DEFAULT '',
+                        `landlineEncrypted` TEXT NOT NULL DEFAULT '',
+                        `primaryAddressEncrypted` TEXT NOT NULL DEFAULT '',
+                        `savedAddressesEncrypted` TEXT NOT NULL DEFAULT '',
+                        `birthDateJalali` TEXT NOT NULL DEFAULT '',
+                        `leatherPreference` TEXT NOT NULL DEFAULT '',
+                        `createdAtEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAtEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`chatId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_customers_customerCode` ON `customers` (`customerCode`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_customers_updatedAtEpochMs` ON `customers` (`updatedAtEpochMs`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `orders` (
+                        `id` TEXT NOT NULL,
+                        `orderCode` TEXT NOT NULL,
+                        `chatId` TEXT NOT NULL,
+                        `customerCode` TEXT NOT NULL,
+                        `customerName` TEXT NOT NULL DEFAULT '',
+                        `mobileEncrypted` TEXT NOT NULL DEFAULT '',
+                        `landlineEncrypted` TEXT NOT NULL DEFAULT '',
+                        `shippingAddressEncrypted` TEXT NOT NULL DEFAULT '',
+                        `productId` TEXT NOT NULL DEFAULT '',
+                        `productTitle` TEXT NOT NULL DEFAULT '',
+                        `selectedColor` TEXT NOT NULL DEFAULT '',
+                        `selectedSize` TEXT NOT NULL DEFAULT '',
+                        `quantity` INTEGER NOT NULL DEFAULT 1,
+                        `unitPriceToman` INTEGER NOT NULL DEFAULT 0,
+                        `totalPriceToman` INTEGER NOT NULL DEFAULT 0,
+                        `paymentGateway` TEXT NOT NULL DEFAULT '',
+                        `trackingCode` TEXT NOT NULL DEFAULT '',
+                        `status` TEXT NOT NULL DEFAULT 'DRAFT_INTAKE',
+                        `deliveryNote` TEXT NOT NULL DEFAULT '',
+                        `createdAtEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAtEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_orders_chatId` ON `orders` (`chatId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_orders_customerCode` ON `orders` (`customerCode`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_orders_status` ON `orders` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_orders_updatedAtEpochMs` ON `orders` (`updatedAtEpochMs`)")
+            }
+        }
+
+        /**
+         * Explicit lossless migration from v7 to v8 adding Stage 8 tables:
+         * `financial_events`, `crm_customer_meta`, and `follow_up_schedules`.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `financial_events` (
+                        `id` TEXT NOT NULL,
+                        `timestampEpochMs` INTEGER NOT NULL,
+                        `chatId` TEXT NOT NULL,
+                        `customerCode` TEXT NOT NULL DEFAULT '',
+                        `customerName` TEXT NOT NULL DEFAULT '',
+                        `orderCode` TEXT NOT NULL DEFAULT '',
+                        `productTitle` TEXT NOT NULL DEFAULT '',
+                        `amountToman` INTEGER NOT NULL DEFAULT 0,
+                        `gatewayType` TEXT NOT NULL DEFAULT '',
+                        `trackingCode` TEXT NOT NULL DEFAULT '',
+                        `eventType` TEXT NOT NULL DEFAULT 'PAYMENT_REQUESTED',
+                        `financeStatus` TEXT NOT NULL DEFAULT 'AWAITING_PAYMENT',
+                        `receiptPhotoUrl` TEXT,
+                        `receiptFileId` TEXT,
+                        `receiptApproved` INTEGER NOT NULL DEFAULT 0,
+                        `note` TEXT NOT NULL DEFAULT '',
+                        `updatedAtEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_financial_events_chatId` ON `financial_events` (`chatId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_financial_events_customerCode` ON `financial_events` (`customerCode`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_financial_events_financeStatus` ON `financial_events` (`financeStatus`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_financial_events_eventType` ON `financial_events` (`eventType`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_financial_events_timestampEpochMs` ON `financial_events` (`timestampEpochMs`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `crm_customer_meta` (
+                        `chatId` TEXT NOT NULL,
+                        `funnelStage` TEXT NOT NULL DEFAULT 'NEW_LEAD',
+                        `hotnessScore` INTEGER NOT NULL DEFAULT 10,
+                        `viewedProductsJson` TEXT NOT NULL DEFAULT '[]',
+                        `managerNotes` TEXT NOT NULL DEFAULT '',
+                        `birthdayOptIn` INTEGER NOT NULL DEFAULT 0,
+                        `lastBirthdayWishJalaliYear` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAtEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`chatId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_crm_customer_meta_funnelStage` ON `crm_customer_meta` (`funnelStage`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_crm_customer_meta_hotnessScore` ON `crm_customer_meta` (`hotnessScore`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_crm_customer_meta_updatedAtEpochMs` ON `crm_customer_meta` (`updatedAtEpochMs`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `follow_up_schedules` (
+                        `chatId` TEXT NOT NULL,
+                        `customerCode` TEXT NOT NULL DEFAULT '',
+                        `customerName` TEXT NOT NULL DEFAULT '',
+                        `status` TEXT NOT NULL DEFAULT 'ACTIVE',
+                        `stepIndex` INTEGER NOT NULL DEFAULT 0,
+                        `sentCount` INTEGER NOT NULL DEFAULT 0,
+                        `lastBotReplyEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        `nextDueEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        `lastSentText` TEXT NOT NULL DEFAULT '',
+                        `previousMessagesJson` TEXT NOT NULL DEFAULT '[]',
+                        `productContext` TEXT NOT NULL DEFAULT '',
+                        `updatedAtEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`chatId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_follow_up_schedules_status` ON `follow_up_schedules` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_follow_up_schedules_nextDueEpochMs` ON `follow_up_schedules` (`nextDueEpochMs`)")
+            }
+        }
+
         @Volatile
         private var instance: CharmYarDatabase? = null
 
@@ -448,7 +610,15 @@ abstract class CharmYarDatabase : RoomDatabase() {
                     CharmYarDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
+                    )
                     .build()
                     .also { instance = it }
             }
