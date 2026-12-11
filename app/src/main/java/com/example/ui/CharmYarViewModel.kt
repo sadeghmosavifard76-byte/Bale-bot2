@@ -9,9 +9,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiRequestConfig
 import com.example.ai.LeatherAiRepository
+import com.example.ai.NeedsDiscoverySettings
+import com.example.ai.TtsCatalog
+import com.example.ai.TtsConfig
+import com.example.ai.VoiceDispatchLogEntry
 import com.example.data.local.BotPreferencesRepository
 import com.example.data.local.CrmStore
 import com.example.data.local.VoiceAudioHelper
+import com.example.data.local.database.entities.CustomerNeedProfileEntity
 import com.example.data.model.AiProvider
 import com.example.data.model.AiTrainingItem
 import com.example.data.model.AutoReplyRule
@@ -175,6 +180,14 @@ class CharmYarViewModel(
             initialValue = BotSettings()
         )
 
+    val customerNeedProfiles: StateFlow<Map<String, CustomerNeedProfileEntity>> =
+        appContainer.customerNeedProfileStore.observeAllAsMap()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyMap()
+            )
+
     val aiTrainingItems: StateFlow<List<AiTrainingItem>> = offlineShopRepository.observeAiKnowledge()
         .stateIn(
             scope = viewModelScope,
@@ -255,6 +268,14 @@ class CharmYarViewModel(
 
     private val _playingAudioKey = MutableStateFlow<String?>(null)
     val playingAudioKey: StateFlow<String?> = _playingAudioKey.asStateFlow()
+
+    val voiceDispatchLogs: StateFlow<List<VoiceDispatchLogEntry>> = appContainer.voiceDispatchLogs
+
+    private val _dynamicGeminiTtsModels = MutableStateFlow<List<String>>(emptyList())
+    val dynamicGeminiTtsModels: StateFlow<List<String>> = _dynamicGeminiTtsModels.asStateFlow()
+
+    private val _isLoadingGeminiTtsModels = MutableStateFlow(false)
+    val isLoadingGeminiTtsModels: StateFlow<Boolean> = _isLoadingGeminiTtsModels.asStateFlow()
 
     private val _customerAnalysisMap = MutableStateFlow<Map<String, String>>(emptyMap())
     val customerAnalysisMap: StateFlow<Map<String, String>> = _customerAnalysisMap.asStateFlow()
@@ -1052,6 +1073,121 @@ class CharmYarViewModel(
         )
     }
 
+    fun refreshGeminiTtsModels(apiKeyOverride: String? = null) {
+        viewModelScope.launch {
+            val effectiveKey = apiKeyOverride?.trim().takeIf { !it.isNullOrBlank() }
+                ?: botSettings.value.geminiApiKey
+            if (effectiveKey.isBlank()) {
+                showNotice("برای دریافت پویا از ListModels، کلید اختصاصی Gemini را در تنظیمات وارد کنید.")
+                return@launch
+            }
+            _isLoadingGeminiTtsModels.value = true
+            val res = aiRepository.fetchAvailableGeminiTtsModels(effectiveKey)
+            _isLoadingGeminiTtsModels.value = false
+            res.onSuccess { models ->
+                _dynamicGeminiTtsModels.value = models
+                if (models.isNotEmpty()) {
+                    showNotice("${models.size} مدل صوتی Gemini از ListModels دریافت شد.")
+                } else {
+                    showNotice("مدل صوتی جدیدی غیر از فهرست پیش‌فرض در ListModels یافت نشد.")
+                }
+            }.onFailure { err ->
+                showNotice(SecretMasker.safeMessage(err, "خطا در دریافت مدل‌های صوتی Gemini"))
+            }
+        }
+    }
+
+    fun previewTtsVoice(
+        draftTts: TtsConfig,
+        geminiKeyOverride: String = "",
+        gapGptKeyOverride: String = "",
+        gapGptBaseUrlOverride: String = "",
+        onStatus: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val previewKey = "tts_preview"
+            if (_playingAudioKey.value == previewKey) {
+                voiceAudioHelper.stopPlayback()
+                _playingAudioKey.value = null
+            }
+            val currentSettings = botSettings.value
+            val strictDraft = draftTts.copy(allowFallback = false)
+            val previewAiConfig = AiRequestConfig.fromSettings(currentSettings).copy(
+                customGeminiApiKey = geminiKeyOverride.trim().ifBlank { currentSettings.geminiApiKey },
+                gapGptApiKey = gapGptKeyOverride.trim().ifBlank { currentSettings.gapGptApiKey },
+                gapGptBaseUrl = gapGptBaseUrlOverride.trim().ifBlank { currentSettings.gapGptBaseUrl },
+                ttsConfig = strictDraft
+            )
+
+            onStatus(false, "در حال تولید پیش‌نمایش با گوینده ${strictDraft.effectiveVoiceName()}…")
+            val synthRes = voiceAudioHelper.synthesizePersianSpeechToFile(
+                text = TtsCatalog.PREVIEW_SENTENCE_FA,
+                cloudSynthesizer = { cleanText ->
+                    aiRepository.synthesizePersianSpeech(
+                        text = cleanText,
+                        aiConfig = previewAiConfig,
+                        ttsOverride = strictDraft
+                    )
+                },
+                allowDeviceTtsFallback = false
+            )
+            val synthFile = synthRes.getOrNull()
+            if (synthFile == null) {
+                val errMsg = SecretMasker.safeMessage(
+                    synthRes.exceptionOrNull(),
+                    "تولید پیش‌نمایش صوتی ناموفق بود."
+                )
+                appContainer.recordVoiceDispatch(
+                    VoiceDispatchLogEntry(
+                        provider = strictDraft.provider.name,
+                        model = strictDraft.effectiveModel(),
+                        voiceName = strictDraft.effectiveVoiceName(),
+                        format = "none",
+                        success = false,
+                        detailFa = "خطا در پیش‌نمایش صدا: $errMsg"
+                    )
+                )
+                onStatus(false, errMsg)
+                return@launch
+            }
+
+            Log.i(
+                "VoiceDispatch",
+                "preview | provider=${synthFile.provider.name} | model=${synthFile.model} | voiceName=${synthFile.voiceName} | format=${synthFile.format}"
+            )
+            appContainer.recordVoiceDispatch(
+                VoiceDispatchLogEntry(
+                    provider = synthFile.provider.name,
+                    model = synthFile.model,
+                    voiceName = synthFile.voiceName,
+                    format = synthFile.format,
+                    success = true,
+                    detailFa = "پیش‌نمایش موفق صدا (${synthFile.format})"
+                )
+            )
+            _playingAudioKey.value = previewKey
+            onStatus(true, "در حال پخش: ${synthFile.voiceName} (${synthFile.model} • ${synthFile.format})")
+            voiceAudioHelper.playUrlOrFile(
+                source = synthFile.file.absolutePath,
+                onComplete = {
+                    if (_playingAudioKey.value == previewKey) _playingAudioKey.value = null
+                    onStatus(true, "پخش پیش‌نمایش با گوینده ${synthFile.voiceName} کامل شد.")
+                },
+                onError = { err ->
+                    if (_playingAudioKey.value == previewKey) _playingAudioKey.value = null
+                    onStatus(false, err)
+                }
+            )
+        }
+    }
+
+    fun saveDefaultTtsConfig(config: TtsConfig) {
+        viewModelScope.launch {
+            preferencesRepository.saveTtsConfig(config)
+            showNotice("گوینده «${config.effectiveVoiceName()}» (${config.effectiveModel()}) به‌عنوان گوینده پیش‌فرض ذخیره شد.")
+        }
+    }
+
     fun speakAiText(text: String) {
         viewModelScope.launch {
             val key = "tts_${text.hashCode()}"
@@ -1061,17 +1197,19 @@ class CharmYarViewModel(
                 return@launch
             }
             _playingAudioKey.value = key
-            val aiConfig = com.example.ai.AiRequestConfig.fromSettings(botSettings.value)
+            val settings = botSettings.value
+            val aiConfig = AiRequestConfig.fromSettings(settings)
             val synthRes = voiceAudioHelper.synthesizePersianSpeechToFile(
                 text = text,
                 cloudSynthesizer = { cleanText ->
                     aiRepository.synthesizePersianSpeech(cleanText, aiConfig)
-                }
+                },
+                allowDeviceTtsFallback = false
             )
-            val audioFile = synthRes.getOrNull()
-            if (audioFile != null) {
+            val synthFile = synthRes.getOrNull()
+            if (synthFile != null) {
                 voiceAudioHelper.playUrlOrFile(
-                    source = audioFile.absolutePath,
+                    source = synthFile.file.absolutePath,
                     onComplete = {
                         if (_playingAudioKey.value == key) _playingAudioKey.value = null
                     },
@@ -1083,19 +1221,21 @@ class CharmYarViewModel(
                 return@launch
             }
 
-            val ok = voiceAudioHelper.speakShortAdvice(text) {
-                if (_playingAudioKey.value == key) {
-                    _playingAudioKey.value = null
+            if (settings.ttsAllowFallback) {
+                val ok = voiceAudioHelper.speakShortAdvice(text) {
+                    if (_playingAudioKey.value == key) {
+                        _playingAudioKey.value = null
+                    }
                 }
+                if (ok) return@launch
             }
-            if (!ok) {
-                _playingAudioKey.value = null
-                val reason = SecretMasker.safeMessage(
-                    synthRes.exceptionOrNull(),
-                    "تبدیل متن فارسی به صوت ناموفق بود. ارائه‌دهنده هوش مصنوعی (مثل GapGPT یا کلید Gemini) را در تنظیمات بررسی کنید."
-                )
-                showNotice(reason)
-            }
+
+            _playingAudioKey.value = null
+            val reason = SecretMasker.safeMessage(
+                synthRes.exceptionOrNull(),
+                "تبدیل متن فارسی به صوت ناموفق بود. تنظیمات بخش «صدا و گوینده» را بررسی کنید."
+            )
+            showNotice(reason)
         }
     }
 
@@ -1113,43 +1253,83 @@ class CharmYarViewModel(
                 return@launch
             }
             _isBusyAction.value = true
-            val aiConfig = com.example.ai.AiRequestConfig.fromSettings(settings)
+            val aiConfig = AiRequestConfig.fromSettings(settings)
+            val ttsCfg = TtsConfig.fromSettings(settings)
             val synthRes = voiceAudioHelper.synthesizePersianSpeechToFile(
                 text = text,
                 cloudSynthesizer = { cleanText ->
                     aiRepository.synthesizePersianSpeech(cleanText, aiConfig)
-                }
+                },
+                allowDeviceTtsFallback = false
             )
-            val audioFile = synthRes.getOrNull()
-            if (audioFile == null) {
+            val synthFile = synthRes.getOrNull()
+            if (synthFile == null) {
                 _isBusyAction.value = false
-                showNotice(
-                    SecretMasker.safeMessage(
-                        synthRes.exceptionOrNull(),
-                        "تبدیل متن فارسی به فایل صوتی ناموفق بود؛ تنظیمات ارائه‌دهنده AI را بررسی کنید."
+                val errMsg = SecretMasker.safeMessage(
+                    synthRes.exceptionOrNull(),
+                    "تبدیل متن فارسی به فایل صوتی ناموفق بود؛ تنظیمات بخش «صدا و گوینده» را بررسی کنید."
+                )
+                Log.w(
+                    "VoiceDispatch",
+                    "manual_send | provider=${ttsCfg.provider.name} | model=${ttsCfg.effectiveModel()} | voiceName=${ttsCfg.effectiveVoiceName()} | status=ERROR | $errMsg"
+                )
+                appContainer.recordVoiceDispatch(
+                    VoiceDispatchLogEntry(
+                        provider = ttsCfg.provider.name,
+                        model = ttsCfg.effectiveModel(),
+                        voiceName = ttsCfg.effectiveVoiceName(),
+                        format = "none",
+                        success = false,
+                        detailFa = "خطا در ارسال دستی ویس: $errMsg"
                     )
                 )
+                showNotice(errMsg)
                 return@launch
             }
             val res = baleService.sendVoiceFile(
                 token = token,
                 chatId = chatId,
-                audioFile = audioFile,
+                audioFile = synthFile.file,
                 caption = text.take(280)
             )
             _isBusyAction.value = false
             res.onSuccess {
+                Log.i(
+                    "VoiceDispatch",
+                    "manual_send | provider=${synthFile.provider.name} | model=${synthFile.model} | voiceName=${synthFile.voiceName} | format=${synthFile.format} | chunks=${synthFile.chunkCount}"
+                )
+                appContainer.recordVoiceDispatch(
+                    VoiceDispatchLogEntry(
+                        provider = synthFile.provider.name,
+                        model = synthFile.model,
+                        voiceName = synthFile.voiceName,
+                        format = synthFile.format,
+                        success = true,
+                        detailFa = "ارسال دستی موفق ویس (${synthFile.chunkCount} بخش)"
+                    )
+                )
                 crmStore.appendOutgoing(
                     chatId = chatId,
                     customerName = customerName,
                     customerUsername = customerUsername,
                     text = "🎙 $text",
                     replySource = "VOICE",
-                    voiceFilePath = audioFile.absolutePath
+                    voiceFilePath = synthFile.file.absolutePath
                 )
-                showNotice("مشاوره صوتی فارسی در بله برای مشتری ارسال شد.")
-            }.onFailure {
-                showNotice("خطا در ارسال صوت به بله: ${SecretMasker.safeMessage(it)}")
+                showNotice("مشاوره صوتی فارسی با گوینده ${synthFile.voiceName} در بله ارسال شد.")
+            }.onFailure { err ->
+                val sendErr = SecretMasker.safeMessage(err)
+                appContainer.recordVoiceDispatch(
+                    VoiceDispatchLogEntry(
+                        provider = synthFile.provider.name,
+                        model = synthFile.model,
+                        voiceName = synthFile.voiceName,
+                        format = synthFile.format,
+                        success = false,
+                        detailFa = "خطا در ارسال ویس به بله: $sendErr"
+                    )
+                )
+                showNotice("خطا در ارسال صوت به بله: $sendErr")
             }
         }
     }
@@ -1467,10 +1647,19 @@ class CharmYarViewModel(
     }
 
     // --- Bot Settings & Bale Management ---
-    fun saveBotSettings(settings: BotSettings, verifyWithBale: Boolean) {
+    fun saveBotSettings(
+        settings: BotSettings,
+        verifyWithBale: Boolean,
+        explicitlyClearedSecrets: Set<String> = emptySet()
+    ) {
         viewModelScope.launch {
-            val sanitizedSettings = if (settings.botToken.isNotBlank()) {
-                when (val check = BaleTokenValidator.validate(settings.botToken)) {
+            val effectiveBotToken = when {
+                com.example.data.local.SecretStore.KEY_BOT_TOKEN in explicitlyClearedSecrets -> ""
+                settings.botToken.isNotBlank() -> settings.botToken
+                else -> botSettings.value.botToken
+            }
+            val sanitizedSettings = if (effectiveBotToken.isNotBlank()) {
+                when (val check = BaleTokenValidator.validate(effectiveBotToken)) {
                     is TokenValidationResult.Invalid -> {
                         showNotice(check.reasonFa)
                         return@launch
@@ -1478,9 +1667,9 @@ class CharmYarViewModel(
                     is TokenValidationResult.Valid -> settings.copy(botToken = check.sanitizedToken)
                 }
             } else {
-                settings
+                settings.copy(botToken = "")
             }
-            preferencesRepository.saveSettings(sanitizedSettings)
+            preferencesRepository.saveSettings(sanitizedSettings, explicitlyClearedSecrets)
             if (verifyWithBale && sanitizedSettings.botToken.isNotBlank()) {
                 _isBusyAction.value = true
                 baleService.getMe(sanitizedSettings.botToken)
@@ -1489,7 +1678,8 @@ class CharmYarViewModel(
                             sanitizedSettings.copy(
                                 botUsername = "@${profile.username}",
                                 botDisplayName = profile.firstName
-                            )
+                            ),
+                            explicitlyClearedSecrets
                         )
                         showNotice("اتصال به ربات بله @${profile.username} تأیید شد!")
                     }
@@ -1500,6 +1690,57 @@ class CharmYarViewModel(
             } else {
                 showNotice("تنظیمات ربات، مدل هوش مصنوعی و درگاه‌ها ذخیره شد.")
             }
+        }
+    }
+
+    fun testGatewayLink(rawUrl: String, onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val normalized = com.example.finance.PaymentUrlNormalizer.normalize(rawUrl)
+            if (normalized == null) {
+                onResult(false, "فرمت لینک نامعتبر است (مثال: zarinp.al/yourshop).")
+                return@launch
+            }
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val client = okhttp3.OkHttpClient.Builder()
+                        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                        .followRedirects(true)
+                        .build()
+                    val headReq = okhttp3.Request.Builder()
+                        .url(normalized)
+                        .head()
+                        .header("User-Agent", "CharmYarBot/1.0")
+                        .build()
+                    client.newCall(headReq).execute().use { resp ->
+                        if (resp.code == 405 || resp.code == 403 || resp.code == 501) {
+                            val getReq = okhttp3.Request.Builder()
+                                .url(normalized)
+                                .get()
+                                .header("User-Agent", "CharmYarBot/1.0")
+                                .build()
+                            client.newCall(getReq).execute().use { getResp ->
+                                val ok = getResp.code in 200..399
+                                ok to if (ok) {
+                                    "لینک معتبر و در دسترس است (کد ${getResp.code}) — $normalized"
+                                } else {
+                                    "پاسخ غیرمنتظره از سرور درگاه (کد ${getResp.code})"
+                                }
+                            }
+                        } else {
+                            val ok = resp.code in 200..399
+                            ok to if (ok) {
+                                "لینک معتبر و در دسترس است (کد ${resp.code}) — $normalized"
+                            } else {
+                                "پاسخ غیرمنتظره از سرور درگاه (کد ${resp.code})"
+                            }
+                        }
+                    }
+                }.getOrElse { err ->
+                    false to "خطا در بررسی لینک: ${SecretMasker.safeMessage(err, "عدم دسترسی به سرور درگاه")}"
+                }
+            }
+            onResult(result.first, result.second)
         }
     }
 
@@ -2093,6 +2334,48 @@ class CharmYarViewModel(
             } finally {
                 _isBusyAction.value = false
             }
+        }
+    }
+
+    // --- Stage 6: Customer Needs Discovery CRM Edit & Settings ---
+    fun saveManualCustomerNeedProfile(
+        chatId: String,
+        recipient: String,
+        consumerGender: String,
+        ageGroup: String,
+        productType: String,
+        usage: String,
+        priority: String,
+        colorAndMatching: String,
+        sizeAndFootWidth: String,
+        carrySize: String,
+        budget: String,
+        neededBy: String
+    ) {
+        viewModelScope.launch {
+            appContainer.customerNeedProfileStore.saveManualCrmEdit(
+                chatId = chatId,
+                recipient = recipient,
+                consumerGender = consumerGender,
+                ageGroup = ageGroup,
+                productType = productType,
+                usage = usage,
+                priority = priority,
+                colorAndMatching = colorAndMatching,
+                sizeAndFootWidth = sizeAndFootWidth,
+                carrySize = carrySize,
+                budget = budget,
+                neededBy = neededBy
+            )
+            showNotice("پروفایل نیازسنجی مشتری در CRM ذخیره شد.")
+        }
+    }
+
+    fun saveNeedsDiscoverySettings(config: NeedsDiscoverySettings) {
+        viewModelScope.launch {
+            preferencesRepository.saveNeedsDiscoverySettings(config)
+            val statusLabel = if (config.enabled) "فعال (حداکثر ${config.effectiveMaxQuestions()} سؤال)" else "غیرفعال"
+            showNotice("تنظیمات نیازسنجی مشتری ذخیره شد: $statusLabel")
         }
     }
 }

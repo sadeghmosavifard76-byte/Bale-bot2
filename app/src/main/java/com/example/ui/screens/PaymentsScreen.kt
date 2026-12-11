@@ -82,6 +82,7 @@ import com.example.finance.PaymentStrategyRegistry
 import com.example.finance.TrackingCodeGenerator
 import com.example.ui.components.AtelierBannerHeader
 import com.example.ui.components.AtelierMetricTile
+import com.example.ui.components.BalePaymentMenuLivePreview
 import com.example.ui.components.leatherStitchBorder
 import com.example.ui.theme.MonoCodeTextStyle
 import com.example.util.SecretMasker
@@ -98,7 +99,8 @@ fun PaymentsScreen(
     onMarkStatus: (String, PaymentStatus) -> Unit,
     onAdvanceOrderStatus: (PaymentLink, PaymentStatus, String) -> Unit,
     onDeleteLink: (String) -> Unit,
-    onSendToBale: (PaymentLink) -> Unit
+    onSendToBale: (PaymentLink) -> Unit,
+    onOpenBotSettings: (() -> Unit)? = null
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedStatus by remember { mutableStateOf<PaymentStatus?>(null) }
@@ -325,6 +327,15 @@ fun PaymentsScreen(
                         onDelete = { onDeleteLink(link.id) }
                     )
                 }
+            }
+
+            // Live preview of the exact payment menu customers see in Bale
+            item {
+                BalePaymentMenuLivePreview(
+                    settings = settings,
+                    paymentLinks = links,
+                    onOpenSettings = onOpenBotSettings
+                )
             }
         }
 

@@ -6,30 +6,39 @@ import android.net.Uri
 import com.example.ai.AiRequestConfig
 import com.example.ai.ChannelProductAiExtractor
 import com.example.ai.LeatherAiRepository
+import com.example.ai.VoiceDispatchLogEntry
 import com.example.data.local.BotPreferencesRepository
+import com.example.data.local.ChatOrderStateStore
+import com.example.data.local.ChatVoicePreferenceStore
 import com.example.data.local.CrmStore
+import com.example.data.local.CustomerNeedProfileStore
 import com.example.data.local.PendingChannelProductStore
 import com.example.data.local.SecretStore
 import com.example.data.local.VoiceAudioHelper
 import com.example.data.local.database.CharmYarDatabase
+import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.model.AutoReplyRule
 import com.example.data.model.BaleChannelPost
 import com.example.data.model.BotSettings
 import com.example.data.model.IncomingBaleMessage
 import com.example.data.model.LeatherProduct
 import com.example.data.remote.BaleBotService
+import com.example.data.remote.OutboundGuard
 import com.example.data.repository.OfflineFirstShopRepository
 import com.example.data.repository.ShopDataSource
 import com.example.data.repository.ShopRepository
 import com.example.service.BaleAutoResponderEngine
 import com.example.util.BackupManager
+import com.example.util.SecretMasker
 import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.Collections
 
 data class BaleSyncResult(
     val processedMessages: List<IncomingBaleMessage>,
@@ -59,8 +68,12 @@ class AppContainer(context: Context) {
         BotPreferencesRepository(appContext, secretStore)
     }
 
+    val outboundGuard: OutboundGuard by lazy {
+        OutboundGuard()
+    }
+
     val baleService: BaleBotService by lazy {
-        BaleBotService()
+        BaleBotService(outboundGuard = outboundGuard)
     }
 
     val aiRepository: LeatherAiRepository by lazy {
@@ -124,6 +137,25 @@ class AppContainer(context: Context) {
 
     fun activeShopRepository(): ShopDataSource = offlineFirstShopRepository
 
+    private val _voiceDispatchLogs = MutableStateFlow<List<VoiceDispatchLogEntry>>(emptyList())
+    val voiceDispatchLogs: StateFlow<List<VoiceDispatchLogEntry>> = _voiceDispatchLogs.asStateFlow()
+
+    fun recordVoiceDispatch(entry: VoiceDispatchLogEntry) {
+        _voiceDispatchLogs.value = (listOf(entry) + _voiceDispatchLogs.value).take(30)
+    }
+
+    val chatVoicePreferenceStore: ChatVoicePreferenceStore by lazy {
+        ChatVoicePreferenceStore(database.chatPreferenceDao())
+    }
+
+    val chatOrderStateStore: ChatOrderStateStore by lazy {
+        ChatOrderStateStore(database.chatOrderStateDao())
+    }
+
+    val customerNeedProfileStore: CustomerNeedProfileStore by lazy {
+        CustomerNeedProfileStore(database.customerNeedProfileDao())
+    }
+
     val autoResponderEngine: BaleAutoResponderEngine by lazy {
         BaleAutoResponderEngine(
             baleService = baleService,
@@ -131,7 +163,11 @@ class AppContainer(context: Context) {
             shopRepositoryProvider = { offlineFirstShopRepository },
             crmStore = crmStore,
             voiceAudioHelper = voiceAudioHelper,
-            appContext = appContext
+            appContext = appContext,
+            onVoiceLog = ::recordVoiceDispatch,
+            chatVoicePreferenceStore = chatVoicePreferenceStore,
+            chatOrderStateStore = chatOrderStateStore,
+            customerNeedProfileStore = customerNeedProfileStore
         )
     }
 
@@ -141,11 +177,45 @@ class AppContainer(context: Context) {
         val queuedAtMs: Long = System.currentTimeMillis()
     )
 
+    private data class PendingVoiceRetry(
+        val updateId: Long,
+        val chatId: String,
+        val senderName: String,
+        val senderUsername: String,
+        val voiceScript: String,
+        val attempts: Int = 1,
+        val queuedAtMs: Long = System.currentTimeMillis()
+    )
+
     private val syncMutex = Mutex()
-    private val processedUpdateIds: MutableSet<Long> = Collections.synchronizedSet(HashSet())
     private val pendingAutoReplyRetries = LinkedHashMap<Long, PendingAutoReplyRetry>()
+    private val pendingVoiceRetries = LinkedHashMap<Long, PendingVoiceRetry>()
     @Volatile
     private var lastUpdateOffset: Long? = null
+
+    private suspend fun tryClaimUpdate(
+        updateId: Long,
+        callbackId: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val dao = database.processedUpdateDao()
+        if (dao.existsByUpdateId(updateId)) return false
+        val cleanCallbackId = callbackId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanCallbackId != null && dao.existsByCallbackId(cleanCallbackId)) return false
+        val insertedRowId = dao.insertIgnore(
+            ProcessedUpdateEntity(
+                updateId = updateId,
+                callbackId = cleanCallbackId,
+                processedAtEpochMs = nowMs
+            )
+        )
+        return insertedRowId != -1L
+    }
+
+    companion object {
+        private const val PROCESSED_UPDATE_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val RETRY_EXPIRY_MS = 15L * 60_000L
+    }
 
     /**
      * Single deduplicated Bale polling entry-point shared between BalePollingService and CharmYarViewModel.
@@ -192,14 +262,20 @@ class AppContainer(context: Context) {
             preferencesRepository.saveBaleOffset(batch.nextOffset)
         }
 
-        // Prune expired retry entries (> 15 minutes old)
+        // Prune processed updates older than 7 days and expired retry entries (> 15 minutes old)
         val nowMs = System.currentTimeMillis()
+        runCatching {
+            database.processedUpdateDao().pruneOlderThan(nowMs - PROCESSED_UPDATE_RETENTION_MS)
+        }
         pendingAutoReplyRetries.entries.removeAll { (_, entry) ->
-            nowMs - entry.queuedAtMs > 15 * 60_000L
+            nowMs - entry.queuedAtMs > RETRY_EXPIRY_MS
+        }
+        pendingVoiceRetries.entries.removeAll { (_, entry) ->
+            nowMs - entry.queuedAtMs > RETRY_EXPIRY_MS
         }
 
         if (updates.isEmpty() && callbacks.isEmpty() && channelPosts.isEmpty() &&
-            (!autoRespondMatches || pendingAutoReplyRetries.isEmpty())
+            (!autoRespondMatches || (pendingAutoReplyRetries.isEmpty() && pendingVoiceRetries.isEmpty()))
         ) {
             return Result.success(
                 BaleSyncResult(
@@ -221,6 +297,9 @@ class AppContainer(context: Context) {
         val training = runCatching {
             offlineFirstShopRepository.observeAiKnowledge().firstOrNull().orEmpty()
         }.getOrDefault(emptyList())
+        val paymentLinks = runCatching {
+            offlineFirstShopRepository.observePaymentLinks().firstOrNull().orEmpty()
+        }.getOrDefault(emptyList())
 
         var ruleReplies = 0
         var aiReplies = 0
@@ -229,8 +308,9 @@ class AppContainer(context: Context) {
         val processed = mutableListOf<IncomingBaleMessage>()
 
         for (cb in callbacks) {
-            if (processedUpdateIds.add(cb.updateId) && autoRespondMatches) {
-                val handled = autoResponderEngine.handleCallbackQuery(cb, settings, products)
+            if (!tryClaimUpdate(updateId = cb.updateId, callbackId = cb.id, nowMs = nowMs)) continue
+            if (autoRespondMatches) {
+                val handled = autoResponderEngine.handleCallbackQuery(cb, settings, products, paymentLinks)
                 if (handled) ruleReplies++
             }
         }
@@ -238,7 +318,7 @@ class AppContainer(context: Context) {
         if (settings.autoImportChannelProductsEnabled && channelPosts.isNotEmpty()) {
             val configuredChannels = settings.sourceChannelList()
             for (post in channelPosts.sortedBy { it.updateId }) {
-                if (!processedUpdateIds.add(post.updateId)) continue
+                if (!tryClaimUpdate(updateId = post.updateId, callbackId = null, nowMs = nowMs)) continue
                 val matches = if (configuredChannels.isEmpty()) {
                     true
                 } else {
@@ -251,7 +331,33 @@ class AppContainer(context: Context) {
             }
         }
 
-        // First retry any recent incoming message whose previous auto-reply failed transiently
+        // Retry voice-only failures (text was already sent — NEVER re-send text!)
+        if (autoRespondMatches && pendingVoiceRetries.isNotEmpty()) {
+            val voiceSnapshot = pendingVoiceRetries.values.toList()
+            for (voiceEntry in voiceSnapshot) {
+                val voiceRes = autoResponderEngine.retryPendingVoiceReply(
+                    chatId = voiceEntry.chatId,
+                    senderName = voiceEntry.senderName,
+                    senderUsername = voiceEntry.senderUsername,
+                    voiceScript = voiceEntry.voiceScript,
+                    settings = settings
+                )
+                if (voiceRes.isSuccess) {
+                    pendingVoiceRetries.remove(voiceEntry.updateId)
+                } else {
+                    lastAiErr = SecretMasker.safeMessage(voiceRes.exceptionOrNull(), "خطا در ارسال ویس")
+                    if (voiceEntry.attempts >= 2) {
+                        pendingVoiceRetries.remove(voiceEntry.updateId)
+                    } else {
+                        pendingVoiceRetries[voiceEntry.updateId] = voiceEntry.copy(
+                            attempts = voiceEntry.attempts + 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Retry recent incoming messages whose text reply was NOT sent yet
         if (autoRespondMatches && pendingAutoReplyRetries.isNotEmpty()) {
             val retrySnapshot = pendingAutoReplyRetries.values.toList()
             for (retryEntry in retrySnapshot) {
@@ -270,12 +376,28 @@ class AppContainer(context: Context) {
                     rules = rules,
                     products = products,
                     trainingItems = training,
-                    autoRespondEnabled = true
+                    autoRespondEnabled = true,
+                    paymentLinks = paymentLinks
                 )
-                if (outcome.repliedByRule || outcome.repliedByAi) {
+                val textDelivered = outcome.textSent || outcome.repliedByRule || outcome.repliedByAi
+                if (textDelivered) {
                     if (outcome.repliedByRule) ruleReplies++
                     if (outcome.repliedByAi) aiReplies++
                     pendingAutoReplyRetries.remove(incoming.updateId)
+                    if (!outcome.voiceErrorNote.isNullOrBlank()) {
+                        lastAiErr = outcome.voiceErrorNote
+                        if (!outcome.pendingVoiceScript.isNullOrBlank() && pendingVoiceRetries.size < 10) {
+                            pendingVoiceRetries[incoming.updateId] = PendingVoiceRetry(
+                                updateId = incoming.updateId,
+                                chatId = incoming.chatId,
+                                senderName = incoming.senderName,
+                                senderUsername = incoming.senderUsername,
+                                voiceScript = outcome.pendingVoiceScript,
+                                attempts = 1,
+                                queuedAtMs = nowMs
+                            )
+                        }
+                    }
                     processed.add(outcome.updatedMessage)
                     crmStore.upsertMessages(listOf(outcome.updatedMessage))
                 } else {
@@ -292,20 +414,40 @@ class AppContainer(context: Context) {
         }
 
         for (incoming in updates.sortedBy { it.updateId }) {
-            val isFresh = processedUpdateIds.add(incoming.updateId)
+            val isFresh = tryClaimUpdate(updateId = incoming.updateId, callbackId = null, nowMs = nowMs)
+            if (!isFresh) continue
             crmStore.upsertMessages(listOf(incoming))
-            if (isFresh && autoRespondMatches) {
+            if (autoRespondMatches) {
                 val outcome = autoResponderEngine.handleIncomingMessage(
                     incoming = incoming,
                     settings = settings,
                     rules = rules,
                     products = products,
                     trainingItems = training,
-                    autoRespondEnabled = true
+                    autoRespondEnabled = true,
+                    paymentLinks = paymentLinks
                 )
                 if (outcome.repliedByRule) ruleReplies++
                 if (outcome.repliedByAi) aiReplies++
-                if (outcome.errorNote != null) {
+                val textDelivered = outcome.textSent || outcome.repliedByRule || outcome.repliedByAi
+                if (textDelivered) {
+                    // Text was delivered: NEVER enqueue for full text retry.
+                    // If voice failed, enqueue ONLY the voice note for retry.
+                    if (!outcome.voiceErrorNote.isNullOrBlank()) {
+                        lastAiErr = outcome.voiceErrorNote
+                        if (!outcome.pendingVoiceScript.isNullOrBlank() && pendingVoiceRetries.size < 10) {
+                            pendingVoiceRetries[incoming.updateId] = PendingVoiceRetry(
+                                updateId = incoming.updateId,
+                                chatId = incoming.chatId,
+                                senderName = incoming.senderName,
+                                senderUsername = incoming.senderUsername,
+                                voiceScript = outcome.pendingVoiceScript,
+                                attempts = 1,
+                                queuedAtMs = nowMs
+                            )
+                        }
+                    }
+                } else if (outcome.errorNote != null) {
                     lastAiErr = outcome.errorNote
                     if (pendingAutoReplyRetries.size < 10) {
                         pendingAutoReplyRetries[incoming.updateId] = PendingAutoReplyRetry(

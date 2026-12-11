@@ -232,9 +232,17 @@ data class BotSettings(
     val idpayApiKey: String = "",
     val zarinpalManualUrl: String = "",
     val idpayManualUrl: String = "",
+    val baleWalletEnabled: Boolean = true,
+    val snappPayEnabled: Boolean = true,
+    val torobPayEnabled: Boolean = true,
+    val digiPayEnabled: Boolean = true,
+    val zarinpalEnabled: Boolean = true,
+    val idpayEnabled: Boolean = true,
+    val customLinkEnabled: Boolean = true,
+    val cardToCardEnabled: Boolean = true,
     val welcomeMessage: String = "سلام! به فروشگاه محصولات چرم طبیعی خوش آمدید. برای دریافت کاتالوگ، مشاوره سایز یا لینک پرداخت پیام بدهید.",
     val aiAutoAssistEnabled: Boolean = true,
-    val autoVoiceReplyEnabled: Boolean = false,
+    val autoVoiceReplyEnabled: Boolean = true,
     val liveAutoPollingEnabled: Boolean = false,
     val customRulesEnabled: Boolean = true,
     val smartCatalogPhotoReplyEnabled: Boolean = true,
@@ -247,16 +255,36 @@ data class BotSettings(
     val autoImportChannelProductsEnabled: Boolean = true,
     val geminiApiKey: String = "",
     val aiPrimaryModel: String = "gemini-4-hydrogen",
+    val aiThinkingLevel: String = com.example.ai.AiThinkingLevel.MEDIUM.name,
     val aiProvider: String = AiProvider.FIREBASE_GEMINI.name,
     val gapGptApiKey: String = "",
     val gapGptBaseUrl: String = DEFAULT_GAPGPT_BASE_URL,
     val gapGptModel: String = DEFAULT_GAPGPT_MODEL,
+    val ttsProvider: String = com.example.ai.TtsProvider.FIREBASE_GEMINI.name,
+    val ttsModel: String = com.example.ai.TtsCatalog.DEFAULT_GEMINI_TTS_MODEL,
+    val ttsVoiceName: String = com.example.ai.TtsCatalog.DEFAULT_GEMINI_VOICE,
+    val ttsStyleInstruction: String = com.example.ai.TtsCatalog.DEFAULT_STYLE_INSTRUCTION,
+    val ttsSpeed: Float = com.example.ai.TtsCatalog.DEFAULT_SPEED,
+    val ttsAllowFallback: Boolean = false,
+    val needsDiscoveryEnabled: Boolean = true,
+    val needsDiscoveryMaxQuestions: Int = com.example.ai.NeedsDiscoverySettings.DEFAULT_MAX_QUESTIONS,
+    val needsDiscoveryQuestionsJson: String = "",
     val broadcastRateLimitMs: Long = 500L
 ) {
     val isConfigured: Boolean
         get() = botToken.isNotBlank()
 
     fun aiProviderEnum(): AiProvider = AiProvider.fromRaw(aiProvider)
+
+    fun aiThinkingLevelEnum(): com.example.ai.AiThinkingLevel =
+        com.example.ai.AiThinkingLevel.fromRaw(aiThinkingLevel)
+
+    fun ttsProviderEnum(): com.example.ai.TtsProvider = com.example.ai.TtsProvider.fromRaw(ttsProvider)
+
+    fun ttsConfig(): com.example.ai.TtsConfig = com.example.ai.TtsConfig.fromSettings(this)
+
+    fun needsDiscoverySettings(): com.example.ai.NeedsDiscoverySettings =
+        com.example.ai.NeedsDiscoverySettings.fromSettings(this)
 
     fun activeAiModelLabel(): String = when (aiProviderEnum()) {
         AiProvider.FIREBASE_GEMINI -> aiPrimaryModel.ifBlank { AiProvider.FIREBASE_GEMINI.defaultModel }

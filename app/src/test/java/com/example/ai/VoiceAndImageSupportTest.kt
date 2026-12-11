@@ -129,7 +129,13 @@ class VoiceAndImageSupportTest {
                 provider = AiProvider.GAPGPT,
                 gapGptApiKey = "sk-test-1234567890",
                 gapGptBaseUrl = server.url("/v1").toString().removeSuffix("/"),
-                gapGptModel = "gpt-4o"
+                gapGptModel = "gpt-4o",
+                ttsConfig = TtsConfig(
+                    provider = TtsProvider.OPENAI_COMPATIBLE,
+                    model = "gpt-4o-mini-tts",
+                    voiceName = "coral",
+                    allowFallback = true
+                )
             )
             val res = client.generateSpeechMp3(cfg, "سلام وقت بخیر، کیف چرم عسلی موجود است.")
             assertTrue("Expected MP3 synthesis success: ${res.exceptionOrNull()}", res.isSuccess)

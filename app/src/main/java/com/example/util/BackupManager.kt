@@ -250,7 +250,7 @@ class BackupManager(
                     torobPayUrl = s.optString("torobPayUrl"),
                     digiPayUrl = s.optString("digiPayUrl"),
                     aiAutoAssist = s.optBoolean("aiAutoAssistEnabled", true),
-                    autoVoiceReply = s.optBoolean("autoVoiceReplyEnabled", false)
+                    autoVoiceReply = s.optBoolean("autoVoiceReplyEnabled", true)
                 )
             }
 

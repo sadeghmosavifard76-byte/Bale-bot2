@@ -28,9 +28,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 private const val TAG = "BaleBotService"
 private const val DEFAULT_BALE_BASE_URL = "https://tapi.bale.ai"
@@ -41,7 +43,8 @@ private const val INITIAL_BACKOFF_MS = 400L
 class BaleBotService(
     private val baseUrl: String = DEFAULT_BALE_BASE_URL,
     private val retryBackoffBaseMs: Long = INITIAL_BACKOFF_MS,
-    private val client: OkHttpClient = defaultOkHttpClient()
+    private val client: OkHttpClient = defaultOkHttpClient(),
+    val outboundGuard: OutboundGuard = OutboundGuard()
 ) {
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
 
@@ -61,7 +64,8 @@ class BaleBotService(
     private fun mapHttpError(
         code: Int,
         rawDescription: String,
-        retryAfterSeconds: Int? = null
+        retryAfterSeconds: Int? = null,
+        fromStructuredRejection: Boolean = false
     ): BaleApiResult.Error {
         val safeDesc = SecretMasker.sanitizeText(rawDescription)
         val lower = safeDesc.lowercase()
@@ -90,11 +94,13 @@ class BaleBotService(
                 safeDesc.ifBlank { "خطای سرور بله (کد $code)" }
         }
         val retryable = code == 429 || code in 500..599
+        val definitivelyNotSent = fromStructuredRejection && code in 400..499
         return BaleApiResult.Error(
             httpCode = code,
             userMessageFa = message,
             isRetryable = retryable,
-            retryAfterSeconds = retryAfterSeconds
+            retryAfterSeconds = retryAfterSeconds,
+            definitivelyNotSent = definitivelyNotSent
         )
     }
 
@@ -110,6 +116,7 @@ class BaleBotService(
             is IllegalArgumentException -> SecretMasker.safeMessage(e, "ورودی نامعتبر است.")
             is SocketTimeoutException -> "پاسخ سرور بله طولانی شد (Timeout). لطفاً اتصال اینترنت را بررسی کنید."
             is UnknownHostException -> "اتصال به سرور بله برقرار نشد. اینترنت دستگاه را بررسی کنید."
+            is ConnectException -> "امکان برقراری اتصال با سرور بله وجود نداشت. اینترنت را بررسی کنید."
             is IOException -> "خطای شبکه هنگام ارتباط با سرور بله: ${SecretMasker.safeMessage(e, "قطع ارتباط")}"
             else -> SecretMasker.safeMessage(e, "خطا در ارتباط با سرور بله")
         }
@@ -117,10 +124,19 @@ class BaleBotService(
             Log.e(TAG, "$method failed: $safeMessage")
         }
         val retryable = e is IOException
-        return BaleApiResult.Error(userMessageFa = safeMessage, isRetryable = retryable)
+        val definitivelyNotSent = e is IllegalArgumentException ||
+            e is UnknownHostException ||
+            e is ConnectException ||
+            e is SSLException
+        return BaleApiResult.Error(
+            userMessageFa = safeMessage,
+            isRetryable = retryable,
+            definitivelyNotSent = definitivelyNotSent
+        )
     }
 
     private suspend fun executeJsonWithRetry(
+        allowRetryOnAmbiguousError: Boolean = true,
         requestFactory: () -> Request
     ): BaleApiResult<JSONObject> {
         var attempt = 0
@@ -135,23 +151,26 @@ class BaleBotService(
                     val headerRetryAfter = res.header("Retry-After")
                     if (raw.isBlank()) {
                         val retrySec = extractRetryAfterSeconds(headerRetryAfter, null)
-                        val err = mapHttpError(res.code, "پاسخ خالی از سرور بله", retrySec)
-                        if (!err.isRetryable || attempt == MAX_RETRY_ATTEMPTS) return err
+                        val err = mapHttpError(res.code, "پاسخ خالی از سرور بله", retrySec, fromStructuredRejection = false)
+                        val canRetry = err.isRetryable && (allowRetryOnAmbiguousError || err.definitivelyNotSent)
+                        if (!canRetry || attempt == MAX_RETRY_ATTEMPTS) return err
                         retryAfterOverrideMs = retrySec?.let { it * 1000L }
                         lastError = err
                     } else {
                         val json = runCatching { JSONObject(raw) }.getOrNull()
                         if (json == null) {
                             val retrySec = extractRetryAfterSeconds(headerRetryAfter, null)
-                            val err = mapHttpError(res.code, "ساختار پاسخ سرور بله نامعتبر است", retrySec)
-                            if (!err.isRetryable || attempt == MAX_RETRY_ATTEMPTS) return err
+                            val err = mapHttpError(res.code, "ساختار پاسخ سرور بله نامعتبر است", retrySec, fromStructuredRejection = false)
+                            val canRetry = err.isRetryable && (allowRetryOnAmbiguousError || err.definitivelyNotSent)
+                            if (!canRetry || attempt == MAX_RETRY_ATTEMPTS) return err
                             retryAfterOverrideMs = retrySec?.let { it * 1000L }
                             lastError = err
                         } else if (!json.optBoolean("ok", false)) {
                             val desc = json.optString("description", "")
                             val retrySec = extractRetryAfterSeconds(headerRetryAfter, json)
-                            val err = mapHttpError(res.code, desc, retrySec)
-                            if (!err.isRetryable || attempt == MAX_RETRY_ATTEMPTS) return err
+                            val err = mapHttpError(res.code, desc, retrySec, fromStructuredRejection = true)
+                            val canRetry = err.isRetryable && (allowRetryOnAmbiguousError || err.definitivelyNotSent)
+                            if (!canRetry || attempt == MAX_RETRY_ATTEMPTS) return err
                             retryAfterOverrideMs = retrySec?.let { it * 1000L }
                             lastError = err
                         } else {
@@ -163,7 +182,8 @@ class BaleBotService(
                 throw e
             } catch (e: Exception) {
                 val err = mapException("http", e)
-                if (!err.isRetryable || attempt == MAX_RETRY_ATTEMPTS) return err
+                val canRetry = err.isRetryable && (allowRetryOnAmbiguousError || err.definitivelyNotSent)
+                if (!canRetry || attempt == MAX_RETRY_ATTEMPTS) return err
                 lastError = err
             }
 
@@ -180,8 +200,13 @@ class BaleBotService(
         return lastError ?: BaleApiResult.Error(userMessageFa = "خطای نامشخص در ارتباط با سرور بله")
     }
 
-    private suspend fun postJson(cleanToken: String, method: String, body: JSONObject): BaleApiResult<JSONObject> =
-        executeJsonWithRetry {
+    private suspend fun postJson(
+        cleanToken: String,
+        method: String,
+        body: JSONObject,
+        allowRetryOnAmbiguousError: Boolean = true
+    ): BaleApiResult<JSONObject> =
+        executeJsonWithRetry(allowRetryOnAmbiguousError = allowRetryOnAmbiguousError) {
             Request.Builder()
                 .url(apiUrl(cleanToken, method))
                 .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
@@ -492,36 +517,142 @@ class BaleBotService(
             is BaleApiResult.Error -> batch.toKotlinResult()
         }
 
-    // --- 4. sendMessage (supports rich InlineKeyboardMarkup or single URL button) ---
+    // --- 4. sendMessage & editMessageText (guarded by OutboundGuard) ---
+    suspend fun editMessageText(
+        token: String,
+        chatId: String,
+        messageId: Long,
+        text: String,
+        replyMarkup: JSONObject? = null
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            require(chatId.isNotBlank()) { "شناسه چت (chat_id) خالی است." }
+            require(messageId > 0L) { "شناسه پیام (message_id) برای ویرایش معتبر نیست." }
+            val body = JSONObject().apply {
+                put("chat_id", chatId.trim())
+                put("message_id", messageId)
+                put("text", text)
+                if (replyMarkup != null) put("reply_markup", replyMarkup)
+            }
+            when (val res = postJson(cleanToken, "editMessageText", body, allowRetryOnAmbiguousError = true)) {
+                is BaleApiResult.Success -> {
+                    val editedId = res.data.optJSONObject("result")?.optLong("message_id", messageId) ?: messageId
+                    Result.success(editedId)
+                }
+                is BaleApiResult.Error -> {
+                    // Bale/Telegram returns HTTP 400 "message is not modified" if text & markup are already identical
+                    if (res.httpCode == 400 && res.userMessageFa.contains("not modified", ignoreCase = true)) {
+                        Result.success(messageId)
+                    } else {
+                        res.toKotlinResult()
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("editMessageText", e).toKotlinResult()
+        }
+    }
+
     suspend fun sendMessage(
         token: String,
         chatId: String,
         text: String,
         inlineButtonText: String? = null,
         inlineButtonUrl: String? = null,
-        replyMarkup: JSONObject? = null
+        replyMarkup: JSONObject? = null,
+        menuTag: String? = null,
+        editMessageId: Long? = null,
+        bypassDedupe: Boolean = false
     ): Result<Long> = withContext(Dispatchers.IO) {
+        var guardKey: String? = null
+        var committed = false
         try {
             val cleanToken = requireValidToken(token)
-            require(chatId.isNotBlank()) { "شناسه چت (chat_id) خالی است." }
+            val cleanChat = chatId.trim()
+            require(cleanChat.isNotBlank()) { "شناسه چت (chat_id) خالی است." }
             val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            val channel = if (!menuTag.isNullOrBlank()) OutboundChannel.MENU else OutboundChannel.TEXT
+            val fingerprint = "$text|${markup?.toString().orEmpty()}"
+
+            if (!bypassDedupe) {
+                when (
+                    val decision = outboundGuard.evaluate(
+                        chatId = cleanChat,
+                        channel = channel,
+                        contentFingerprint = fingerprint,
+                        menuTag = menuTag,
+                        targetMenuMessageId = editMessageId
+                    )
+                ) {
+                    is OutboundDecision.SkipDuplicate -> {
+                        if (BuildConfig.DEBUG) Log.d(TAG, "OutboundGuard skipped duplicate $channel message")
+                        return@withContext Result.success(decision.existingMessageId)
+                    }
+                    is OutboundDecision.EditExistingMenu -> {
+                        guardKey = decision.key
+                        val editRes = editMessageText(
+                            token = cleanToken,
+                            chatId = cleanChat,
+                            messageId = decision.messageId,
+                            text = text,
+                            replyMarkup = markup
+                        )
+                        if (editRes.isSuccess) {
+                            val editedId = editRes.getOrDefault(decision.messageId)
+                            outboundGuard.commitSuccess(decision.key, cleanChat, editedId, decision.menuTag)
+                            committed = true
+                            return@withContext Result.success(editedId)
+                        }
+                        // If existing menu message cannot be edited (e.g. deleted), fall through once to sendMessage
+                    }
+                    is OutboundDecision.AllowSend -> {
+                        guardKey = decision.key
+                    }
+                }
+            }
+
             val body = JSONObject().apply {
-                put("chat_id", chatId.trim())
+                put("chat_id", cleanChat)
                 put("text", text)
                 if (markup != null) put("reply_markup", markup)
             }
-            when (val res = postJson(cleanToken, "sendMessage", body)) {
-                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
-                is BaleApiResult.Error -> res.toKotlinResult()
+            when (val res = postJson(cleanToken, "sendMessage", body, allowRetryOnAmbiguousError = false)) {
+                is BaleApiResult.Success -> {
+                    val msgId = res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
+                    guardKey?.let { outboundGuard.commitSuccess(it, cleanChat, msgId, menuTag) }
+                    committed = true
+                    Result.success(msgId)
+                }
+                is BaleApiResult.Error -> {
+                    guardKey?.let { key ->
+                        if (res.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                        else outboundGuard.commitUncertainSend(key)
+                    }
+                    committed = true
+                    res.toKotlinResult()
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            mapException("sendMessage", e).toKotlinResult()
+            val mapped = mapException("sendMessage", e)
+            guardKey?.let { key ->
+                if (mapped.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                else outboundGuard.commitUncertainSend(key)
+            }
+            committed = true
+            mapped.toKotlinResult()
+        } finally {
+            if (!committed) {
+                guardKey?.let { outboundGuard.releaseOnDefinitiveFailure(it) }
+            }
         }
     }
 
-    // --- 5. sendPhoto (URL and Multipart) ---
+    // --- 5. sendPhoto (URL, URI, and File — all guarded by OutboundGuard) ---
     suspend fun sendPhotoByUrl(
         token: String,
         chatId: String,
@@ -531,24 +662,60 @@ class BaleBotService(
         inlineButtonUrl: String? = null,
         replyMarkup: JSONObject? = null
     ): Result<Long> = withContext(Dispatchers.IO) {
+        var guardKey: String? = null
+        var committed = false
         try {
             val cleanToken = requireValidToken(token)
-            require(chatId.isNotBlank()) { "شناسه چت خالی است." }
+            val cleanChat = chatId.trim()
+            require(cleanChat.isNotBlank()) { "شناسه چت خالی است." }
             val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            val fingerprint = "url:${photoUrl.trim()}|${caption.take(1024)}|${markup?.toString().orEmpty()}"
+
+            when (val decision = outboundGuard.evaluate(cleanChat, OutboundChannel.PHOTO, fingerprint)) {
+                is OutboundDecision.SkipDuplicate -> {
+                    if (BuildConfig.DEBUG) Log.d(TAG, "OutboundGuard skipped duplicate photo URL")
+                    return@withContext Result.success(decision.existingMessageId)
+                }
+                is OutboundDecision.AllowSend -> guardKey = decision.key
+                is OutboundDecision.EditExistingMenu -> guardKey = decision.key
+            }
+
             val body = JSONObject().apply {
-                put("chat_id", chatId.trim())
+                put("chat_id", cleanChat)
                 put("photo", photoUrl.trim())
                 if (caption.isNotBlank()) put("caption", caption.take(1024))
                 if (markup != null) put("reply_markup", markup)
             }
-            when (val res = postJson(cleanToken, "sendPhoto", body)) {
-                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
-                is BaleApiResult.Error -> res.toKotlinResult()
+            when (val res = postJson(cleanToken, "sendPhoto", body, allowRetryOnAmbiguousError = false)) {
+                is BaleApiResult.Success -> {
+                    val msgId = res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
+                    guardKey?.let { outboundGuard.commitSuccess(it, cleanChat, msgId) }
+                    committed = true
+                    Result.success(msgId)
+                }
+                is BaleApiResult.Error -> {
+                    guardKey?.let { key ->
+                        if (res.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                        else outboundGuard.commitUncertainSend(key)
+                    }
+                    committed = true
+                    res.toKotlinResult()
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            mapException("sendPhotoByUrl", e).toKotlinResult()
+            val mapped = mapException("sendPhotoByUrl", e)
+            guardKey?.let { key ->
+                if (mapped.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                else outboundGuard.commitUncertainSend(key)
+            }
+            committed = true
+            mapped.toKotlinResult()
+        } finally {
+            if (!committed) {
+                guardKey?.let { outboundGuard.releaseOnDefinitiveFailure(it) }
+            }
         }
     }
 
@@ -562,20 +729,33 @@ class BaleBotService(
         inlineButtonUrl: String? = null,
         replyMarkup: JSONObject? = null
     ): Result<Long> = withContext(Dispatchers.IO) {
+        var guardKey: String? = null
+        var committed = false
         try {
             val cleanToken = requireValidToken(token)
-            require(chatId.isNotBlank()) { "شناسه چت خالی است." }
+            val cleanChat = chatId.trim()
+            require(cleanChat.isNotBlank()) { "شناسه چت خالی است." }
 
             val bytes = context.contentResolver.openInputStream(photoUri)?.use { it.readBytes() }
                 ?: throw IllegalStateException("خطا در خواندن فایل تصویر انتخاب‌شده")
             val mimeType = context.contentResolver.getType(photoUri) ?: "image/jpeg"
             val ext = if (mimeType.contains("png")) "png" else "jpg"
             val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            val fingerprint = "bytes:${OutboundGuard.sha256Hex(bytes)}|${caption.take(1024)}|${markup?.toString().orEmpty()}"
 
-            val res = executeJsonWithRetry {
+            when (val decision = outboundGuard.evaluate(cleanChat, OutboundChannel.PHOTO, fingerprint)) {
+                is OutboundDecision.SkipDuplicate -> {
+                    if (BuildConfig.DEBUG) Log.d(TAG, "OutboundGuard skipped duplicate photo URI")
+                    return@withContext Result.success(decision.existingMessageId)
+                }
+                is OutboundDecision.AllowSend -> guardKey = decision.key
+                is OutboundDecision.EditExistingMenu -> guardKey = decision.key
+            }
+
+            val res = executeJsonWithRetry(allowRetryOnAmbiguousError = false) {
                 val multipartBuilder = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
-                    .addFormDataPart("chat_id", chatId.trim())
+                    .addFormDataPart("chat_id", cleanChat)
                     .addFormDataPart("photo", "leather_photo.$ext", bytes.toRequestBody(mimeType.toMediaType()))
                 if (caption.isNotBlank()) multipartBuilder.addFormDataPart("caption", caption.take(1024))
                 if (markup != null) multipartBuilder.addFormDataPart("reply_markup", markup.toString())
@@ -585,13 +765,35 @@ class BaleBotService(
                     .build()
             }
             when (res) {
-                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
-                is BaleApiResult.Error -> res.toKotlinResult()
+                is BaleApiResult.Success -> {
+                    val msgId = res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
+                    guardKey?.let { outboundGuard.commitSuccess(it, cleanChat, msgId) }
+                    committed = true
+                    Result.success(msgId)
+                }
+                is BaleApiResult.Error -> {
+                    guardKey?.let { key ->
+                        if (res.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                        else outboundGuard.commitUncertainSend(key)
+                    }
+                    committed = true
+                    res.toKotlinResult()
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            mapException("sendPhotoByUri", e).toKotlinResult()
+            val mapped = mapException("sendPhotoByUri", e)
+            guardKey?.let { key ->
+                if (mapped.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                else outboundGuard.commitUncertainSend(key)
+            }
+            committed = true
+            mapped.toKotlinResult()
+        } finally {
+            if (!committed) {
+                guardKey?.let { outboundGuard.releaseOnDefinitiveFailure(it) }
+            }
         }
     }
 
@@ -604,20 +806,33 @@ class BaleBotService(
         inlineButtonUrl: String? = null,
         replyMarkup: JSONObject? = null
     ): Result<Long> = withContext(Dispatchers.IO) {
+        var guardKey: String? = null
+        var committed = false
         try {
             val cleanToken = requireValidToken(token)
-            require(chatId.isNotBlank()) { "شناسه چت یا کانال خالی است." }
+            val cleanChat = chatId.trim()
+            require(cleanChat.isNotBlank()) { "شناسه چت یا کانال خالی است." }
             require(photoFile.exists() && photoFile.length() > 0L) { "فایل تصویر پوستر یافت نشد." }
 
             val bytes = photoFile.readBytes()
             val ext = photoFile.extension.lowercase().ifBlank { "png" }
             val mimeType = if (ext == "jpg" || ext == "jpeg") "image/jpeg" else "image/png"
             val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            val fingerprint = "bytes:${OutboundGuard.sha256Hex(bytes)}|${caption.take(1024)}|${markup?.toString().orEmpty()}"
 
-            val res = executeJsonWithRetry {
+            when (val decision = outboundGuard.evaluate(cleanChat, OutboundChannel.PHOTO, fingerprint)) {
+                is OutboundDecision.SkipDuplicate -> {
+                    if (BuildConfig.DEBUG) Log.d(TAG, "OutboundGuard skipped duplicate photo file")
+                    return@withContext Result.success(decision.existingMessageId)
+                }
+                is OutboundDecision.AllowSend -> guardKey = decision.key
+                is OutboundDecision.EditExistingMenu -> guardKey = decision.key
+            }
+
+            val res = executeJsonWithRetry(allowRetryOnAmbiguousError = false) {
                 val multipartBuilder = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
-                    .addFormDataPart("chat_id", chatId.trim())
+                    .addFormDataPart("chat_id", cleanChat)
                     .addFormDataPart("photo", "charmyar_poster.$ext", bytes.toRequestBody(mimeType.toMediaType()))
                 if (caption.isNotBlank()) multipartBuilder.addFormDataPart("caption", caption.take(1024))
                 if (markup != null) multipartBuilder.addFormDataPart("reply_markup", markup.toString())
@@ -627,17 +842,39 @@ class BaleBotService(
                     .build()
             }
             when (res) {
-                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
-                is BaleApiResult.Error -> res.toKotlinResult()
+                is BaleApiResult.Success -> {
+                    val msgId = res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
+                    guardKey?.let { outboundGuard.commitSuccess(it, cleanChat, msgId) }
+                    committed = true
+                    Result.success(msgId)
+                }
+                is BaleApiResult.Error -> {
+                    guardKey?.let { key ->
+                        if (res.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                        else outboundGuard.commitUncertainSend(key)
+                    }
+                    committed = true
+                    res.toKotlinResult()
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            mapException("sendPhotoFile", e).toKotlinResult()
+            val mapped = mapException("sendPhotoFile", e)
+            guardKey?.let { key ->
+                if (mapped.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                else outboundGuard.commitUncertainSend(key)
+            }
+            committed = true
+            mapped.toKotlinResult()
+        } finally {
+            if (!committed) {
+                guardKey?.let { outboundGuard.releaseOnDefinitiveFailure(it) }
+            }
         }
     }
 
-    // --- 6. sendVoice & sendAudio (explicit methods + smart fallback helper) ---
+    // --- 6. sendVoice & sendAudio (all guarded by OutboundGuard; sendVoiceFile NEVER sends both) ---
     suspend fun sendVoice(
         token: String,
         chatId: String,
@@ -646,15 +883,16 @@ class BaleBotService(
         inlineButtonText: String? = null,
         inlineButtonUrl: String? = null,
         replyMarkup: JSONObject? = null
-    ): Result<Long> = uploadAudioMultipart(
+    ): Result<Long> = uploadAudioMultipartTyped(
         token = token,
         chatId = chatId,
         audioFile = audioFile,
         method = "sendVoice",
         fieldName = "voice",
+        channel = OutboundChannel.VOICE,
         caption = caption,
         replyMarkup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
-    )
+    ).toKotlinResult()
 
     suspend fun sendAudio(
         token: String,
@@ -664,16 +902,23 @@ class BaleBotService(
         inlineButtonText: String? = null,
         inlineButtonUrl: String? = null,
         replyMarkup: JSONObject? = null
-    ): Result<Long> = uploadAudioMultipart(
+    ): Result<Long> = uploadAudioMultipartTyped(
         token = token,
         chatId = chatId,
         audioFile = audioFile,
         method = "sendAudio",
         fieldName = "audio",
+        channel = OutboundChannel.AUDIO,
         caption = caption,
         replyMarkup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
-    )
+    ).toKotlinResult()
 
+    /**
+     * Sends a voice file using `sendVoice`.
+     * ONLY falls back to `sendAudio` when Bale explicitly confirms `sendVoice` was NOT delivered
+     * (structured HTTP 400/415 format rejection). On timeout, 5xx, network drop, 401/403/429,
+     * never attempts `sendAudio` so BOTH voice and audio are NEVER sent to the customer.
+     */
     suspend fun sendVoiceFile(
         token: String,
         chatId: String,
@@ -683,26 +928,65 @@ class BaleBotService(
         inlineButtonUrl: String? = null,
         replyMarkup: JSONObject? = null
     ): Result<Long> {
-        val voiceRes = sendVoice(token, chatId, audioFile, caption, inlineButtonText, inlineButtonUrl, replyMarkup)
-        if (voiceRes.isSuccess) return voiceRes
-        if (BuildConfig.DEBUG) {
-            Log.w(TAG, "sendVoice failed (${SecretMasker.safeMessage(voiceRes.exceptionOrNull())}); trying sendAudio")
+        val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+        val voiceRes = uploadAudioMultipartTyped(
+            token = token,
+            chatId = chatId,
+            audioFile = audioFile,
+            method = "sendVoice",
+            fieldName = "voice",
+            channel = OutboundChannel.VOICE,
+            caption = caption,
+            replyMarkup = markup
+        )
+        return when (voiceRes) {
+            is BaleApiResult.Success -> Result.success(voiceRes.data)
+            is BaleApiResult.Error -> {
+                val safeToFallback = voiceRes.definitivelyNotSent &&
+                    (voiceRes.httpCode == 400 || voiceRes.httpCode == 415)
+                if (!safeToFallback) {
+                    if (BuildConfig.DEBUG) {
+                        Log.w(
+                            TAG,
+                            "sendVoice failed (code=${voiceRes.httpCode}, notSent=${voiceRes.definitivelyNotSent}); skipping sendAudio to prevent duplicate"
+                        )
+                    }
+                    voiceRes.toKotlinResult()
+                } else {
+                    if (BuildConfig.DEBUG) {
+                        Log.w(TAG, "sendVoice definitively rejected (${voiceRes.httpCode}); trying sendAudio once")
+                    }
+                    uploadAudioMultipartTyped(
+                        token = token,
+                        chatId = chatId,
+                        audioFile = audioFile,
+                        method = "sendAudio",
+                        fieldName = "audio",
+                        channel = OutboundChannel.AUDIO,
+                        caption = caption,
+                        replyMarkup = markup
+                    ).toKotlinResult()
+                }
+            }
         }
-        return sendAudio(token, chatId, audioFile, caption, inlineButtonText, inlineButtonUrl, replyMarkup)
     }
 
-    private suspend fun uploadAudioMultipart(
+    private suspend fun uploadAudioMultipartTyped(
         token: String,
         chatId: String,
         audioFile: File,
         method: String,
         fieldName: String,
+        channel: OutboundChannel,
         caption: String,
         replyMarkup: JSONObject?
-    ): Result<Long> = withContext(Dispatchers.IO) {
+    ): BaleApiResult<Long> = withContext(Dispatchers.IO) {
+        var guardKey: String? = null
+        var committed = false
         try {
             val cleanToken = requireValidToken(token)
-            require(chatId.isNotBlank()) { "شناسه چت خالی است." }
+            val cleanChat = chatId.trim()
+            require(cleanChat.isNotBlank()) { "شناسه چت خالی است." }
             require(audioFile.exists() && audioFile.length() > 0L) { "فایل صوتی یافت نشد یا خالی است." }
 
             val bytes = audioFile.readBytes()
@@ -714,10 +998,20 @@ class BaleBotService(
                 else -> "audio/mp4"
             }
 
-            val res = executeJsonWithRetry {
+            val fingerprint = "bytes:${OutboundGuard.sha256Hex(bytes)}|${caption.take(1024)}|${replyMarkup?.toString().orEmpty()}"
+            when (val decision = outboundGuard.evaluate(cleanChat, channel, fingerprint)) {
+                is OutboundDecision.SkipDuplicate -> {
+                    if (BuildConfig.DEBUG) Log.d(TAG, "OutboundGuard skipped duplicate $method")
+                    return@withContext BaleApiResult.Success(decision.existingMessageId)
+                }
+                is OutboundDecision.AllowSend -> guardKey = decision.key
+                is OutboundDecision.EditExistingMenu -> guardKey = decision.key
+            }
+
+            val res = executeJsonWithRetry(allowRetryOnAmbiguousError = false) {
                 val multipart = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
-                    .addFormDataPart("chat_id", chatId.trim())
+                    .addFormDataPart("chat_id", cleanChat)
                     .addFormDataPart(fieldName, "charmyar_voice.$ext", bytes.toRequestBody(mimeType.toMediaType()))
                 if (caption.isNotBlank()) multipart.addFormDataPart("caption", caption.take(1024))
                 if (replyMarkup != null) multipart.addFormDataPart("reply_markup", replyMarkup.toString())
@@ -727,13 +1021,35 @@ class BaleBotService(
                     .build()
             }
             when (res) {
-                is BaleApiResult.Success -> Result.success(res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L)
-                is BaleApiResult.Error -> res.toKotlinResult()
+                is BaleApiResult.Success -> {
+                    val msgId = res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
+                    guardKey?.let { outboundGuard.commitSuccess(it, cleanChat, msgId) }
+                    committed = true
+                    BaleApiResult.Success(msgId)
+                }
+                is BaleApiResult.Error -> {
+                    guardKey?.let { key ->
+                        if (res.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                        else outboundGuard.commitUncertainSend(key)
+                    }
+                    committed = true
+                    res
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            mapException(method, e).toKotlinResult()
+            val mapped = mapException(method, e)
+            guardKey?.let { key ->
+                if (mapped.definitivelyNotSent) outboundGuard.releaseOnDefinitiveFailure(key)
+                else outboundGuard.commitUncertainSend(key)
+            }
+            committed = true
+            mapped
+        } finally {
+            if (!committed) {
+                guardKey?.let { outboundGuard.releaseOnDefinitiveFailure(it) }
+            }
         }
     }
 

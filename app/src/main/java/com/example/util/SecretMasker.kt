@@ -24,11 +24,46 @@ object SecretMasker {
         return "${clean.take(4)}••••${clean.takeLast(4)}"
     }
 
+    fun toAsciiDigits(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                in '۰'..'۹' -> append(('0'.code + (ch.code - '۰'.code)).toChar())
+                in '٠'..'٩' -> append(('0'.code + (ch.code - '٠'.code)).toChar())
+                else -> append(ch)
+            }
+        }
+    }
+
+    fun toPersianDigits(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                in '0'..'9' -> append(('۰'.code + (ch.code - '0'.code)).toChar())
+                else -> append(ch)
+            }
+        }
+    }
+
     fun maskCardNumber(raw: String): String {
-        val digits = raw.filter { it.isDigit() }
+        val digits = toAsciiDigits(raw).filter { it.isDigit() }
         if (digits.isEmpty()) return ""
         if (digits.length < 12) return "••••-••••"
         return "${digits.take(4)}-••••-••••-${digits.takeLast(4)}"
+    }
+
+    /**
+     * Persian RTL UI display format for stored bank cards:
+     * `۶۰۳۷ •••• •••• ۱۲۳۴ – موسوی` (never appends empty parentheses or trailing dash when owner is blank).
+     */
+    fun maskCardDisplayFa(rawCard: String, ownerName: String = ""): String {
+        val digits = toAsciiDigits(rawCard).filter { it.isDigit() }
+        if (digits.isEmpty()) return ""
+        val maskedPart = if (digits.length < 12) {
+            "•••• ••••"
+        } else {
+            "${toPersianDigits(digits.take(4))} •••• •••• ${toPersianDigits(digits.takeLast(4))}"
+        }
+        val cleanOwner = ownerName.trim()
+        return if (cleanOwner.isNotEmpty()) "$maskedPart – $cleanOwner" else maskedPart
     }
 
     fun sanitizeText(input: String?): String {

@@ -276,6 +276,7 @@ private fun AuthenticatedBotWorkspace(
     val crmThreads by viewModel.crmThreads.collectAsStateWithLifecycle()
     val pendingChannelProducts by viewModel.pendingChannelProducts.collectAsStateWithLifecycle()
     val customerAnalysisMap by viewModel.customerAnalysisMap.collectAsStateWithLifecycle()
+    val customerNeedProfiles by viewModel.customerNeedProfiles.collectAsStateWithLifecycle()
     val isLiveAutoResponderActive by viewModel.isLiveAutoResponderActive.collectAsStateWithLifecycle()
     val pollingServiceState by viewModel.pollingServiceState.collectAsStateWithLifecycle()
     val broadcastState by viewModel.broadcastState.collectAsStateWithLifecycle()
@@ -288,6 +289,9 @@ private fun AuthenticatedBotWorkspace(
     val aiMessages by viewModel.aiMessages.collectAsStateWithLifecycle()
     val aiStreamState by viewModel.aiStreamState.collectAsStateWithLifecycle()
     val generatedCaption by viewModel.generatedCaption.collectAsStateWithLifecycle()
+    val voiceDispatchLogs by viewModel.voiceDispatchLogs.collectAsStateWithLifecycle()
+    val dynamicGeminiTtsModels by viewModel.dynamicGeminiTtsModels.collectAsStateWithLifecycle()
+    val isLoadingGeminiTtsModels by viewModel.isLoadingGeminiTtsModels.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusyAction.collectAsStateWithLifecycle()
 
     val products = (productsState as? DataState.Success)?.data.orEmpty()
@@ -625,7 +629,24 @@ private fun AuthenticatedBotWorkspace(
                                 onTogglePlayAudio = { key, src -> viewModel.togglePlayAudio(key, src) },
                                 onAddContact = { viewModel.addContact(it) },
                                 onDeleteContact = { viewModel.deleteContact(it) },
-                                onCheckChannelMembers = { viewModel.checkChannelMembersCount(it) }
+                                onCheckChannelMembers = { viewModel.checkChannelMembersCount(it) },
+                                customerNeedProfiles = customerNeedProfiles,
+                                onSaveCustomerNeedProfile = { chatId, recipient, gender, age, prodType, usage, priority, color, size, carry, budget, neededBy ->
+                                    viewModel.saveManualCustomerNeedProfile(
+                                        chatId = chatId,
+                                        recipient = recipient,
+                                        consumerGender = gender,
+                                        ageGroup = age,
+                                        productType = prodType,
+                                        usage = usage,
+                                        priority = priority,
+                                        colorAndMatching = color,
+                                        sizeAndFootWidth = size,
+                                        carrySize = carry,
+                                        budget = budget,
+                                        neededBy = neededBy
+                                    )
+                                }
                             )
                         }
 
@@ -731,7 +752,20 @@ private fun AuthenticatedBotWorkspace(
                                     backupRestoreLauncher.launch(arrayOf("application/json", "*/*"))
                                 },
                                 onTriggerCloudSync = { viewModel.triggerCloudSync() },
-                                onSignOut = signOutAction
+                                onSignOut = signOutAction,
+                                dynamicGeminiTtsModels = dynamicGeminiTtsModels,
+                                isLoadingGeminiTtsModels = isLoadingGeminiTtsModels,
+                                voiceDispatchLogs = voiceDispatchLogs,
+                                onRefreshGeminiTtsModels = { viewModel.refreshGeminiTtsModels() },
+                                onPreviewTtsVoice = { cfg, cb ->
+                                    viewModel.previewTtsVoice(draftTts = cfg, onStatus = cb)
+                                },
+                                onSaveDefaultTtsConfig = { cfg ->
+                                    viewModel.saveDefaultTtsConfig(cfg)
+                                },
+                                onSaveNeedsDiscoverySettings = { cfg ->
+                                    viewModel.saveNeedsDiscoverySettings(cfg)
+                                }
                             )
                         }
                     }
@@ -746,12 +780,36 @@ private fun AuthenticatedBotWorkspace(
             webhookStatus = webhookStatus,
             isBusy = isBusy,
             onDismiss = { showSettingsDialog = false },
-            onSave = { updated, verify -> viewModel.saveBotSettings(updated, verify) },
+            onSave = { updated, verify, clearedSecrets ->
+                viewModel.saveBotSettings(updated, verify, clearedSecrets)
+            },
             onRegisterCommands = { viewModel.registerDefaultBaleCommands() },
             onRefreshWebhook = { viewModel.refreshWebhookInfo() },
             onUpdateWebhook = { url -> viewModel.updateWebhook(url) },
+            paymentLinks = paymentLinks,
+            dynamicGeminiTtsModels = dynamicGeminiTtsModels,
+            isLoadingGeminiTtsModels = isLoadingGeminiTtsModels,
+            voiceDispatchLogs = voiceDispatchLogs,
             onTestGapGptConnection = { url, key, model, provider, cb ->
                 viewModel.testGapGptConnection(url, key, model, provider, cb)
+            },
+            onTestGatewayLink = { url, cb ->
+                viewModel.testGatewayLink(url, cb)
+            },
+            onRefreshGeminiTtsModels = { keyOverride ->
+                viewModel.refreshGeminiTtsModels(apiKeyOverride = keyOverride)
+            },
+            onPreviewTtsVoice = { cfg, gemKey, gapKey, gapUrl, cb ->
+                viewModel.previewTtsVoice(
+                    draftTts = cfg,
+                    geminiKeyOverride = gemKey,
+                    gapGptKeyOverride = gapKey,
+                    gapGptBaseUrlOverride = gapUrl,
+                    onStatus = cb
+                )
+            },
+            onSaveDefaultTtsConfig = { cfg ->
+                viewModel.saveDefaultTtsConfig(cfg)
             }
         )
     }

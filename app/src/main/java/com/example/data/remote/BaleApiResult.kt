@@ -21,7 +21,8 @@ sealed class BaleApiResult<out T> {
         val httpCode: Int? = null,
         val userMessageFa: String,
         val isRetryable: Boolean = false,
-        val retryAfterSeconds: Int? = null
+        val retryAfterSeconds: Int? = null,
+        val definitivelyNotSent: Boolean = false
     ) : BaleApiResult<Nothing>()
 
     fun toKotlinResult(): Result<T> = when (this) {

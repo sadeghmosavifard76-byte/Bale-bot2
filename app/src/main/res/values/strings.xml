@@ -21,6 +21,7 @@
     <string name="intel_tab_studio">استودیو محتوا</string>
     <string name="finance_tab_payments">فاکتور و پرداخت</string>
     <string name="finance_tab_settings_backup">تنظیمات ربات</string>
+    <string name="finance_tab_voice">صدا</string>
 
     <!-- Backup & Restore (SAF - Zero Storage Permissions) -->
     <string name="backup_section_title">پشتیبان‌گیری و بازیابی JSON (امن و بدون مجوز حافظه)</string>
@@ -48,6 +49,7 @@
     <string name="settings_dialog_title">تنظیمات ربات بله، AI و درگاه‌های پرداخت</string>
     <string name="settings_section_bot">اتصال ربات و هویت فروشگاه</string>
     <string name="settings_section_ai">هوش مصنوعی و پاسخگویی خودکار</string>
+    <string name="settings_section_voice">صدا و گوینده ثابت (TTS)</string>
     <string name="settings_section_gateways">درگاه‌های پرداخت و اقساط ایرانی</string>
     <string name="settings_section_advanced">امکانات پیشرفته ربات بله</string>
     <string name="settings_shop_name_label">نام فروشگاه</string>

@@ -17,6 +17,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.BuildConfig
+import com.example.ai.PersianTtsTextNormalizer
+import com.example.ai.TtsProvider
+import com.example.ai.TtsSynthesisResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,6 +29,15 @@ import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "VoiceAudioHelper"
+
+data class VoiceSynthesisFileResult(
+    val file: File,
+    val provider: TtsProvider,
+    val model: String,
+    val voiceName: String,
+    val format: String,
+    val chunkCount: Int = 1
+)
 
 /**
  * Manages:
@@ -348,53 +360,140 @@ class VoiceAudioHelper(private val appContext: Context) {
     }
 
     /**
-     * Converts Persian text to a real playable voice file (MP3/WAV) stored in app-internal storage.
-     * Strategy:
-     * 1) Cloud AI Persian TTS (GapGPT/OpenAI `/audio/speech` MP3, Gemini TTS WAV) — works on all phones in natural Persian.
-     * 2) On-device Android `TextToSpeech` ONLY when a Persian (`fa-IR`/`fa`) voice pack is actually installed.
+     * Converts Persian text to a real playable voice file (preferring genuine OGG/Opus `.ogg` with `OggS` magic)
+     * stored in app-internal storage.
+     * - Uses full Persian normalization without mid-sentence truncation.
+     * - NEVER falls back to Android on-device `TextToSpeech` for customer replies unless `allowDeviceTtsFallback == true`.
      */
     suspend fun synthesizePersianSpeechToFile(
         text: String,
-        cloudSynthesizer: (suspend (String) -> Result<Pair<ByteArray, String>>)? = null
-    ): Result<File> {
+        cloudSynthesizer: suspend (String) -> Result<TtsSynthesisResult>,
+        allowDeviceTtsFallback: Boolean = false
+    ): Result<VoiceSynthesisFileResult> = withContext(Dispatchers.IO) {
         ensureMediaDirs()
         val clean = sanitizeForSpeech(text)
         if (clean.isBlank()) {
-            return Result.failure(IllegalArgumentException("متن برای تبدیل به صوت خالی است."))
+            return@withContext Result.failure(IllegalArgumentException("متن برای تبدیل به صوت خالی است."))
         }
 
-        var cloudFailureMessage: String? = null
-        if (cloudSynthesizer != null) {
-            val cloudResult = runCatching { cloudSynthesizer(clean) }.getOrElse { Result.failure(it) }
-            cloudResult.onSuccess { (bytes, ext) ->
-                if (bytes.size > 256) {
-                    val saved = runCatching {
-                        saveDownloadedMedia(prefix = "ai_voice", extension = ext, bytes = bytes)
-                    }.getOrNull()
-                    if (saved != null && saved.exists() && saved.length() > 256L) {
-                        return Result.success(saved)
-                    }
+        val cloudResult = runCatching { cloudSynthesizer(clean) }.getOrElse { Result.failure(it) }
+        val synth = cloudResult.getOrNull()
+        if (synth != null && synth.audioBytes.size > 128) {
+            val savedFileAndFormat = persistAsOggOpusOrFallbackContainer(synth)
+            if (savedFileAndFormat != null) {
+                val (file, format) = savedFileAndFormat
+                return@withContext Result.success(
+                    VoiceSynthesisFileResult(
+                        file = file,
+                        provider = synth.provider,
+                        model = synth.model,
+                        voiceName = synth.voiceName,
+                        format = format,
+                        chunkCount = synth.chunkCount
+                    )
+                )
+            }
+            return@withContext Result.failure(IllegalStateException("ذخیره فایل صوتی تولیدشده ناموفق بود."))
+        }
+
+        val cloudErr = cloudResult.exceptionOrNull()?.message
+            ?: "تولید صوت با سرویس انتخابی ناموفق بود."
+
+        if (allowDeviceTtsFallback) {
+            val localFile = synthesizeAdviceToAudioFile(clean)
+            if (localFile != null) {
+                val oggTarget = File(downloadsDir, "device_voice_${System.currentTimeMillis()}.ogg")
+                val wavBytes = runCatching { localFile.readBytes() }.getOrNull()
+                val extracted = wavBytes?.let { OggOpusAudioTranscoder.extractPcmFromWav(it) }
+                val finalFile = if (extracted != null && OggOpusAudioTranscoder.encodePcm16ToOggOpus(
+                        pcmBytes = extracted.first,
+                        sampleRate = extracted.second.sampleRate,
+                        channels = extracted.second.channels,
+                        outputFile = oggTarget
+                    )
+                ) {
+                    runCatching { localFile.delete() }
+                    oggTarget to "ogg"
+                } else {
+                    localFile to "wav"
                 }
-                cloudFailureMessage = "خروجی صوتی هوش مصنوعی خالی بود."
-            }.onFailure { err ->
-                cloudFailureMessage = err.message
+                return@withContext Result.success(
+                    VoiceSynthesisFileResult(
+                        file = finalFile.first,
+                        provider = TtsProvider.FIREBASE_GEMINI,
+                        model = "android-device-tts",
+                        voiceName = "fa-IR-device",
+                        format = finalFile.second,
+                        chunkCount = 1
+                    )
+                )
             }
         }
 
-        // Fallback to local Android TTS ONLY if Persian locale is genuinely installed
-        val localFile = synthesizeAdviceToAudioFile(clean)
-        if (localFile != null) {
-            return Result.success(localFile)
+        Result.failure(IllegalStateException(cloudErr))
+    }
+
+    private fun persistAsOggOpusOrFallbackContainer(synth: TtsSynthesisResult): Pair<File, String>? {
+        val bytes = synth.audioBytes
+        val timestamp = System.currentTimeMillis()
+
+        // 1. Already genuine OGG/Opus (e.g., OpenAI/GapGPT response_format="opus")
+        if (OggOpusAudioTranscoder.hasOggMagic(bytes)) {
+            val saved = runCatching { saveDownloadedMedia("ai_voice", "ogg", bytes) }.getOrNull()
+            if (saved != null && saved.exists() && saved.length() > 128L) return saved to "ogg"
         }
 
-        val reason = buildString {
-            if (!cloudFailureMessage.isNullOrBlank()) {
-                append(cloudFailureMessage)
-                append(" ")
+        // 2. Raw PCM16 (from Gemini or multi-chunk OpenAI PCM) -> encode to genuine OGG/Opus (API 29+), else valid RIFF/WAVE
+        if (synth.isRawPcm16 || synth.extension.equals("pcm", ignoreCase = true)) {
+            val oggTarget = File(downloadsDir, "ai_voice_${timestamp}.ogg")
+            if (OggOpusAudioTranscoder.encodePcm16ToOggOpus(
+                    pcmBytes = bytes,
+                    sampleRate = synth.sampleRate,
+                    channels = synth.channels,
+                    outputFile = oggTarget
+                )
+            ) {
+                return oggTarget to "ogg"
             }
-            append("بسته صدای فارسی (fa-IR) روی این گوشی نصب نیست؛ برای تبدیل متن فارسی به صوت، ارائه‌دهنده GapGPT / OpenAI یا کلید Gemini را در تنظیمات فعال کنید.")
-        }.trim()
-        return Result.failure(IllegalStateException(reason))
+            val wavBytes = OggOpusAudioTranscoder.wrapPcm16ToWav(
+                pcmBytes = bytes,
+                sampleRate = synth.sampleRate,
+                channels = synth.channels
+            )
+            val savedWav = runCatching { saveDownloadedMedia("ai_voice", "wav", wavBytes) }.getOrNull()
+            if (savedWav != null && savedWav.exists() && savedWav.length() > 128L) return savedWav to "wav"
+            return null
+        }
+
+        // 3. RIFF/WAVE -> extract PCM and encode to genuine OGG/Opus, else save WAV
+        if (OggOpusAudioTranscoder.hasWavMagic(bytes) || synth.extension.equals("wav", ignoreCase = true)) {
+            val extracted = OggOpusAudioTranscoder.extractPcmFromWav(bytes)
+            if (extracted != null) {
+                val oggTarget = File(downloadsDir, "ai_voice_${timestamp}.ogg")
+                if (OggOpusAudioTranscoder.encodePcm16ToOggOpus(
+                        pcmBytes = extracted.first,
+                        sampleRate = extracted.second.sampleRate,
+                        channels = extracted.second.channels,
+                        outputFile = oggTarget
+                    )
+                ) {
+                    return oggTarget to "ogg"
+                }
+            }
+            val savedWav = runCatching { saveDownloadedMedia("ai_voice", "wav", bytes) }.getOrNull()
+            if (savedWav != null && savedWav.exists() && savedWav.length() > 128L) return savedWav to "wav"
+            return null
+        }
+
+        // 4. Compressed format (e.g. MP3) -> save temp and transcode to OGG/Opus on API 29+, else keep MP3
+        val ext = synth.extension.ifBlank { "mp3" }
+        val savedOrig = runCatching { saveDownloadedMedia("ai_voice", ext, bytes) }.getOrNull() ?: return null
+        val oggTarget = File(downloadsDir, "ai_voice_${timestamp}.ogg")
+        if (OggOpusAudioTranscoder.transcodeCompressedFileToOggOpus(savedOrig, oggTarget)) {
+            runCatching { savedOrig.delete() }
+            return oggTarget to "ogg"
+        }
+        return if (savedOrig.exists() && savedOrig.length() > 128L) savedOrig to ext else null
     }
 
     suspend fun synthesizeAdviceToAudioFile(text: String): File? {
@@ -445,11 +544,7 @@ class VoiceAudioHelper(private val appContext: Context) {
     }
 
     fun sanitizeForSpeech(raw: String): String =
-        raw.replace(Regex("[*#`_~•▪▫🔹🔸✅❌💳🧾👜👞✨🔥👑🤖🎙🔊📏🛡📋🛒🏦📱🏠▶◀]"), " ")
-            .replace(Regex("https?://\\S+"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(650)
+        PersianTtsTextNormalizer.normalizeForTts(raw)
 
     fun release() {
         stopRecordingInternal(discard = true)

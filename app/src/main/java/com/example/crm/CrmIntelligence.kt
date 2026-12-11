@@ -3,6 +3,7 @@ package com.example.crm
 import com.example.data.model.CrmCustomerThread
 import com.example.data.model.CrmLeadStage
 import com.example.data.model.CrmTopic
+import com.example.data.model.GatewayType
 import com.example.data.model.IncomingBaleMessage
 
 /**
@@ -89,13 +90,19 @@ object CrmIntelligence {
     )
 
     private val PAYMENT_CANONICAL_MAP: List<Pair<String, List<String>>> = listOf(
-        "اسنپ‌پی" to listOf("اسنپ پی", "اسنپ‌پی", "snapppay"),
-        "ترب‌پی" to listOf("ترب پی", "ترب‌پی", "torobpay"),
-        "دیجی‌پی" to listOf("دیجی پی", "دیجی‌پی", "digipay"),
+        "اسنپ‌پی" to listOf("اسنپ پی", "اسنپ‌پی", "snapppay", "snapp pay"),
+        "ترب‌پی" to listOf("ترب پی", "ترب‌پی", "torobpay", "torob pay"),
+        "دیجی‌پی" to listOf("دیجی پی", "دیجی‌پی", "digipay", "digi pay"),
+        "زرین‌پال" to listOf("زرین پال", "زرین‌پال", "زرینپال", "zarinpal", "zarinp.al"),
+        "آیدی‌پی" to listOf("آیدی پی", "آیدی‌پی", "ایدی پی", "idpay", "id pay"),
         "کیف پول بله" to listOf("کیف پول بله", "پرداخت بله", "فاکتور بله"),
         "کارت‌به‌کارت" to listOf("کارت به کارت", "کارت‌به‌کارت", "شماره کارت", "واریز کارت", "عابر بانک"),
         "درگاه آنلاین" to listOf("لینک پرداخت", "درگاه آنلاین", "پرداخت آنلاین", "پرداخت اینترنتی"),
         "پرداخت اقساطی" to listOf("قسطی", "اقساط", "اقساطی", "چند قسط")
+    )
+
+    private val PAYMENT_CONTEXT_HINTS = listOf(
+        "پرداخت", "قسط", "اقساط", "خرید", "بخرم", "لینک", "درگاه", "حساب", "واریز", "فاکتور", "بدم", "بزنم", "کنم"
     )
 
     private val BUYING_INTENT_KEYWORDS = listOf(
@@ -211,6 +218,44 @@ object CrmIntelligence {
             }
         }
         return result.toList()
+    }
+
+    /**
+     * Detects a specific payment gateway explicitly requested by the customer in text or voice transcript
+     * (e.g. "با اسنپ پرداخت کنم", "شماره کارت بفرست", "لینک زرین‌پال دارید؟").
+     */
+    fun detectRequestedGateway(rawText: String): GatewayType? {
+        if (rawText.isBlank()) return null
+        val norm = normalizePersianAndDigits(rawText)
+        val hasPaymentContext = PAYMENT_CONTEXT_HINTS.any { norm.contains(it) }
+
+        return when {
+            listOf("اسنپ پی", "snapppay", "snapp pay", "اسنپپی").any { norm.contains(it) } ||
+                (norm.contains("اسنپ") && hasPaymentContext) -> GatewayType.SNAPP_PAY
+
+            listOf("ترب پی", "torobpay", "torob pay", "تربپی").any { norm.contains(it) } ||
+                (norm.contains("ترب") && hasPaymentContext) -> GatewayType.TOROB_PAY
+
+            listOf("دیجی پی", "digipay", "digi pay", "دیجیپی").any { norm.contains(it) } ||
+                (norm.contains("دیجی") && hasPaymentContext) -> GatewayType.DIGIPAY
+
+            listOf("زرین پال", "زرینپال", "zarinpal", "zarinp.al").any { norm.contains(it) } ->
+                GatewayType.ZARINPAL
+
+            listOf("آیدی پی", "ایدی پی", "idpay", "id pay").any { norm.contains(it) } ->
+                GatewayType.IDPAY
+
+            listOf("کیف پول بله", "پرداخت بله", "فاکتور بله", "با بله پرداخت").any { norm.contains(it) } ->
+                GatewayType.BALE_WALLET
+
+            listOf("کارت به کارت", "شماره کارت", "واریز کارت", "کارت بزنم", "کارت بفرست", "عابر بانک").any { norm.contains(it) } ->
+                GatewayType.CARD_TO_CARD
+
+            listOf("لینک اختصاصی", "لینک مستقیم پرداخت").any { norm.contains(it) } ->
+                GatewayType.CUSTOM_LINK
+
+            else -> null
+        }
     }
 
     /**

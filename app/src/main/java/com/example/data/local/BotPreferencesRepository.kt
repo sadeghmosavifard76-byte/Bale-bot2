@@ -5,9 +5,16 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ai.NeedsDiscoverySettings
+import com.example.ai.TtsCatalog
+import com.example.ai.TtsConfig
+import com.example.ai.TtsProvider
+import com.example.data.model.AiProvider
 import com.example.data.model.BotSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,12 +58,21 @@ class BotPreferencesRepository(
         val DIGI_PAY_URL = stringPreferencesKey("digi_pay_url")
         val ZARINPAL_MANUAL_URL = stringPreferencesKey("zarinpal_manual_url")
         val IDPAY_MANUAL_URL = stringPreferencesKey("idpay_manual_url")
+        val GW_BALE_WALLET_ENABLED = booleanPreferencesKey("gw_bale_wallet_enabled")
+        val GW_SNAPP_PAY_ENABLED = booleanPreferencesKey("gw_snapp_pay_enabled")
+        val GW_TOROB_PAY_ENABLED = booleanPreferencesKey("gw_torob_pay_enabled")
+        val GW_DIGI_PAY_ENABLED = booleanPreferencesKey("gw_digi_pay_enabled")
+        val GW_ZARINPAL_ENABLED = booleanPreferencesKey("gw_zarinpal_enabled")
+        val GW_IDPAY_ENABLED = booleanPreferencesKey("gw_idpay_enabled")
+        val GW_CUSTOM_LINK_ENABLED = booleanPreferencesKey("gw_custom_link_enabled")
+        val GW_CARD_TO_CARD_ENABLED = booleanPreferencesKey("gw_card_to_card_enabled")
         val WELCOME_MESSAGE = stringPreferencesKey("welcome_message")
         val AI_AUTO_ASSIST = booleanPreferencesKey("ai_auto_assist")
         val AUTO_VOICE_REPLY = booleanPreferencesKey("auto_voice_reply")
         val LIVE_AUTO_POLLING = booleanPreferencesKey("live_auto_polling")
         val LOCAL_MODE_ENABLED = booleanPreferencesKey("local_mode_enabled")
         val AI_PRIMARY_MODEL = stringPreferencesKey("ai_primary_model")
+        val AI_THINKING_LEVEL = stringPreferencesKey("ai_thinking_level")
         val LAST_BALE_UPDATE_OFFSET = longPreferencesKey("last_bale_update_offset")
         val BROADCAST_RATE_LIMIT_MS = longPreferencesKey("broadcast_rate_limit_ms")
         val POLLING_STATUS_NOTE = stringPreferencesKey("polling_status_note")
@@ -70,6 +86,15 @@ class BotPreferencesRepository(
         val AI_PROVIDER = stringPreferencesKey("ai_provider")
         val GAPGPT_BASE_URL = stringPreferencesKey("gapgpt_base_url")
         val GAPGPT_MODEL = stringPreferencesKey("gapgpt_model")
+        val TTS_PROVIDER = stringPreferencesKey("tts_provider")
+        val TTS_MODEL = stringPreferencesKey("tts_model")
+        val TTS_VOICE_NAME = stringPreferencesKey("tts_voice_name")
+        val TTS_STYLE_INSTRUCTION = stringPreferencesKey("tts_style_instruction")
+        val TTS_SPEED = floatPreferencesKey("tts_speed")
+        val TTS_ALLOW_FALLBACK = booleanPreferencesKey("tts_allow_fallback")
+        val NEEDS_DISCOVERY_ENABLED = booleanPreferencesKey("needs_discovery_enabled")
+        val NEEDS_DISCOVERY_MAX_QUESTIONS = intPreferencesKey("needs_discovery_max_questions")
+        val NEEDS_DISCOVERY_QUESTIONS_JSON = stringPreferencesKey("needs_discovery_questions_json")
     }
 
     init {
@@ -166,10 +191,18 @@ class BotPreferencesRepository(
             idpayApiKey = secrets.idpayApiKey,
             zarinpalManualUrl = prefs[Keys.ZARINPAL_MANUAL_URL].orEmpty(),
             idpayManualUrl = prefs[Keys.IDPAY_MANUAL_URL].orEmpty(),
+            baleWalletEnabled = prefs[Keys.GW_BALE_WALLET_ENABLED] ?: true,
+            snappPayEnabled = prefs[Keys.GW_SNAPP_PAY_ENABLED] ?: true,
+            torobPayEnabled = prefs[Keys.GW_TOROB_PAY_ENABLED] ?: true,
+            digiPayEnabled = prefs[Keys.GW_DIGI_PAY_ENABLED] ?: true,
+            zarinpalEnabled = prefs[Keys.GW_ZARINPAL_ENABLED] ?: true,
+            idpayEnabled = prefs[Keys.GW_IDPAY_ENABLED] ?: true,
+            customLinkEnabled = prefs[Keys.GW_CUSTOM_LINK_ENABLED] ?: true,
+            cardToCardEnabled = prefs[Keys.GW_CARD_TO_CARD_ENABLED] ?: true,
             welcomeMessage = prefs[Keys.WELCOME_MESSAGE]
                 ?: "سلام! به فروشگاه محصولات چرم طبیعی خوش آمدید. برای دریافت کاتالوگ، مشاوره سایز یا لینک پرداخت پیام بدهید.",
             aiAutoAssistEnabled = prefs[Keys.AI_AUTO_ASSIST] ?: true,
-            autoVoiceReplyEnabled = prefs[Keys.AUTO_VOICE_REPLY] ?: false,
+            autoVoiceReplyEnabled = prefs[Keys.AUTO_VOICE_REPLY] ?: true,
             liveAutoPollingEnabled = prefs[Keys.LIVE_AUTO_POLLING] ?: false,
             customRulesEnabled = prefs[Keys.CUSTOM_RULES_ENABLED] ?: true,
             smartCatalogPhotoReplyEnabled = prefs[Keys.SMART_CATALOG_PHOTO_REPLY] ?: true,
@@ -182,30 +215,72 @@ class BotPreferencesRepository(
             autoImportChannelProductsEnabled = prefs[Keys.AUTO_IMPORT_CHANNEL_PRODUCTS] ?: true,
             geminiApiKey = secrets.geminiApiKey,
             aiPrimaryModel = prefs[Keys.AI_PRIMARY_MODEL] ?: DEFAULT_AI_MODEL,
+            aiThinkingLevel = com.example.ai.AiThinkingLevel.fromRaw(prefs[Keys.AI_THINKING_LEVEL]).name,
             aiProvider = prefs[Keys.AI_PROVIDER] ?: com.example.data.model.AiProvider.FIREBASE_GEMINI.name,
             gapGptApiKey = secrets.gapGptApiKey,
             gapGptBaseUrl = prefs[Keys.GAPGPT_BASE_URL]?.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
                 ?: BotSettings.DEFAULT_GAPGPT_BASE_URL,
             gapGptModel = prefs[Keys.GAPGPT_MODEL]?.ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
                 ?: BotSettings.DEFAULT_GAPGPT_MODEL,
+            ttsProvider = prefs[Keys.TTS_PROVIDER]?.takeIf { it.isNotBlank() } ?: TtsCatalog.inferInitialProvider(
+                aiProvider = AiProvider.fromRaw(prefs[Keys.AI_PROVIDER]),
+                hasGeminiKey = secrets.geminiApiKey.isNotBlank()
+            ).name,
+            ttsModel = prefs[Keys.TTS_MODEL]?.takeIf { it.isNotBlank() } ?: TtsCatalog.defaultModelFor(
+                TtsProvider.fromRaw(
+                    prefs[Keys.TTS_PROVIDER] ?: TtsCatalog.inferInitialProvider(
+                        aiProvider = AiProvider.fromRaw(prefs[Keys.AI_PROVIDER]),
+                        hasGeminiKey = secrets.geminiApiKey.isNotBlank()
+                    ).name
+                )
+            ),
+            ttsVoiceName = prefs[Keys.TTS_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: TtsCatalog.defaultVoiceFor(
+                TtsProvider.fromRaw(
+                    prefs[Keys.TTS_PROVIDER] ?: TtsCatalog.inferInitialProvider(
+                        aiProvider = AiProvider.fromRaw(prefs[Keys.AI_PROVIDER]),
+                        hasGeminiKey = secrets.geminiApiKey.isNotBlank()
+                    ).name
+                )
+            ),
+            ttsStyleInstruction = prefs[Keys.TTS_STYLE_INSTRUCTION]?.takeIf { it.isNotBlank() }
+                ?: TtsCatalog.DEFAULT_STYLE_INSTRUCTION,
+            ttsSpeed = (prefs[Keys.TTS_SPEED] ?: TtsCatalog.DEFAULT_SPEED)
+                .coerceIn(TtsCatalog.MIN_SPEED, TtsCatalog.MAX_SPEED),
+            ttsAllowFallback = prefs[Keys.TTS_ALLOW_FALLBACK] ?: false,
+            needsDiscoveryEnabled = prefs[Keys.NEEDS_DISCOVERY_ENABLED] ?: true,
+            needsDiscoveryMaxQuestions = (prefs[Keys.NEEDS_DISCOVERY_MAX_QUESTIONS]
+                ?: NeedsDiscoverySettings.DEFAULT_MAX_QUESTIONS)
+                .coerceIn(NeedsDiscoverySettings.MIN_QUESTIONS, NeedsDiscoverySettings.MAX_QUESTIONS),
+            needsDiscoveryQuestionsJson = prefs[Keys.NEEDS_DISCOVERY_QUESTIONS_JSON].orEmpty(),
             broadcastRateLimitMs = prefs[Keys.BROADCAST_RATE_LIMIT_MS] ?: DEFAULT_BROADCAST_RATE_LIMIT_MS
         )
     }
 
-    suspend fun saveSettings(settings: BotSettings) {
-        // Tokens & financial secrets go ONLY to AES-256-GCM encrypted SecretStore (never plain DataStore or Room)
+    suspend fun saveSettings(
+        settings: BotSettings,
+        explicitlyClearedSecrets: Set<String> = emptySet()
+    ) {
+        // Tokens & financial secrets go ONLY to AES-256-GCM encrypted SecretStore (never plain DataStore or Room).
+        // If an encrypted field is left blank without an explicit delete action, preserve the existing stored secret!
+        val existing = secretStore.readNow()
+        fun resolveSecret(newValue: String, existingValue: String, key: String): String {
+            if (key in explicitlyClearedSecrets) return ""
+            val trimmed = newValue.trim()
+            return if (trimmed.isNotEmpty()) trimmed else existingValue
+        }
+
         secretStore.save(
             SecretCredentials(
-                botToken = settings.botToken,
-                paymentProviderToken = settings.paymentProviderToken,
-                geminiApiKey = settings.geminiApiKey,
-                cardNumber = settings.cardNumber,
-                cardOwnerName = settings.cardOwnerName,
-                zarinpalMerchantId = settings.zarinpalMerchantId,
-                idpayApiKey = settings.idpayApiKey,
-                websiteApiKey = settings.websiteApiKey,
-                websiteApiSecret = settings.websiteApiSecret,
-                gapGptApiKey = settings.gapGptApiKey
+                botToken = resolveSecret(settings.botToken, existing.botToken, SecretStore.KEY_BOT_TOKEN),
+                paymentProviderToken = resolveSecret(settings.paymentProviderToken, existing.paymentProviderToken, SecretStore.KEY_PROVIDER_TOKEN),
+                geminiApiKey = resolveSecret(settings.geminiApiKey, existing.geminiApiKey, SecretStore.KEY_GEMINI_KEY),
+                cardNumber = resolveSecret(settings.cardNumber, existing.cardNumber, SecretStore.KEY_CARD_NUMBER),
+                cardOwnerName = resolveSecret(settings.cardOwnerName, existing.cardOwnerName, SecretStore.KEY_CARD_OWNER),
+                zarinpalMerchantId = resolveSecret(settings.zarinpalMerchantId, existing.zarinpalMerchantId, SecretStore.KEY_ZARINPAL_MERCHANT),
+                idpayApiKey = resolveSecret(settings.idpayApiKey, existing.idpayApiKey, SecretStore.KEY_IDPAY_KEY),
+                websiteApiKey = resolveSecret(settings.websiteApiKey, existing.websiteApiKey, SecretStore.KEY_WEBSITE_API_KEY),
+                websiteApiSecret = resolveSecret(settings.websiteApiSecret, existing.websiteApiSecret, SecretStore.KEY_WEBSITE_API_SECRET),
+                gapGptApiKey = resolveSecret(settings.gapGptApiKey, existing.gapGptApiKey, SecretStore.KEY_GAPGPT_KEY)
             )
         )
         // Non-sensitive preferences go to DataStore
@@ -224,6 +299,14 @@ class BotPreferencesRepository(
             prefs[Keys.DIGI_PAY_URL] = settings.digiPayUrl.trim()
             prefs[Keys.ZARINPAL_MANUAL_URL] = settings.zarinpalManualUrl.trim()
             prefs[Keys.IDPAY_MANUAL_URL] = settings.idpayManualUrl.trim()
+            prefs[Keys.GW_BALE_WALLET_ENABLED] = settings.baleWalletEnabled
+            prefs[Keys.GW_SNAPP_PAY_ENABLED] = settings.snappPayEnabled
+            prefs[Keys.GW_TOROB_PAY_ENABLED] = settings.torobPayEnabled
+            prefs[Keys.GW_DIGI_PAY_ENABLED] = settings.digiPayEnabled
+            prefs[Keys.GW_ZARINPAL_ENABLED] = settings.zarinpalEnabled
+            prefs[Keys.GW_IDPAY_ENABLED] = settings.idpayEnabled
+            prefs[Keys.GW_CUSTOM_LINK_ENABLED] = settings.customLinkEnabled
+            prefs[Keys.GW_CARD_TO_CARD_ENABLED] = settings.cardToCardEnabled
             prefs[Keys.WELCOME_MESSAGE] = settings.welcomeMessage.trim()
             prefs[Keys.AI_AUTO_ASSIST] = settings.aiAutoAssistEnabled
             prefs[Keys.AUTO_VOICE_REPLY] = settings.autoVoiceReplyEnabled
@@ -236,10 +319,45 @@ class BotPreferencesRepository(
             prefs[Keys.PRODUCT_SOURCE_CHANNELS] = settings.productSourceChannels.trim()
             prefs[Keys.AUTO_IMPORT_CHANNEL_PRODUCTS] = settings.autoImportChannelProductsEnabled
             prefs[Keys.AI_PRIMARY_MODEL] = settings.aiPrimaryModel.ifBlank { DEFAULT_AI_MODEL }
+            prefs[Keys.AI_THINKING_LEVEL] = settings.aiThinkingLevelEnum().name
             prefs[Keys.AI_PROVIDER] = settings.aiProviderEnum().name
             prefs[Keys.GAPGPT_BASE_URL] = settings.gapGptBaseUrl.trim().trimEnd('/').ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
             prefs[Keys.GAPGPT_MODEL] = settings.gapGptModel.trim().ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
+            val ttsProv = settings.ttsProviderEnum()
+            prefs[Keys.TTS_PROVIDER] = ttsProv.name
+            prefs[Keys.TTS_MODEL] = settings.ttsModel.trim().ifBlank { TtsCatalog.defaultModelFor(ttsProv) }
+            prefs[Keys.TTS_VOICE_NAME] = settings.ttsVoiceName.trim().ifBlank { TtsCatalog.defaultVoiceFor(ttsProv) }
+            prefs[Keys.TTS_STYLE_INSTRUCTION] = settings.ttsStyleInstruction.trim().ifBlank { TtsCatalog.DEFAULT_STYLE_INSTRUCTION }
+            prefs[Keys.TTS_SPEED] = settings.ttsSpeed.coerceIn(TtsCatalog.MIN_SPEED, TtsCatalog.MAX_SPEED)
+            prefs[Keys.TTS_ALLOW_FALLBACK] = settings.ttsAllowFallback
+            prefs[Keys.NEEDS_DISCOVERY_ENABLED] = settings.needsDiscoveryEnabled
+            prefs[Keys.NEEDS_DISCOVERY_MAX_QUESTIONS] = settings.needsDiscoveryMaxQuestions.coerceIn(
+                NeedsDiscoverySettings.MIN_QUESTIONS,
+                NeedsDiscoverySettings.MAX_QUESTIONS
+            )
+            prefs[Keys.NEEDS_DISCOVERY_QUESTIONS_JSON] = settings.needsDiscoveryQuestionsJson.trim()
             prefs[Keys.BROADCAST_RATE_LIMIT_MS] = settings.broadcastRateLimitMs.coerceIn(150L, 5_000L)
+        }
+    }
+
+    /** Saves ONLY the unified TTS speaker/voice configuration without touching secrets or other settings. */
+    suspend fun saveTtsConfig(config: TtsConfig) {
+        context.applicationContext.botSettingsDataStore.edit { prefs ->
+            prefs[Keys.TTS_PROVIDER] = config.provider.name
+            prefs[Keys.TTS_MODEL] = config.effectiveModel()
+            prefs[Keys.TTS_VOICE_NAME] = config.effectiveVoiceName()
+            prefs[Keys.TTS_STYLE_INSTRUCTION] = config.effectiveStyleInstruction()
+            prefs[Keys.TTS_SPEED] = config.effectiveSpeed()
+            prefs[Keys.TTS_ALLOW_FALLBACK] = config.allowFallback
+        }
+    }
+
+    /** Saves ONLY the Stage 6 customer needs discovery settings without touching secrets or other preferences. */
+    suspend fun saveNeedsDiscoverySettings(config: NeedsDiscoverySettings) {
+        context.applicationContext.botSettingsDataStore.edit { prefs ->
+            prefs[Keys.NEEDS_DISCOVERY_ENABLED] = config.enabled
+            prefs[Keys.NEEDS_DISCOVERY_MAX_QUESTIONS] = config.effectiveMaxQuestions()
+            prefs[Keys.NEEDS_DISCOVERY_QUESTIONS_JSON] = config.toQuestionsJson()
         }
     }
 

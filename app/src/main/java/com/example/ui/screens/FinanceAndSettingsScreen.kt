@@ -21,6 +21,8 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
@@ -34,6 +36,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -42,6 +46,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.NeedsDiscoverySettings
+import com.example.ai.TtsConfig
+import com.example.ai.VoiceDispatchLogEntry
 import com.example.data.model.BotContact
 import com.example.data.model.BotSettings
 import com.example.data.model.CrmCustomerThread
@@ -52,6 +59,8 @@ import com.example.ui.components.AtelierPrimaryButton
 import com.example.ui.components.AtelierSectionHeader
 import com.example.ui.components.AtelierTonalButton
 import com.example.ui.components.HeroBanner
+import com.example.ui.components.NeedsDiscoverySettingsDialog
+import com.example.ui.components.VoiceSettingsSection
 import com.example.ui.components.leatherStitchBorder
 import com.example.util.SecretMasker
 
@@ -79,9 +88,17 @@ fun FinanceAndSettingsScreen(
     onExportJsonBackup: () -> Unit,
     onRestoreJsonBackup: () -> Unit,
     onTriggerCloudSync: () -> Unit,
-    onSignOut: (() -> Unit)?
+    onSignOut: (() -> Unit)?,
+    dynamicGeminiTtsModels: List<String> = emptyList(),
+    isLoadingGeminiTtsModels: Boolean = false,
+    voiceDispatchLogs: List<VoiceDispatchLogEntry> = emptyList(),
+    onRefreshGeminiTtsModels: () -> Unit = {},
+    onPreviewTtsVoice: (TtsConfig, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
+    onSaveDefaultTtsConfig: (TtsConfig) -> Unit = {},
+    onSaveNeedsDiscoverySettings: (NeedsDiscoverySettings) -> Unit = {}
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var showNeedsDiscoveryDialog by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = selectedSubTab != 0) {
         selectedSubTab = 0
@@ -108,6 +125,13 @@ fun FinanceAndSettingsScreen(
                 leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 modifier = Modifier.testTag("finance_subtab_settings")
             )
+            FilterChip(
+                selected = selectedSubTab == 2,
+                onClick = { selectedSubTab = 2 },
+                label = { Text(stringResource(R.string.finance_tab_voice)) },
+                leadingIcon = { Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.testTag("finance_subtab_voice")
+            )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -123,19 +147,101 @@ fun FinanceAndSettingsScreen(
                     onMarkStatus = onMarkStatus,
                     onAdvanceOrderStatus = onAdvanceOrderStatus,
                     onDeleteLink = onDeleteLink,
-                    onSendToBale = onSendToBale
+                    onSendToBale = onSendToBale,
+                    onOpenBotSettings = onOpenBotSettings
+                )
+                2 -> VoiceSettingsPanel(
+                    settings = settings,
+                    dynamicGeminiModels = dynamicGeminiTtsModels,
+                    isLoadingGeminiModels = isLoadingGeminiTtsModels,
+                    voiceDispatchLogs = voiceDispatchLogs,
+                    onRefreshGeminiModels = onRefreshGeminiTtsModels,
+                    onPreviewVoice = onPreviewTtsVoice,
+                    onSaveDefaultVoice = onSaveDefaultTtsConfig
                 )
                 else -> SettingsAndBackupPanel(
                     settings = settings,
                     isSignedInCloud = isSignedInCloud,
                     isBusy = isBusy,
                     onOpenBotSettings = onOpenBotSettings,
+                    onOpenVoiceSettings = { selectedSubTab = 2 },
+                    onOpenNeedsDiscoverySettings = { showNeedsDiscoveryDialog = true },
                     onOpenHtmlExport = onOpenHtmlExport,
                     onExportJsonBackup = onExportJsonBackup,
                     onRestoreJsonBackup = onRestoreJsonBackup,
                     onTriggerCloudSync = onTriggerCloudSync,
                     onSignOut = onSignOut
                 )
+            }
+        }
+    }
+
+    if (showNeedsDiscoveryDialog) {
+        NeedsDiscoverySettingsDialog(
+            initial = settings.needsDiscoverySettings(),
+            onDismiss = { showNeedsDiscoveryDialog = false },
+            onSave = { updated ->
+                onSaveNeedsDiscoverySettings(updated)
+                showNeedsDiscoveryDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun VoiceSettingsPanel(
+    settings: BotSettings,
+    dynamicGeminiModels: List<String>,
+    isLoadingGeminiModels: Boolean,
+    voiceDispatchLogs: List<VoiceDispatchLogEntry>,
+    onRefreshGeminiModels: () -> Unit,
+    onPreviewVoice: (TtsConfig, (Boolean, String) -> Unit) -> Unit,
+    onSaveDefaultVoice: (TtsConfig) -> Unit
+) {
+    var draftTts by remember(
+        settings.ttsProvider,
+        settings.ttsModel,
+        settings.ttsVoiceName,
+        settings.ttsStyleInstruction,
+        settings.ttsSpeed,
+        settings.ttsAllowFallback
+    ) {
+        mutableStateOf(TtsConfig.fromSettings(settings))
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            HeroBanner(
+                badge = "صدای ثابت و باکیفیت",
+                title = "تنظیمات صدا و گوینده ربات",
+                subtitle = "یک گوینده ثابت برای همه مسیرها انتخاب و پیش‌نمایش کنید. خروجی به‌صورت OGG/Opus با نرمال‌سازی کامل اعداد و قیمت فارسی ارسال می‌شود.",
+                icon = Icons.Default.RecordVoiceOver
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().leatherStitchBorder(cornerRadius = 20.dp),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    VoiceSettingsSection(
+                        config = draftTts,
+                        onConfigChange = { draftTts = it },
+                        dynamicGeminiModels = dynamicGeminiModels,
+                        isLoadingGeminiModels = isLoadingGeminiModels,
+                        onRefreshGeminiModels = onRefreshGeminiModels,
+                        onPreviewVoice = onPreviewVoice,
+                        onSaveDefaultVoice = onSaveDefaultVoice,
+                        voiceDispatchLogs = voiceDispatchLogs,
+                        showSaveDefaultButton = true,
+                        showDispatchLog = true
+                    )
+                }
             }
         }
     }
@@ -147,6 +253,8 @@ private fun SettingsAndBackupPanel(
     isSignedInCloud: Boolean,
     isBusy: Boolean,
     onOpenBotSettings: () -> Unit,
+    onOpenVoiceSettings: () -> Unit,
+    onOpenNeedsDiscoverySettings: () -> Unit,
     onOpenHtmlExport: () -> Unit,
     onExportJsonBackup: () -> Unit,
     onRestoreJsonBackup: () -> Unit,
@@ -156,6 +264,7 @@ private fun SettingsAndBackupPanel(
     val maskedToken = SecretMasker.maskToken(settings.botToken)
     val maskedGemini = SecretMasker.maskToken(settings.geminiApiKey)
     val maskedGapGpt = SecretMasker.maskToken(settings.gapGptApiKey)
+    val activeTts = TtsConfig.fromSettings(settings)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -191,11 +300,22 @@ private fun SettingsAndBackupPanel(
                     )
                     val activeProvider = settings.aiProviderEnum()
                     val activeModel = settings.activeAiModelLabel()
+                    val activeThinking = settings.aiThinkingLevelEnum()
                     val aiReadyLabel = if (settings.isAiReady()) "آماده" else "نیاز به کلید API"
                     Text(
                         text = "موتور هوش مصنوعی فعال: ${activeProvider.faLabel} • مدل: $activeModel ($aiReadyLabel)",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (settings.isAiReady()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = "سطح تفکر فروشنده هوشمند: ${activeThinking.faLabel}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "گوینده ثابت صدا: ${activeTts.effectiveVoiceName()} • مدل: ${activeTts.effectiveModel()} (${activeTts.provider.faLabel})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (maskedGapGpt.isNotEmpty()) {
                         val keyOwnerLabel = if (activeProvider.usesExternalApi) activeProvider.faLabel else "سرویس خارجی AI"
@@ -212,7 +332,7 @@ private fun SettingsAndBackupPanel(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    val maskedCard = SecretMasker.maskCardNumber(settings.cardNumber)
+                    val maskedCard = SecretMasker.maskCardDisplayFa(settings.cardNumber, settings.cardOwnerName)
                     if (maskedCard.isNotEmpty()) {
                         Text(
                             text = "کارت بانکی رمزنگاری‌شده: $maskedCard",
@@ -220,6 +340,16 @@ private fun SettingsAndBackupPanel(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    val ndCfg = settings.needsDiscoverySettings()
+                    Text(
+                        text = "نیازسنجی هوشمند مشتری: " + if (ndCfg.enabled) {
+                            "فعال • حداکثر ${ndCfg.effectiveMaxQuestions()} سؤال پیش از پیشنهاد"
+                        } else {
+                            "غیرفعال"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ndCfg.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -231,12 +361,24 @@ private fun SettingsAndBackupPanel(
                             modifier = Modifier.weight(1f).testTag("settings_hub_open_bot_settings_btn")
                         )
                         AtelierTonalButton(
-                            text = stringResource(R.string.export_html),
-                            icon = Icons.Default.Code,
-                            onClick = onOpenHtmlExport,
-                            modifier = Modifier.weight(1f).testTag("settings_hub_html_export_btn")
+                            text = "تنظیمات صدا",
+                            icon = Icons.Default.RecordVoiceOver,
+                            onClick = onOpenVoiceSettings,
+                            modifier = Modifier.weight(1f).testTag("settings_hub_open_voice_btn")
                         )
                     }
+                    AtelierTonalButton(
+                        text = "تنظیمات نیازسنجی مشتری (سؤال‌ها و دکمه‌ها)",
+                        icon = Icons.Default.Psychology,
+                        onClick = onOpenNeedsDiscoverySettings,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_hub_open_needs_discovery_btn")
+                    )
+                    AtelierTonalButton(
+                        text = stringResource(R.string.export_html),
+                        icon = Icons.Default.Code,
+                        onClick = onOpenHtmlExport,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_hub_html_export_btn")
+                    )
                 }
             }
         }

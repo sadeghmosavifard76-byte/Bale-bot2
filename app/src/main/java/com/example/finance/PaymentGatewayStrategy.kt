@@ -2,6 +2,7 @@ package com.example.finance
 
 import com.example.data.model.BotSettings
 import com.example.data.model.GatewayType
+import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
 import com.example.data.model.formatToman
 import com.example.util.SecretMasker
@@ -34,19 +35,14 @@ interface PaymentGatewayStrategy {
     fun resolve(link: PaymentLink, settings: BotSettings): PaymentResolution
 }
 
-private fun String.asValidHttpUrlOrNull(): String? {
-    val clean = trim()
-    return if (clean.startsWith("https://", ignoreCase = true) || clean.startsWith("http://", ignoreCase = true)) {
-        clean
-    } else null
-}
+private fun String.asValidHttpUrlOrNull(): String? = PaymentUrlNormalizer.normalize(this)
 
 private fun buildHeader(link: PaymentLink, settings: BotSettings, gatewayLabel: String): String = buildString {
     append("🧾 فاکتور سفارش — ${settings.shopName}\n")
     append("━━━━━━━━━━━━━━━\n")
     append("👜 سفارش: ${link.title}\n")
     if (link.productName.isNotBlank()) append("📦 محصول: ${link.productName}\n")
-    append("💰 مبلغ قابل پرداخت: ${formatToman(link.amountToman)}\n")
+    if (link.amountToman > 0L) append("💰 مبلغ قابل پرداخت: ${formatToman(link.amountToman)}\n")
     append("💳 روش پرداخت: $gatewayLabel\n")
     if (link.trackingCode.isNotBlank()) append("🔖 کد پیگیری: ${link.trackingCode}\n")
 }
@@ -182,8 +178,9 @@ class CardToCardStrategy : PaymentGatewayStrategy {
         val rawCard = settings.cardNumber.trim().ifBlank {
             link.url.trim().takeIf { it.any(Char::isDigit) }.orEmpty()
         }
+        val cleanOwner = settings.cardOwnerName.trim()
         val maskedForUi = if (rawCard.isNotBlank()) {
-            val ownerSuffix = if (settings.cardOwnerName.isNotBlank()) " (${settings.cardOwnerName})" else ""
+            val ownerSuffix = if (cleanOwner.isNotEmpty()) " – $cleanOwner" else ""
             "${SecretMasker.maskCardNumber(rawCard)}$ownerSuffix"
         } else {
             "شماره کارت در تنظیمات امن ثبت نشده"
@@ -195,10 +192,10 @@ class CardToCardStrategy : PaymentGatewayStrategy {
             } else {
                 append("\n🏦 شماره کارت فروشگاه پس از تأیید نهایی ارسال می‌شود.\n")
             }
-            if (settings.cardOwnerName.isNotBlank()) {
-                append("👤 به نام: ${settings.cardOwnerName}\n")
+            if (cleanOwner.isNotEmpty()) {
+                append("👤 به نام: $cleanOwner\n")
             }
-            append("لطفاً پس از واریز، تصویر رسید را همینجا در بله ارسال فرمایید.")
+            append("📸 لطفاً پس از واریز، عکس رسید پرداخت را همینجا در بله ارسال فرمایید.")
         }
 
         return PaymentResolution(
@@ -347,4 +344,53 @@ object PaymentStrategyRegistry {
     fun allEightStrategies(): List<PaymentGatewayStrategy> = listOf(
         bale, snapp, torob, digi, card, zarinpal, idpay, custom
     )
+}
+
+/**
+ * Routes callback gateway codes and [PaymentLink] requests to their dedicated [PaymentGatewayStrategy].
+ * Used by [com.example.service.BaleAutoResponderEngine] so selecting a specific payment method
+ * (e.g. Card-to-Card) returns only that gateway's instructions rather than re-sending the whole payment menu.
+ */
+object PaymentGatewayRouter {
+
+    fun gatewayFromCallbackCode(gatewayCode: String): GatewayType = when (gatewayCode.trim().lowercase()) {
+        "card", "card_to_card" -> GatewayType.CARD_TO_CARD
+        "bale", "bale_wallet", "bale_invoice", "wallet" -> GatewayType.BALE_WALLET
+        "snapp", "snapp_pay" -> GatewayType.SNAPP_PAY
+        "torob", "torob_pay" -> GatewayType.TOROB_PAY
+        "digi", "digipay" -> GatewayType.DIGIPAY
+        "zarinpal" -> GatewayType.ZARINPAL
+        "idpay" -> GatewayType.IDPAY
+        else -> GatewayType.CUSTOM_LINK
+    }
+
+    fun resolve(link: PaymentLink, settings: BotSettings): PaymentResolution =
+        PaymentStrategyRegistry.resolve(link, settings)
+
+    fun resolve(
+        gatewayCode: String,
+        trackingCode: String,
+        settings: BotSettings,
+        product: LeatherProduct? = null,
+        paymentLinks: List<PaymentLink> = emptyList()
+    ): PaymentResolution {
+        val gateway = gatewayFromCallbackCode(gatewayCode)
+        val cleanTracking = trackingCode.trim().takeIf {
+            it.isNotEmpty() && !it.equals("pay", ignoreCase = true) && !it.equals("inv", ignoreCase = true)
+        }.orEmpty()
+        val catalogFallbackUrl = PaymentGatewayCatalog.resolveSingle(gateway, settings, paymentLinks).effectiveUrl
+        val resolvedUrl = PaymentUrlNormalizer.normalize(product?.paymentUrl)
+            ?: catalogFallbackUrl
+            ?: ""
+        val link = PaymentLink(
+            id = cleanTracking.ifBlank { gateway.name.lowercase() },
+            title = product?.title?.takeIf { it.isNotBlank() } ?: "پرداخت سفارش ${settings.shopName}",
+            productName = product?.title.orEmpty(),
+            amountToman = product?.priceToman ?: 0L,
+            gatewayType = gateway.name,
+            url = resolvedUrl,
+            trackingCode = cleanTracking
+        )
+        return PaymentStrategyRegistry.forGateway(gateway).resolve(link, settings)
+    }
 }

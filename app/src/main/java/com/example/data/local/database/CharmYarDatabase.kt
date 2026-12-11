@@ -10,19 +10,27 @@ import com.example.data.local.database.dao.AiKnowledgeDao
 import com.example.data.local.database.dao.AutoReplyRuleDao
 import com.example.data.local.database.dao.BotMessageDao
 import com.example.data.local.database.dao.BroadcastLogDao
+import com.example.data.local.database.dao.ChatOrderStateDao
+import com.example.data.local.database.dao.ChatPreferenceDao
 import com.example.data.local.database.dao.ContentDraftDao
+import com.example.data.local.database.dao.CustomerNeedProfileDao
 import com.example.data.local.database.dao.LeatherProductDao
 import com.example.data.local.database.dao.MessageTemplateDao
 import com.example.data.local.database.dao.PaymentLinkDao
+import com.example.data.local.database.dao.ProcessedUpdateDao
 import com.example.data.local.database.dao.SavedChatDao
 import com.example.data.local.database.entities.AiKnowledgeEntity
 import com.example.data.local.database.entities.AutoReplyRuleEntity
 import com.example.data.local.database.entities.BotMessageEntity
 import com.example.data.local.database.entities.BroadcastLogEntity
+import com.example.data.local.database.entities.ChatOrderStateEntity
+import com.example.data.local.database.entities.ChatPreferenceEntity
 import com.example.data.local.database.entities.ContentDraftEntity
+import com.example.data.local.database.entities.CustomerNeedProfileEntity
 import com.example.data.local.database.entities.LeatherProductEntity
 import com.example.data.local.database.entities.MessageTemplateEntity
 import com.example.data.local.database.entities.PaymentLinkEntity
+import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.local.database.entities.SavedChatEntity
 
 @Database(
@@ -35,9 +43,13 @@ import com.example.data.local.database.entities.SavedChatEntity
         BroadcastLogEntity::class,
         MessageTemplateEntity::class,
         AiKnowledgeEntity::class,
-        ContentDraftEntity::class
+        ContentDraftEntity::class,
+        ProcessedUpdateEntity::class,
+        ChatPreferenceEntity::class,
+        ChatOrderStateEntity::class,
+        CustomerNeedProfileEntity::class
     ],
-    version = 2,
+    version = 6,
     exportSchema = true
 )
 abstract class CharmYarDatabase : RoomDatabase() {
@@ -50,6 +62,10 @@ abstract class CharmYarDatabase : RoomDatabase() {
     abstract fun messageTemplateDao(): MessageTemplateDao
     abstract fun aiKnowledgeDao(): AiKnowledgeDao
     abstract fun contentDraftDao(): ContentDraftDao
+    abstract fun processedUpdateDao(): ProcessedUpdateDao
+    abstract fun chatPreferenceDao(): ChatPreferenceDao
+    abstract fun chatOrderStateDao(): ChatOrderStateDao
+    abstract fun customerNeedProfileDao(): CustomerNeedProfileDao
 
     companion object {
         const val DB_NAME = "charmyar_crm_room.db"
@@ -288,6 +304,140 @@ abstract class CharmYarDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit lossless migration from v2 to v3 adding persistent `processed_updates` table
+         * for deduplicating Bale updateIds and callbackIds across restarts (7-day retention).
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `processed_updates` (
+                        `updateId` INTEGER NOT NULL,
+                        `callbackId` TEXT,
+                        `processedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`updateId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_processed_updates_callbackId` ON `processed_updates` (`callbackId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_processed_updates_processedAtEpochMs` ON `processed_updates` (`processedAtEpochMs`)")
+            }
+        }
+
+        /**
+         * Explicit lossless migration from v3 to v4 adding `chat_preferences` table
+         * to persist per-chatId `voiceEnabled` preference (default true).
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_preferences` (
+                        `chatId` TEXT NOT NULL,
+                        `voiceEnabled` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`chatId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_chat_preferences_updatedAtEpochMs` ON `chat_preferences` (`updatedAtEpochMs`)")
+            }
+        }
+
+        /**
+         * Explicit lossless migration from v4 to v5 adding `chat_order_states` table
+         * to persist per-chatId conversation state, order selections, customer profile, and fallback history.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_order_states` (
+                        `chatId` TEXT NOT NULL,
+                        `stage` TEXT NOT NULL,
+                        `selectedProductId` TEXT NOT NULL,
+                        `selectedProductTitle` TEXT NOT NULL,
+                        `selectedColor` TEXT NOT NULL,
+                        `selectedSize` TEXT NOT NULL,
+                        `selectedLeatherType` TEXT NOT NULL,
+                        `quantity` INTEGER NOT NULL,
+                        `budgetToman` INTEGER NOT NULL,
+                        `city` TEXT NOT NULL,
+                        `deliveryMethod` TEXT NOT NULL,
+                        `paymentGateway` TEXT NOT NULL,
+                        `customerName` TEXT NOT NULL,
+                        `customerGender` TEXT NOT NULL,
+                        `customerStylePreference` TEXT NOT NULL,
+                        `customerNotes` TEXT NOT NULL,
+                        `lastIntent` TEXT NOT NULL,
+                        `lastFallbackKey` TEXT NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`chatId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_chat_order_states_updatedAtEpochMs` ON `chat_order_states` (`updatedAtEpochMs`)")
+            }
+        }
+
+        /**
+         * Explicit lossless migration from v5 to v6 adding `customer_need_profiles` table
+         * to store per-customer needs discovery fields with provenance (source + timestamp).
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `customer_need_profiles` (
+                        `chatId` TEXT NOT NULL,
+                        `recipient` TEXT NOT NULL,
+                        `recipientSource` TEXT NOT NULL,
+                        `recipientUpdatedAt` INTEGER NOT NULL,
+                        `consumerGender` TEXT NOT NULL,
+                        `consumerGenderSource` TEXT NOT NULL,
+                        `consumerGenderUpdatedAt` INTEGER NOT NULL,
+                        `ageGroup` TEXT NOT NULL,
+                        `ageGroupSource` TEXT NOT NULL,
+                        `ageGroupUpdatedAt` INTEGER NOT NULL,
+                        `productType` TEXT NOT NULL,
+                        `productTypeSource` TEXT NOT NULL,
+                        `productTypeUpdatedAt` INTEGER NOT NULL,
+                        `usage` TEXT NOT NULL,
+                        `usageSource` TEXT NOT NULL,
+                        `usageUpdatedAt` INTEGER NOT NULL,
+                        `priority` TEXT NOT NULL,
+                        `prioritySource` TEXT NOT NULL,
+                        `priorityUpdatedAt` INTEGER NOT NULL,
+                        `colorAndMatching` TEXT NOT NULL,
+                        `colorAndMatchingSource` TEXT NOT NULL,
+                        `colorAndMatchingUpdatedAt` INTEGER NOT NULL,
+                        `sizeAndFootWidth` TEXT NOT NULL,
+                        `sizeAndFootWidthSource` TEXT NOT NULL,
+                        `sizeAndFootWidthUpdatedAt` INTEGER NOT NULL,
+                        `carrySize` TEXT NOT NULL,
+                        `carrySizeSource` TEXT NOT NULL,
+                        `carrySizeUpdatedAt` INTEGER NOT NULL,
+                        `budget` TEXT NOT NULL,
+                        `budgetSource` TEXT NOT NULL,
+                        `budgetUpdatedAt` INTEGER NOT NULL,
+                        `neededBy` TEXT NOT NULL,
+                        `neededBySource` TEXT NOT NULL,
+                        `neededByUpdatedAt` INTEGER NOT NULL,
+                        `questionsAskedCount` INTEGER NOT NULL,
+                        `lastAskedStep` TEXT NOT NULL,
+                        `awaitingOtherStep` TEXT NOT NULL,
+                        `browsingOnly` INTEGER NOT NULL,
+                        `firstRecommendationSent` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`chatId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_customer_need_profiles_updatedAtEpochMs` ON `customer_need_profiles` (`updatedAtEpochMs`)")
+            }
+        }
+
         @Volatile
         private var instance: CharmYarDatabase? = null
 
@@ -298,7 +448,7 @@ abstract class CharmYarDatabase : RoomDatabase() {
                     CharmYarDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { instance = it }
             }

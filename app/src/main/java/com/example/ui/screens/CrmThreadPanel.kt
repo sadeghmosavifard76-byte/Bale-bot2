@@ -75,10 +75,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.example.data.local.database.entities.CustomerNeedProfileEntity
 import com.example.data.model.CrmCustomerThread
 import com.example.data.model.IncomingBaleMessage
 import com.example.data.model.LeatherProduct
 import com.example.data.model.formatToman
+import com.example.ui.components.CustomerNeedProfileCard
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -101,7 +103,21 @@ fun CrmThreadDetailDialog(
     onSendVoicePreview: (String) -> Unit,
     onDiscardVoicePreview: () -> Unit,
     onCancelVoiceRecording: () -> Unit,
-    onTogglePlayAudio: (String, String) -> Unit
+    onTogglePlayAudio: (String, String) -> Unit,
+    needProfile: CustomerNeedProfileEntity? = null,
+    onSaveNeedProfile: (
+        recipient: String,
+        consumerGender: String,
+        ageGroup: String,
+        productType: String,
+        usage: String,
+        priority: String,
+        colorAndMatching: String,
+        sizeAndFootWidth: String,
+        carrySize: String,
+        budget: String,
+        neededBy: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     var replyText by remember { mutableStateOf("") }
@@ -236,6 +252,13 @@ fun CrmThreadDetailDialog(
                 ) {
                     item {
                         Spacer(Modifier.height(6.dp))
+                        CustomerNeedProfileCard(
+                            chatId = thread.chatId,
+                            profile = needProfile,
+                            onSaveManualEdit = onSaveNeedProfile
+                        )
+                    }
+                    item {
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(

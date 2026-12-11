@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,8 +19,6 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AlertDialog
@@ -50,66 +49,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ai.AiModelCatalog
+import com.example.ai.TtsConfig
+import com.example.ai.VoiceDispatchLogEntry
+import com.example.data.local.SecretStore
 import com.example.data.model.BaleWebhookStatus
 import com.example.data.model.BotSettings
+import com.example.data.model.PaymentLink
+import com.example.ui.components.PaymentGatewaySettingsSection
+import com.example.ui.components.ProtectedSecretField
+import com.example.ui.components.VoiceSettingsSection
 import com.example.util.SecretMasker
-
-@Composable
-private fun MaskedSecretField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String,
-    testTagName: String,
-    extraHint: String? = null,
-    isBankCard: Boolean = false
-) {
-    var visible by remember { mutableStateOf(false) }
-    val maskedPreview = remember(value, isBankCard) {
-        if (isBankCard) SecretMasker.maskCardNumber(value) else SecretMasker.maskToken(value)
-    }
-
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label) },
-        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-        trailingIcon = {
-            IconButton(
-                onClick = { visible = !visible },
-                modifier = Modifier.testTag("${testTagName}_toggle_visibility")
-            ) {
-                Icon(
-                    imageVector = if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                    contentDescription = stringResource(
-                        if (visible) R.string.cd_hide_secret else R.string.cd_show_secret
-                    )
-                )
-            }
-        },
-        supportingText = {
-            val parts = buildList {
-                if (maskedPreview.isNotEmpty()) {
-                    add(stringResource(R.string.settings_secret_saved_masked, maskedPreview))
-                }
-                if (!extraHint.isNullOrBlank()) {
-                    add(extraHint)
-                }
-            }
-            if (parts.isNotEmpty()) {
-                Text(parts.joinToString("\n"))
-            }
-        },
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(testTagName),
-        singleLine = true
-    )
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -118,33 +70,45 @@ fun BotSettingsDialog(
     webhookStatus: BaleWebhookStatus?,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onSave: (BotSettings, Boolean) -> Unit,
+    onSave: (BotSettings, Boolean, Set<String>) -> Unit,
     onRegisterCommands: () -> Unit,
     onRefreshWebhook: () -> Unit,
     onUpdateWebhook: (String) -> Unit,
-    onTestGapGptConnection: (String, String, String, com.example.data.model.AiProvider, (Boolean, String) -> Unit) -> Unit = { _, _, _, _, _ -> }
+    paymentLinks: List<PaymentLink> = emptyList(),
+    dynamicGeminiTtsModels: List<String> = emptyList(),
+    isLoadingGeminiTtsModels: Boolean = false,
+    voiceDispatchLogs: List<VoiceDispatchLogEntry> = emptyList(),
+    onTestGapGptConnection: (String, String, String, com.example.data.model.AiProvider, (Boolean, String) -> Unit) -> Unit = { _, _, _, _, _ -> },
+    onTestGatewayLink: (String, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
+    onRefreshGeminiTtsModels: (String) -> Unit = {},
+    onPreviewTtsVoice: (TtsConfig, String, String, String, (Boolean, String) -> Unit) -> Unit = { _, _, _, _, _ -> },
+    onSaveDefaultTtsConfig: (TtsConfig) -> Unit = {}
 ) {
-    var botToken by remember(initial) { mutableStateOf(initial.botToken) }
+    // Encrypted fields start blank so leaving them empty preserves existing stored secrets;
+    // explicit clearing happens ONLY when the user taps the «حذف» button (tracked in clearedSecrets).
+    var clearedSecrets by remember(initial) { mutableStateOf(setOf<String>()) }
+    fun toggleClearSecret(key: String) {
+        clearedSecrets = if (key in clearedSecrets) clearedSecrets - key else clearedSecrets + key
+    }
+
+    var botTokenInput by remember(initial) { mutableStateOf("") }
     var shopName by remember(initial) { mutableStateOf(initial.shopName) }
-    var providerToken by remember(initial) { mutableStateOf(initial.paymentProviderToken) }
-    var defaultGateway by remember(initial) { mutableStateOf(initial.defaultCardOrGateway) }
-    var cardNumber by remember(initial) { mutableStateOf(initial.cardNumber) }
-    var cardOwnerName by remember(initial) { mutableStateOf(initial.cardOwnerName) }
-    var zarinpalMerchantId by remember(initial) { mutableStateOf(initial.zarinpalMerchantId) }
-    var idpayApiKey by remember(initial) { mutableStateOf(initial.idpayApiKey) }
-    var zarinpalManualUrl by remember(initial) { mutableStateOf(initial.zarinpalManualUrl) }
-    var idpayManualUrl by remember(initial) { mutableStateOf(initial.idpayManualUrl) }
-    var snappPayUrl by remember(initial) { mutableStateOf(initial.snappPayUrl) }
-    var torobPayUrl by remember(initial) { mutableStateOf(initial.torobPayUrl) }
-    var digiPayUrl by remember(initial) { mutableStateOf(initial.digiPayUrl) }
+    var providerTokenInput by remember(initial) { mutableStateOf("") }
+    var cardNumberInput by remember(initial) { mutableStateOf("") }
+    var cardOwnerInput by remember(initial) { mutableStateOf("") }
+    var zarinpalMerchantInput by remember(initial) { mutableStateOf("") }
+    var idpayApiKeyInput by remember(initial) { mutableStateOf("") }
+
+    var gatewayDraft by remember(initial) { mutableStateOf(initial) }
     var welcomeMessage by remember(initial) { mutableStateOf(initial.welcomeMessage) }
     var aiAutoAssist by remember(initial) { mutableStateOf(initial.aiAutoAssistEnabled) }
     var autoVoiceReply by remember(initial) { mutableStateOf(initial.autoVoiceReplyEnabled) }
     var liveAutoPolling by remember(initial) { mutableStateOf(initial.liveAutoPollingEnabled) }
     var aiProvider by remember(initial) { mutableStateOf(initial.aiProviderEnum()) }
-    var geminiApiKey by remember(initial) { mutableStateOf(initial.geminiApiKey) }
+    var geminiApiKeyInput by remember(initial) { mutableStateOf("") }
     var aiPrimaryModel by remember(initial) { mutableStateOf(AiModelCatalog.resolveModelId(initial.aiPrimaryModel)) }
-    var gapGptApiKey by remember(initial) { mutableStateOf(initial.gapGptApiKey) }
+    var aiThinkingLevel by remember(initial) { mutableStateOf(initial.aiThinkingLevelEnum()) }
+    var gapGptApiKeyInput by remember(initial) { mutableStateOf("") }
     var gapGptBaseUrl by remember(initial) {
         mutableStateOf(
             initial.gapGptBaseUrl.ifBlank {
@@ -160,7 +124,26 @@ fun BotSettingsDialog(
         )
     }
     var gapGptTestStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var ttsDraft by remember(initial) { mutableStateOf(TtsConfig.fromSettings(initial)) }
     var webhookUrl by remember(webhookStatus) { mutableStateOf(webhookStatus?.url.orEmpty()) }
+
+    fun resolveSecretForPreview(input: String, saved: String, key: String): String = when {
+        key in clearedSecrets -> ""
+        input.isNotBlank() -> input.trim()
+        else -> saved
+    }
+
+    val effectiveBotToken = resolveSecretForPreview(botTokenInput, initial.botToken, SecretStore.KEY_BOT_TOKEN)
+    val effectiveGeminiKey = resolveSecretForPreview(geminiApiKeyInput, initial.geminiApiKey, SecretStore.KEY_GEMINI_KEY)
+    val effectiveGapGptKey = resolveSecretForPreview(gapGptApiKeyInput, initial.gapGptApiKey, SecretStore.KEY_GAPGPT_KEY)
+    val effectivePreviewSettings = gatewayDraft.copy(
+        shopName = shopName.trim().ifBlank { "بازویار" },
+        paymentProviderToken = resolveSecretForPreview(providerTokenInput, initial.paymentProviderToken, SecretStore.KEY_PROVIDER_TOKEN),
+        cardNumber = resolveSecretForPreview(cardNumberInput, initial.cardNumber, SecretStore.KEY_CARD_NUMBER),
+        cardOwnerName = resolveSecretForPreview(cardOwnerInput, initial.cardOwnerName, SecretStore.KEY_CARD_OWNER),
+        zarinpalMerchantId = resolveSecretForPreview(zarinpalMerchantInput, initial.zarinpalMerchantId, SecretStore.KEY_ZARINPAL_MERCHANT),
+        idpayApiKey = resolveSecretForPreview(idpayApiKeyInput, initial.idpayApiKey, SecretStore.KEY_IDPAY_KEY)
+    )
 
     LaunchedEffect(initial.botToken) {
         if (initial.botToken.isNotBlank()) {
@@ -190,9 +173,16 @@ fun BotSettingsDialog(
                     modifier = Modifier.fillMaxWidth().testTag("settings_shop_name_input"),
                     singleLine = true
                 )
-                MaskedSecretField(
-                    value = botToken,
-                    onValueChange = { botToken = it },
+                ProtectedSecretField(
+                    inputValue = botTokenInput,
+                    onInputChange = {
+                        botTokenInput = it
+                        if (it.isNotBlank()) clearedSecrets = clearedSecrets - SecretStore.KEY_BOT_TOKEN
+                    },
+                    hasSavedValue = initial.botToken.isNotBlank(),
+                    savedMaskedDisplay = SecretMasker.maskToken(initial.botToken),
+                    isMarkedForDeletion = SecretStore.KEY_BOT_TOKEN in clearedSecrets,
+                    onToggleDelete = { toggleClearSecret(SecretStore.KEY_BOT_TOKEN) },
                     label = stringResource(R.string.settings_bot_token_label),
                     testTagName = "settings_bot_token_input"
                 )
@@ -338,12 +328,17 @@ fun BotSettingsDialog(
                         else ->
                             "کلید API سرویس انتخاب‌شده (مثلاً آوال‌ای‌آی، لیارا، متیس یا گپ جی پی تی) را وارد کنید (ذخیره رمزنگاری‌شده AES-256)."
                     }
-                    MaskedSecretField(
-                        value = gapGptApiKey,
-                        onValueChange = {
-                            gapGptApiKey = it
+                    ProtectedSecretField(
+                        inputValue = gapGptApiKeyInput,
+                        onInputChange = {
+                            gapGptApiKeyInput = it
+                            if (it.isNotBlank()) clearedSecrets = clearedSecrets - SecretStore.KEY_GAPGPT_KEY
                             gapGptTestStatus = null
                         },
+                        hasSavedValue = initial.gapGptApiKey.isNotBlank(),
+                        savedMaskedDisplay = SecretMasker.maskToken(initial.gapGptApiKey),
+                        isMarkedForDeletion = SecretStore.KEY_GAPGPT_KEY in clearedSecrets,
+                        onToggleDelete = { toggleClearSecret(SecretStore.KEY_GAPGPT_KEY) },
                         label = keyLabel,
                         testTagName = "settings_gapgpt_api_key_input",
                         extraHint = keyExtraHint
@@ -396,11 +391,11 @@ fun BotSettingsDialog(
                     FilledTonalButton(
                         onClick = {
                             gapGptTestStatus = null
-                            onTestGapGptConnection(gapGptBaseUrl, gapGptApiKey, gapGptModel, aiProvider) { ok, msg ->
+                            onTestGapGptConnection(gapGptBaseUrl, effectiveGapGptKey, gapGptModel, aiProvider) { ok, msg ->
                                 gapGptTestStatus = ok to msg
                             }
                         },
-                        enabled = gapGptApiKey.isNotBlank() && !isBusy,
+                        enabled = effectiveGapGptKey.isNotBlank() && !isBusy,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("test_gapgpt_connection_btn"),
@@ -447,14 +442,47 @@ fun BotSettingsDialog(
                         )
                     }
 
-                    MaskedSecretField(
-                        value = geminiApiKey,
-                        onValueChange = { geminiApiKey = it },
+                    ProtectedSecretField(
+                        inputValue = geminiApiKeyInput,
+                        onInputChange = {
+                            geminiApiKeyInput = it
+                            if (it.isNotBlank()) clearedSecrets = clearedSecrets - SecretStore.KEY_GEMINI_KEY
+                        },
+                        hasSavedValue = initial.geminiApiKey.isNotBlank(),
+                        savedMaskedDisplay = SecretMasker.maskToken(initial.geminiApiKey),
+                        isMarkedForDeletion = SecretStore.KEY_GEMINI_KEY in clearedSecrets,
+                        onToggleDelete = { toggleClearSecret(SecretStore.KEY_GEMINI_KEY) },
                         label = stringResource(R.string.settings_gemini_key_label),
                         testTagName = "settings_gemini_api_key_input",
                         extraHint = stringResource(R.string.settings_gemini_key_hint)
                     )
                 }
+
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "سطح تفکر و تحلیل هوش مصنوعی:",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    com.example.ai.AiThinkingLevel.entries.forEach { level ->
+                        FilterChip(
+                            selected = aiThinkingLevel == level,
+                            onClick = { aiThinkingLevel = level },
+                            label = { Text(level.faLabel, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("ai_thinking_chip_${level.name.lowercase()}")
+                        )
+                    }
+                }
+                Text(
+                    text = aiThinkingLevel.subtitleFa,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -509,87 +537,68 @@ fun BotSettingsDialog(
 
                 HorizontalDivider()
                 Text(
+                    text = stringResource(R.string.settings_section_voice),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                VoiceSettingsSection(
+                    config = ttsDraft,
+                    onConfigChange = { ttsDraft = it },
+                    dynamicGeminiModels = dynamicGeminiTtsModels,
+                    isLoadingGeminiModels = isLoadingGeminiTtsModels,
+                    onRefreshGeminiModels = { onRefreshGeminiTtsModels(effectiveGeminiKey) },
+                    onPreviewVoice = { cfg, cb ->
+                        onPreviewTtsVoice(cfg, effectiveGeminiKey, effectiveGapGptKey, gapGptBaseUrl, cb)
+                    },
+                    onSaveDefaultVoice = { cfg ->
+                        ttsDraft = cfg
+                        onSaveDefaultTtsConfig(cfg)
+                    },
+                    voiceDispatchLogs = voiceDispatchLogs,
+                    showSaveDefaultButton = true,
+                    showDispatchLog = true
+                )
+
+                HorizontalDivider()
+                Text(
                     text = stringResource(R.string.settings_section_gateways),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
 
-                MaskedSecretField(
-                    value = providerToken,
-                    onValueChange = { providerToken = it },
-                    label = stringResource(R.string.settings_provider_token_label),
-                    testTagName = "settings_provider_token_input"
-                )
-                MaskedSecretField(
-                    value = cardNumber,
-                    onValueChange = { cardNumber = it },
-                    label = "شماره کارت بانکی (ذخیره رمزنگاری‌شده AES-256)",
-                    testTagName = "settings_card_number_input",
-                    extraHint = "فقط در حافظه رمزنگاری‌شده نگهداری می‌شود و هرگز لاگ یا در بکاپ ذخیره نمی‌شود.",
-                    isBankCard = true
-                )
-                OutlinedTextField(
-                    value = cardOwnerName,
-                    onValueChange = { cardOwnerName = it },
-                    label = { Text("نام صاحب کارت (رمزنگاری‌شده)") },
-                    modifier = Modifier.fillMaxWidth().testTag("settings_card_owner_input"),
-                    singleLine = true
-                )
-                MaskedSecretField(
-                    value = zarinpalMerchantId,
-                    onValueChange = { zarinpalMerchantId = it },
-                    label = "مرچنت کد رسمی زرین‌پال (اختیاری)",
-                    testTagName = "settings_zarinpal_merchant_input",
-                    extraHint = "در صورت خالی بودن، زرین‌پال شفاف در حالت «لینک دستی» کار می‌کند."
-                )
-                OutlinedTextField(
-                    value = zarinpalManualUrl,
-                    onValueChange = { zarinpalManualUrl = it },
-                    label = { Text("لینک دستی زرین‌پال (مثلاً zarinp.al/yourshop)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                MaskedSecretField(
-                    value = idpayApiKey,
-                    onValueChange = { idpayApiKey = it },
-                    label = "کلید API رسمی آیدی‌پی (اختیاری)",
-                    testTagName = "settings_idpay_key_input",
-                    extraHint = "در صورت خالی بودن، آیدی‌پی در حالت «لینک دستی» عمل می‌کند."
-                )
-                OutlinedTextField(
-                    value = idpayManualUrl,
-                    onValueChange = { idpayManualUrl = it },
-                    label = { Text("لینک دستی آیدی‌پی (مثلاً idpay.ir/yourshop)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = snappPayUrl,
-                    onValueChange = { snappPayUrl = it },
-                    label = { Text("لینک دستی درگاه اسنپ‌پی (SnappPay)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = torobPayUrl,
-                    onValueChange = { torobPayUrl = it },
-                    label = { Text("لینک دستی درگاه ترب‌پی (TorobPay)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = digiPayUrl,
-                    onValueChange = { digiPayUrl = it },
-                    label = { Text("لینک دستی درگاه دیجی‌پی (DigiPay)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = defaultGateway,
-                    onValueChange = { defaultGateway = it },
-                    label = { Text("لینک پرداخت اختصاصی فروشگاه (HTTPS)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
+                PaymentGatewaySettingsSection(
+                    initial = initial,
+                    draftSettings = effectivePreviewSettings,
+                    paymentLinks = paymentLinks,
+                    providerTokenInput = providerTokenInput,
+                    onProviderTokenInputChange = {
+                        providerTokenInput = it
+                        if (it.isNotBlank()) clearedSecrets = clearedSecrets - SecretStore.KEY_PROVIDER_TOKEN
+                    },
+                    cardNumberInput = cardNumberInput,
+                    onCardNumberInputChange = {
+                        cardNumberInput = it
+                        if (it.isNotBlank()) clearedSecrets = clearedSecrets - SecretStore.KEY_CARD_NUMBER
+                    },
+                    cardOwnerInput = cardOwnerInput,
+                    onCardOwnerInputChange = {
+                        cardOwnerInput = it
+                        if (it.isNotBlank()) clearedSecrets = clearedSecrets - SecretStore.KEY_CARD_OWNER
+                    },
+                    zarinpalMerchantInput = zarinpalMerchantInput,
+                    onZarinpalMerchantInputChange = {
+                        zarinpalMerchantInput = it
+                        if (it.isNotBlank()) clearedSecrets = clearedSecrets - SecretStore.KEY_ZARINPAL_MERCHANT
+                    },
+                    idpayApiKeyInput = idpayApiKeyInput,
+                    onIdpayApiKeyInputChange = {
+                        idpayApiKeyInput = it
+                        if (it.isNotBlank()) clearedSecrets = clearedSecrets - SecretStore.KEY_IDPAY_KEY
+                    },
+                    clearedSecrets = clearedSecrets,
+                    onToggleClearSecret = { toggleClearSecret(it) },
+                    onUpdateDraft = { updated -> gatewayDraft = updated },
+                    onTestGatewayLink = onTestGatewayLink
                 )
 
                 HorizontalDivider()
@@ -601,7 +610,7 @@ fun BotSettingsDialog(
                 )
                 FilledTonalButton(
                     onClick = onRegisterCommands,
-                    enabled = botToken.isNotBlank() && !isBusy,
+                    enabled = effectiveBotToken.isNotBlank() && !isBusy,
                     modifier = Modifier.fillMaxWidth().testTag("register_bale_commands_btn"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -627,7 +636,7 @@ fun BotSettingsDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { onUpdateWebhook(webhookUrl) },
-                        enabled = botToken.isNotBlank() && !isBusy,
+                        enabled = effectiveBotToken.isNotBlank() && !isBusy,
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("تنظیم/حذف Webhook")
@@ -638,37 +647,40 @@ fun BotSettingsDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val savedSettings = gatewayDraft.copy(
+                        botToken = botTokenInput.trim(),
+                        shopName = shopName.trim().ifBlank { "بازویار" },
+                        paymentProviderToken = providerTokenInput.trim(),
+                        cardNumber = cardNumberInput.trim(),
+                        cardOwnerName = cardOwnerInput.trim(),
+                        zarinpalMerchantId = zarinpalMerchantInput.trim(),
+                        idpayApiKey = idpayApiKeyInput.trim(),
+                        welcomeMessage = welcomeMessage.trim(),
+                        aiAutoAssistEnabled = aiAutoAssist,
+                        autoVoiceReplyEnabled = autoVoiceReply,
+                        liveAutoPollingEnabled = liveAutoPolling,
+                        geminiApiKey = geminiApiKeyInput.trim(),
+                        aiPrimaryModel = aiPrimaryModel,
+                        aiThinkingLevel = aiThinkingLevel.name,
+                        aiProvider = aiProvider.name,
+                        gapGptApiKey = gapGptApiKeyInput.trim(),
+                        gapGptBaseUrl = gapGptBaseUrl.trim().trimEnd('/').ifBlank {
+                            aiProvider.defaultBaseUrl.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
+                        },
+                        gapGptModel = gapGptModel.trim().ifBlank {
+                            aiProvider.defaultModel.ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
+                        },
+                        ttsProvider = ttsDraft.provider.name,
+                        ttsModel = ttsDraft.effectiveModel(),
+                        ttsVoiceName = ttsDraft.effectiveVoiceName(),
+                        ttsStyleInstruction = ttsDraft.effectiveStyleInstruction(),
+                        ttsSpeed = ttsDraft.effectiveSpeed(),
+                        ttsAllowFallback = ttsDraft.allowFallback
+                    )
                     onSave(
-                        initial.copy(
-                            botToken = botToken.trim(),
-                            shopName = shopName.trim().ifBlank { "بازویار" },
-                            paymentProviderToken = providerToken.trim(),
-                            defaultCardOrGateway = defaultGateway.trim(),
-                            cardNumber = cardNumber.trim(),
-                            cardOwnerName = cardOwnerName.trim(),
-                            zarinpalMerchantId = zarinpalMerchantId.trim(),
-                            idpayApiKey = idpayApiKey.trim(),
-                            zarinpalManualUrl = zarinpalManualUrl.trim(),
-                            idpayManualUrl = idpayManualUrl.trim(),
-                            snappPayUrl = snappPayUrl.trim(),
-                            torobPayUrl = torobPayUrl.trim(),
-                            digiPayUrl = digiPayUrl.trim(),
-                            welcomeMessage = welcomeMessage.trim(),
-                            aiAutoAssistEnabled = aiAutoAssist,
-                            autoVoiceReplyEnabled = autoVoiceReply,
-                            liveAutoPollingEnabled = liveAutoPolling,
-                            geminiApiKey = geminiApiKey.trim(),
-                            aiPrimaryModel = aiPrimaryModel,
-                            aiProvider = aiProvider.name,
-                            gapGptApiKey = gapGptApiKey.trim(),
-                            gapGptBaseUrl = gapGptBaseUrl.trim().trimEnd('/').ifBlank {
-                                aiProvider.defaultBaseUrl.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
-                            },
-                            gapGptModel = gapGptModel.trim().ifBlank {
-                                aiProvider.defaultModel.ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
-                            }
-                        ),
-                        botToken.isNotBlank()
+                        savedSettings,
+                        effectiveBotToken.isNotBlank(),
+                        clearedSecrets
                     )
                     onDismiss()
                 },

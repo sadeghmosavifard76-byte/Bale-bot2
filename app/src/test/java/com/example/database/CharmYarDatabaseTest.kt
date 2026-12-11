@@ -12,10 +12,14 @@ import com.example.data.local.database.entities.AiKnowledgeEntity
 import com.example.data.local.database.entities.AutoReplyRuleEntity
 import com.example.data.local.database.entities.BotMessageEntity
 import com.example.data.local.database.entities.BroadcastLogEntity
+import com.example.data.local.database.entities.ChatOrderStateEntity
+import com.example.data.local.database.entities.ChatPreferenceEntity
 import com.example.data.local.database.entities.ContentDraftEntity
+import com.example.data.local.database.entities.CustomerNeedProfileEntity
 import com.example.data.local.database.entities.LeatherProductEntity
 import com.example.data.local.database.entities.MessageTemplateEntity
 import com.example.data.local.database.entities.PaymentLinkEntity
+import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.local.database.entities.SavedChatEntity
 import com.example.util.BackupManager
 import kotlinx.coroutines.runBlocking
@@ -273,9 +277,15 @@ class CharmYarDatabaseTest {
         sqlite.version = 1
         sqlite.close()
 
-        // Open with Room v2 + real MIGRATION_1_2 (no fallbackToDestructiveMigration!)
+        // Open with Room v6 + real lossless migrations 1->2->3->4->5->6 (no fallbackToDestructiveMigration!)
         val migratedDb = Room.databaseBuilder(context, CharmYarDatabase::class.java, dbName)
-            .addMigrations(CharmYarDatabase.MIGRATION_1_2)
+            .addMigrations(
+                CharmYarDatabase.MIGRATION_1_2,
+                CharmYarDatabase.MIGRATION_2_3,
+                CharmYarDatabase.MIGRATION_3_4,
+                CharmYarDatabase.MIGRATION_4_5,
+                CharmYarDatabase.MIGRATION_5_6
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -324,6 +334,350 @@ class CharmYarDatabaseTest {
             migratedDb.close()
             context.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun migration2To3_preservesExistingDataAndCreatesProcessedUpdatesTable() = runBlocking {
+        val dbName = "test_migration_2_3_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        // Create authentic v2 database with all v2 tables + 1 product row
+        val openHelper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+            .create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(2) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) = Unit
+                        override fun onUpgrade(
+                            db: androidx.sqlite.db.SupportSQLiteDatabase,
+                            oldVersion: Int,
+                            newVersion: Int
+                        ) = Unit
+                    })
+                    .build()
+            )
+        openHelper.writableDatabase.use { supportDb ->
+            CharmYarDatabase.MIGRATION_1_2.migrate(supportDb)
+            supportDb.execSQL(
+                """
+                INSERT INTO `leather_products` (
+                    `id`, `userId`, `title`, `category`, `leatherType`, `priceToman`,
+                    `stockCount`, `sizes`, `colors`, `description`, `imageUrl`, `paymentUrl`,
+                    `featured`, `createdAt`, `updatedAt`
+                ) VALUES (
+                    'p_v2', 'local', 'کفش چرم تبریز', 'SHOES_MEN', 'COWHIDE', 5200000,
+                    4, '41-44', 'مشکی', 'چرم طبیعی', NULL, NULL, 1, 1000, 1000
+                )
+                """.trimIndent()
+            )
+            supportDb.version = 2
+        }
+        openHelper.close()
+
+        val migratedDb = Room.databaseBuilder(context, CharmYarDatabase::class.java, dbName)
+            .addMigrations(
+                CharmYarDatabase.MIGRATION_1_2,
+                CharmYarDatabase.MIGRATION_2_3,
+                CharmYarDatabase.MIGRATION_3_4,
+                CharmYarDatabase.MIGRATION_4_5,
+                CharmYarDatabase.MIGRATION_5_6
+            )
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            // Existing v2 row must remain intact
+            assertEquals("کفش چرم تبریز", migratedDb.leatherProductDao().findById("p_v2")?.title)
+
+            // New processed_updates table must work cleanly
+            val rowId = migratedDb.processedUpdateDao().insertIgnore(
+                ProcessedUpdateEntity(
+                    updateId = 9001L,
+                    callbackId = "cb_9001",
+                    processedAtEpochMs = 1_750_000_000_000L
+                )
+            )
+            assertTrue(rowId > 0L)
+            assertTrue(migratedDb.processedUpdateDao().existsByUpdateId(9001L))
+            assertTrue(migratedDb.processedUpdateDao().existsByCallbackId("cb_9001"))
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun migration3To4_preservesExistingDataAndCreatesChatPreferencesTable() = runBlocking {
+        val dbName = "test_migration_3_4_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        val openHelper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+            .create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(3) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) = Unit
+                        override fun onUpgrade(
+                            db: androidx.sqlite.db.SupportSQLiteDatabase,
+                            oldVersion: Int,
+                            newVersion: Int
+                        ) = Unit
+                    })
+                    .build()
+            )
+        openHelper.writableDatabase.use { supportDb ->
+            CharmYarDatabase.MIGRATION_1_2.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_2_3.migrate(supportDb)
+            supportDb.execSQL(
+                """
+                INSERT INTO `processed_updates` (`updateId`, `callbackId`, `processedAtEpochMs`)
+                VALUES (8888, 'cb_v3', 1750000000000)
+                """.trimIndent()
+            )
+            supportDb.version = 3
+        }
+        openHelper.close()
+
+        val migratedDb = Room.databaseBuilder(context, CharmYarDatabase::class.java, dbName)
+            .addMigrations(
+                CharmYarDatabase.MIGRATION_1_2,
+                CharmYarDatabase.MIGRATION_2_3,
+                CharmYarDatabase.MIGRATION_3_4,
+                CharmYarDatabase.MIGRATION_4_5,
+                CharmYarDatabase.MIGRATION_5_6
+            )
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            // Existing v3 row must remain intact
+            assertTrue(migratedDb.processedUpdateDao().existsByUpdateId(8888L))
+            assertTrue(migratedDb.processedUpdateDao().existsByCallbackId("cb_v3"))
+
+            // New chat_preferences table must store per-chatId voiceEnabled cleanly
+            assertNull(migratedDb.chatPreferenceDao().getVoiceEnabledOrNull("chat_777"))
+            migratedDb.chatPreferenceDao().upsert(
+                ChatPreferenceEntity(
+                    chatId = "chat_777",
+                    voiceEnabled = false,
+                    updatedAtEpochMs = 1_750_000_000_001L
+                )
+            )
+            assertEquals(false, migratedDb.chatPreferenceDao().getVoiceEnabledOrNull("chat_777"))
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun migration4To5_preservesExistingDataAndCreatesChatOrderStatesTable() = runBlocking {
+        val dbName = "test_migration_4_5_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        val openHelper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+            .create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(4) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) = Unit
+                        override fun onUpgrade(
+                            db: androidx.sqlite.db.SupportSQLiteDatabase,
+                            oldVersion: Int,
+                            newVersion: Int
+                        ) = Unit
+                    })
+                    .build()
+            )
+        openHelper.writableDatabase.use { supportDb ->
+            CharmYarDatabase.MIGRATION_1_2.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_2_3.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_3_4.migrate(supportDb)
+            supportDb.execSQL(
+                """
+                INSERT INTO `chat_preferences` (`chatId`, `voiceEnabled`, `updatedAtEpochMs`)
+                VALUES ('chat_v4_keep', 0, 1750000000000)
+                """.trimIndent()
+            )
+            supportDb.version = 4
+        }
+        openHelper.close()
+
+        val migratedDb = Room.databaseBuilder(context, CharmYarDatabase::class.java, dbName)
+            .addMigrations(
+                CharmYarDatabase.MIGRATION_1_2,
+                CharmYarDatabase.MIGRATION_2_3,
+                CharmYarDatabase.MIGRATION_3_4,
+                CharmYarDatabase.MIGRATION_4_5,
+                CharmYarDatabase.MIGRATION_5_6
+            )
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            // Existing v4 row must remain intact
+            assertEquals(false, migratedDb.chatPreferenceDao().getVoiceEnabledOrNull("chat_v4_keep"))
+
+            // New chat_order_states table must store and load per-chatId order state cleanly
+            migratedDb.chatOrderStateDao().upsert(
+                ChatOrderStateEntity(
+                    chatId = "chat_v4_keep",
+                    stage = ChatOrderStateEntity.STAGE_COLLECTING_SPECS,
+                    selectedProductId = "prod_ox_1",
+                    selectedProductTitle = "کفش آکسفورد چرم گاوی",
+                    selectedColor = "عسلی",
+                    selectedSize = "42",
+                    city = "تهران",
+                    updatedAtEpochMs = 1_750_000_000_002L
+                )
+            )
+            val saved = migratedDb.chatOrderStateDao().getByChatId("chat_v4_keep")
+            assertNotNull(saved)
+            assertEquals("عسلی", saved!!.selectedColor)
+            assertEquals("42", saved.selectedSize)
+            assertEquals("تهران", saved.city)
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun migration5To6_preservesExistingDataAndCreatesCustomerNeedProfilesTable() = runBlocking {
+        val dbName = "test_migration_5_6_${System.nanoTime()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        val openHelper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+            .create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbName)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(5) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) = Unit
+                        override fun onUpgrade(
+                            db: androidx.sqlite.db.SupportSQLiteDatabase,
+                            oldVersion: Int,
+                            newVersion: Int
+                        ) = Unit
+                    })
+                    .build()
+            )
+        openHelper.writableDatabase.use { supportDb ->
+            CharmYarDatabase.MIGRATION_1_2.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_2_3.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_3_4.migrate(supportDb)
+            CharmYarDatabase.MIGRATION_4_5.migrate(supportDb)
+            supportDb.execSQL(
+                """
+                INSERT INTO `chat_order_states` (
+                    `chatId`, `stage`, `selectedProductId`, `selectedProductTitle`, `selectedColor`,
+                    `selectedSize`, `selectedLeatherType`, `quantity`, `budgetToman`, `city`,
+                    `deliveryMethod`, `paymentGateway`, `customerName`, `customerGender`,
+                    `customerStylePreference`, `customerNotes`, `lastIntent`, `lastFallbackKey`,
+                    `updatedAtEpochMs`
+                ) VALUES (
+                    'chat_v5_keep', 'PRODUCT_SELECTED', 'bag_1', 'کیف دوشی زنانه', 'مشکی',
+                    '', 'COWHIDE', 1, 3500000, 'اصفهان', '', '', 'الهام', 'زنانه',
+                    'اداری', '', 'GENERAL', '', 1750000000000
+                )
+                """.trimIndent()
+            )
+            supportDb.version = 5
+        }
+        openHelper.close()
+
+        val migratedDb = Room.databaseBuilder(context, CharmYarDatabase::class.java, dbName)
+            .addMigrations(
+                CharmYarDatabase.MIGRATION_1_2,
+                CharmYarDatabase.MIGRATION_2_3,
+                CharmYarDatabase.MIGRATION_3_4,
+                CharmYarDatabase.MIGRATION_4_5,
+                CharmYarDatabase.MIGRATION_5_6
+            )
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            // Existing v5 row must remain completely intact
+            val existingState = migratedDb.chatOrderStateDao().getByChatId("chat_v5_keep")
+            assertNotNull(existingState)
+            assertEquals("کیف دوشی زنانه", existingState!!.selectedProductTitle)
+            assertEquals("اصفهان", existingState.city)
+
+            // New customer_need_profiles table must persist all fields with source & timestamp
+            migratedDb.customerNeedProfileDao().upsert(
+                CustomerNeedProfileEntity(
+                    chatId = "chat_v5_keep",
+                    recipient = "برای خودش",
+                    recipientSource = CustomerNeedProfileEntity.SOURCE_CUSTOMER_TEXT,
+                    recipientUpdatedAt = 1_750_000_000_100L,
+                    consumerGender = "زنانه",
+                    consumerGenderSource = CustomerNeedProfileEntity.SOURCE_CUSTOMER_TEXT,
+                    consumerGenderUpdatedAt = 1_750_000_000_100L,
+                    productType = "کیف دوشی",
+                    productTypeSource = CustomerNeedProfileEntity.SOURCE_CUSTOMER_TEXT,
+                    productTypeUpdatedAt = 1_750_000_000_100L,
+                    usage = "اداری",
+                    usageSource = CustomerNeedProfileEntity.SOURCE_CUSTOMER_BUTTON,
+                    usageUpdatedAt = 1_750_000_000_200L,
+                    updatedAtEpochMs = 1_750_000_000_200L
+                )
+            )
+            val savedNeed = migratedDb.customerNeedProfileDao().getByChatId("chat_v5_keep")
+            assertNotNull(savedNeed)
+            assertEquals("کیف دوشی", savedNeed!!.productType)
+            assertEquals("زنانه", savedNeed.consumerGender)
+            assertEquals(CustomerNeedProfileEntity.SOURCE_CUSTOMER_BUTTON, savedNeed.usageSource)
+            assertEquals(1_750_000_000_200L, savedNeed.usageUpdatedAt)
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun processedUpdateDao_deduplicatesAndPrunesAfter7Days() = runBlocking {
+        val dao = db.processedUpdateDao()
+        val now = 1_750_000_000_000L
+        val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
+
+        val oldInsert = dao.insertIgnore(
+            ProcessedUpdateEntity(
+                updateId = 101L,
+                callbackId = "cb_old",
+                processedAtEpochMs = now - sevenDaysMs - 1_000L
+            )
+        )
+        val freshInsert = dao.insertIgnore(
+            ProcessedUpdateEntity(
+                updateId = 102L,
+                callbackId = "cb_fresh",
+                processedAtEpochMs = now - 60_000L
+            )
+        )
+        val duplicateInsert = dao.insertIgnore(
+            ProcessedUpdateEntity(
+                updateId = 102L,
+                callbackId = "cb_fresh_dup",
+                processedAtEpochMs = now
+            )
+        )
+
+        assertTrue(oldInsert > 0L)
+        assertTrue(freshInsert > 0L)
+        assertEquals(-1L, duplicateInsert)
+        assertTrue(dao.existsByUpdateId(102L))
+        assertTrue(dao.existsByCallbackId("cb_fresh"))
+        assertFalse(dao.existsByCallbackId("cb_nonexistent"))
+
+        val pruned = dao.pruneOlderThan(now - sevenDaysMs)
+        assertEquals(1, pruned)
+        assertFalse(dao.existsByUpdateId(101L))
+        assertTrue(dao.existsByUpdateId(102L))
+        assertEquals(1, dao.count())
     }
 
     @Test

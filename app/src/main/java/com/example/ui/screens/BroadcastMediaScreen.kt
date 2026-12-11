@@ -92,6 +92,7 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.crm.CrmFolder
 import com.example.crm.CrmIntelligence
+import com.example.data.local.database.entities.CustomerNeedProfileEntity
 import com.example.data.model.BotContact
 import com.example.data.model.BroadcastCampaign
 import com.example.data.model.ContactSegment
@@ -142,7 +143,22 @@ fun BroadcastMediaScreen(
     onTogglePlayAudio: (String, String) -> Unit,
     onAddContact: (BotContact) -> Unit,
     onDeleteContact: (String) -> Unit,
-    onCheckChannelMembers: (String) -> Unit
+    onCheckChannelMembers: (String) -> Unit,
+    customerNeedProfiles: Map<String, CustomerNeedProfileEntity> = emptyMap(),
+    onSaveCustomerNeedProfile: (
+        chatId: String,
+        recipient: String,
+        consumerGender: String,
+        ageGroup: String,
+        productType: String,
+        usage: String,
+        priority: String,
+        colorAndMatching: String,
+        sizeAndFootWidth: String,
+        carrySize: String,
+        budget: String,
+        neededBy: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> }
 ) {
     var selectedSubTab by remember { mutableIntStateOf(0) }
     val unreadThreadsCount = remember(crmThreads) { crmThreads.count { it.isUnread } }
@@ -197,7 +213,9 @@ fun BroadcastMediaScreen(
                 onSendVoicePreview = onSendVoicePreview,
                 onDiscardVoicePreview = onDiscardVoicePreview,
                 onCancelVoiceRecording = onCancelVoiceRecording,
-                onTogglePlayAudio = onTogglePlayAudio
+                onTogglePlayAudio = onTogglePlayAudio,
+                customerNeedProfiles = customerNeedProfiles,
+                onSaveCustomerNeedProfile = onSaveCustomerNeedProfile
             )
             1 -> BulkBroadcastTab(
                 contacts = contacts,
@@ -254,7 +272,22 @@ private fun CrmInboxTab(
     onSendVoicePreview: (String, String, String, String) -> Unit,
     onDiscardVoicePreview: () -> Unit,
     onCancelVoiceRecording: () -> Unit,
-    onTogglePlayAudio: (String, String) -> Unit
+    onTogglePlayAudio: (String, String) -> Unit,
+    customerNeedProfiles: Map<String, CustomerNeedProfileEntity> = emptyMap(),
+    onSaveCustomerNeedProfile: (
+        chatId: String,
+        recipient: String,
+        consumerGender: String,
+        ageGroup: String,
+        productType: String,
+        usage: String,
+        priority: String,
+        colorAndMatching: String,
+        sizeAndFootWidth: String,
+        carrySize: String,
+        budget: String,
+        neededBy: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> }
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFolder by remember { mutableStateOf(CrmFolder.ALL) }
@@ -635,7 +668,15 @@ private fun CrmInboxTab(
             },
             onDiscardVoicePreview = onDiscardVoicePreview,
             onCancelVoiceRecording = onCancelVoiceRecording,
-            onTogglePlayAudio = onTogglePlayAudio
+            onTogglePlayAudio = onTogglePlayAudio,
+            needProfile = customerNeedProfiles[thread.chatId],
+            onSaveNeedProfile = { recipient, gender, age, prodType, usage, priority, color, size, carry, budget, neededBy ->
+                onSaveCustomerNeedProfile(
+                    thread.chatId,
+                    recipient, gender, age, prodType, usage, priority,
+                    color, size, carry, budget, neededBy
+                )
+            }
         )
     }
 }
