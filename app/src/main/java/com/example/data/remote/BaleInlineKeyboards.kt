@@ -39,10 +39,18 @@ sealed interface BaleCallbackAction {
 }
 
 /**
- * Builds Bale/Telegram-compatible InlineKeyboardMarkup JSON objects with short, strictly validated callback_data.
- * All callback_data values obey Telegram/Bale's 1..64 byte UTF-8 limit and strict ASCII allowlist.
+ * Builds Bale Bot API-compatible InlineKeyboardMarkup JSON objects with short, strictly validated callback_data.
+ * All callback_data values obey Bale/Telegram's 1..64 byte UTF-8 limit and strict ASCII allowlist.
+ *
+ * Official `docs.bale.ai` verification (Stage 10):
+ * - Bale `InlineKeyboardButton` supports: `text`, `url`, `callback_data`, `web_app`, `copy_text`.
+ * - Custom button `style`/color is NOT supported on Bale `InlineKeyboardButton`; therefore primary
+ *   actions (ثبت سفارش، پرداخت، پاسخ صوتی) are visually emphasized using clear semantic emojis and
+ *   dedicated full-width CTA rows separated from secondary 2-column actions.
  */
 object BaleInlineKeyboards {
+
+    const val SUPPORTS_INLINE_BUTTON_STYLE: Boolean = false
 
     private val CALLBACK_ALLOWED_REGEX = Regex("^[a-z0-9:_-]{1,64}$")
     private const val MAX_CALLBACK_BYTES = 64
@@ -205,8 +213,8 @@ object BaleInlineKeyboards {
     }
 
     /**
-     * Appends an on-demand "🔊 دریافت پاسخ صوتی" inline button row to an existing InlineKeyboardMarkup
-     * (or creates a single-button InlineKeyboardMarkup if [existingMarkup] is null).
+     * Appends an on-demand "🔊 دریافت پاسخ صوتی" inline button on its own clean row
+     * to an existing InlineKeyboardMarkup (or creates a single-button InlineKeyboardMarkup if null).
      */
     fun appendVoiceReplyButton(existingMarkup: JSONObject?, replyKey: String): JSONObject {
         val safeCallback = buildValidCallbackData("voc", replyKey.ifBlank { "last" })
@@ -306,21 +314,33 @@ object BaleInlineKeyboards {
         return toReplyMarkupJson(rows)!!
     }
 
-    /** 2) Action buttons under a leather product card */
+    /**
+     * 2) Action buttons under a leather product card:
+     * Full-width primary CTAs (Order & Payment) stacked cleanly above compact 2-column secondary actions.
+     */
     fun productActionKeyboard(product: LeatherProduct, paymentUrl: String? = product.paymentUrl): JSONObject {
         val shortId = product.id.ifBlank { "item" }.take(18)
-        val firstRow = mutableListOf(
-            BaleInlineButton("🛒 ثبت سفارش", callbackData = buildValidCallbackData("ord", shortId)),
-            BaleInlineButton("📏 سایز و رنگ", callbackData = buildValidCallbackData("psz", shortId))
+        val rows = mutableListOf<List<BaleInlineButton>>()
+        // Primary CTA Row 1 (full-width): Order
+        rows.add(
+            listOf(
+                BaleInlineButton("✅ 🛒 ثبت سفارش سریع", callbackData = buildValidCallbackData("ord", shortId))
+            )
         )
-        val rows = mutableListOf<List<BaleInlineButton>>(firstRow)
+        // Primary CTA Row 2 (full-width): Payment
         val cleanPay = paymentUrl?.trim()?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
         if (cleanPay != null) {
             rows.add(listOf(BaleInlineButton("💳 پرداخت آنلاین (${formatToman(product.priceToman)})", url = cleanPay)))
         } else {
-            rows.add(listOf(BaleInlineButton("💳 دریافت لینک پرداخت", callbackData = buildValidCallbackData("pay", "bale", shortId))))
+            rows.add(listOf(BaleInlineButton("💳 دریافت لینک یا کارت پرداخت", callbackData = buildValidCallbackData("pay", "bale", shortId))))
         }
-        rows.add(listOf(BaleInlineButton("📋 بازگشت به کاتالوگ", callbackData = buildValidCallbackData("cat", "0"))))
+        // Secondary Row 3 (2-column): Size Guide & Back to Catalog
+        rows.add(
+            listOf(
+                BaleInlineButton("📏 سایز و رنگ", callbackData = buildValidCallbackData("psz", shortId)),
+                BaleInlineButton("👜 کاتالوگ", callbackData = buildValidCallbackData("cat", "0"))
+            )
+        )
         return toReplyMarkupJson(rows)!!
     }
 
@@ -462,14 +482,16 @@ object BaleInlineKeyboards {
         primaryProducts: List<RecommendedLeatherItem>,
         complement: ComplementaryLeatherItem?
     ): JSONObject {
+        val badges = listOf("1️⃣", "2️⃣", "3️⃣")
         val rows = mutableListOf<List<BaleInlineButton>>()
         primaryProducts.take(3).forEachIndexed { idx, item ->
             val p = item.product
             val shortId = p.id.ifBlank { "item" }.take(18)
+            val badge = badges.getOrElse(idx) { "•" }
             rows.add(
                 listOf(
                     BaleInlineButton(
-                        text = "${idx + 1}) ${p.title.take(24)} • ${formatToman(p.priceToman)}",
+                        text = "$badge ${p.title.take(22)} • ${formatToman(p.priceToman)}",
                         callbackData = buildValidCallbackData("prd", shortId)
                     )
                 )
@@ -481,7 +503,7 @@ object BaleInlineKeyboards {
             rows.add(
                 listOf(
                     BaleInlineButton(
-                        text = "✨ مکمل: ${c.title.take(24)}",
+                        text = "✨ پیشنهاد مکمل: ${c.title.take(22)}",
                         callbackData = buildValidCallbackData("prd", shortId)
                     )
                 )
@@ -489,7 +511,7 @@ object BaleInlineKeyboards {
         }
         rows.add(
             listOf(
-                BaleInlineButton("👜 مشاهده کل کاتالوگ", callbackData = buildValidCallbackData("cat", "0")),
+                BaleInlineButton("👜 کل کاتالوگ", callbackData = buildValidCallbackData("cat", "0")),
                 BaleInlineButton("💳 روش‌های پرداخت", callbackData = buildValidCallbackData("menu", "pay"))
             )
         )

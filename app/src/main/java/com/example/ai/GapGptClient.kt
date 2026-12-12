@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 data class AiRequestConfig(
     val provider: AiProvider = AiProvider.FIREBASE_GEMINI,
     val primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
+    val imageModel: String = "",
     val thinkingLevel: AiThinkingLevel = AiThinkingLevel.DEFAULT,
     val customGeminiApiKey: String = "",
     val gapGptApiKey: String = "",
@@ -41,6 +42,7 @@ data class AiRequestConfig(
             return AiRequestConfig(
                 provider = prov,
                 primaryModelName = settings.aiPrimaryModel,
+                imageModel = settings.aiImageModel.trim(),
                 thinkingLevel = settings.aiThinkingLevelEnum(),
                 customGeminiApiKey = settings.geminiApiKey,
                 gapGptApiKey = settings.gapGptApiKey,
@@ -1029,12 +1031,73 @@ class GapGptClient(
     }
 
     /**
-     * Generates a studio product image via OpenAI-compatible `POST {baseUrl}/images/generations`
-     * (works with GapGPT, OpenAI ChatGPT, AvalAI, Liara, MetisAI, and custom OpenAI gateways).
+     * Stage 9: Dynamically discovers image-capable models exposed by an OpenAI-compatible gateway
+     * via `GET {baseUrl}/models` (zero hardcoded fallback model list).
+     */
+    suspend fun fetchAvailableImageModels(
+        config: AiRequestConfig
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        val label = config.provider.faLabel
+        val cleanKey = config.gapGptApiKey.trim().replace(Regex("\\s+"), "")
+        if (cleanKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("کلید API برای $label تنظیم نشده است."))
+        }
+        val effectiveBase = config.gapGptBaseUrl.trim().ifBlank {
+            config.provider.defaultBaseUrl.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
+        }
+        val validBase = normalizeAndValidateBaseUrl(effectiveBase, enforcePublicHttpsHost)
+            ?: return@withContext Result.failure(IllegalStateException("آدرس پایه API برای $label نامعتبر است."))
+        if (usesNativeAnthropicProtocol(config.provider, validBase)) {
+            return@withContext Result.failure(IllegalStateException("سرویس مستقیم Claude از تصویرسازی پشتیبانی نمی‌کند."))
+        }
+        try {
+            val req = Request.Builder()
+                .url("$validBase/models")
+                .header("Authorization", "Bearer $cleanKey")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    return@withContext Result.failure(mapImageHttpError(res.code, raw, label, validBase))
+                }
+                val arr = runCatching { JSONObject(raw).optJSONArray("data") }.getOrNull() ?: JSONArray()
+                val discovered = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val id = arr.optJSONObject(i)?.optString("id", "").orEmpty().trim()
+                    if (id.isNotBlank() && isLikelyImageModelId(id)) {
+                        discovered.add(id)
+                    }
+                }
+                Result.success(discovered.distinct())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException(
+                    "خطا در دریافت لیست مدل‌های تصویر از $label: ${SecretMasker.safeMessage(e, "خطای شبکه")}",
+                    e
+                )
+            )
+        }
+    }
+
+    private fun isLikelyImageModelId(modelId: String): Boolean {
+        val m = modelId.lowercase()
+        return "image" in m || "imagen" in m || "dall-e" in m || "flux" in m || "ideogram" in m || "midjourney" in m || "stable-diffusion" in m || "banana" in m
+    }
+
+    /**
+     * Stage 9: Generates a studio product image via OpenAI-compatible `POST {baseUrl}/images/generations`.
+     * Uses the dedicated `config.imageModel` (separate from text model), or discovers available models
+     * dynamically from `/models` (never relies on hardcoded legacy candidate arrays).
      */
     suspend fun generateImage(
         config: AiRequestConfig,
-        prompt: String
+        prompt: String,
+        cachedImageModels: List<String> = emptyList()
     ): Bitmap = withContext(Dispatchers.IO) {
         val label = config.provider.faLabel
         val cleanKey = config.gapGptApiKey.trim().replace(Regex("\\s+"), "")
@@ -1051,7 +1114,18 @@ class GapGptClient(
             throw IllegalStateException("سرویس مستقیم Claude از تصویرسازی پشتیبانی نمی‌کند. برای ساخت تصویر AI، در تنظیمات GapGPT، ChatGPT، درگاه ایرانی یا Gemini را انتخاب کنید.")
         }
 
-        val candidateModels = listOf("gpt-image-1", "dall-e-3", "dall-e-2")
+        val explicitModel = config.imageModel.trim()
+        val candidateModels: List<String> = when {
+            explicitModel.isNotBlank() -> listOf(explicitModel)
+            cachedImageModels.isNotEmpty() -> cachedImageModels.distinct()
+            else -> fetchAvailableImageModels(config).getOrElse { emptyList() }
+        }
+        if (candidateModels.isEmpty()) {
+            throw IllegalStateException(
+                "هیچ مدل تصویرسازی فعالی در حساب $label یافت نشد. از بخش «تنظیمات ← تصویرسازی» دکمه دریافت لیست مدل‌ها (models) را بزنید یا نام دقیق مدل تصویر مجاز خود را وارد کنید."
+            )
+        }
+
         var lastError: IllegalStateException? = null
 
         for (imageModel in candidateModels) {
@@ -1061,7 +1135,7 @@ class GapGptClient(
                 .put("prompt", prompt.take(1000))
                 .put("n", 1)
                 .put("size", "1024x1024")
-            if (imageModel != "gpt-image-1") {
+            if (!imageModel.lowercase().startsWith("gpt-image")) {
                 payload.put("response_format", "b64_json")
             }
 
@@ -1076,8 +1150,8 @@ class GapGptClient(
                 httpClient.newCall(request).execute().use { response ->
                     val raw = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
-                        val mapped = mapHttpError(response.code, raw, label, validBase)
-                        if (response.code == 400 || response.code == 404) {
+                        val mapped = mapImageHttpError(response.code, raw, label, validBase)
+                        if ((response.code == 400 || response.code == 404) && explicitModel.isBlank()) {
                             lastError = mapped
                             return@use
                         }
@@ -1120,6 +1194,33 @@ class GapGptClient(
         }
 
         throw lastError ?: IllegalStateException("مدل تصویرسازی در $label در دسترس نبود.")
+    }
+
+    private fun mapImageHttpError(
+        code: Int,
+        rawBody: String,
+        providerLabel: String,
+        baseUrl: String
+    ): IllegalStateException {
+        val lower = rawBody.lowercase()
+        val apiMsg = SecretMasker.sanitizeText(
+            runCatching { JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty() }.getOrDefault("")
+        ).take(160)
+        return when {
+            code == 401 -> IllegalStateException("کلید API برای $providerLabel نامعتبر یا منقضی است (401).")
+            code == 402 || "billing" in lower || "insufficient" in lower || "credit" in lower ->
+                IllegalStateException("حساب $providerLabel اعتبار یا دسترسی تصویرسازی ندارد (کد $code). موجودی یا پلن حساب را بررسی کنید.")
+            code == 403 || "region" in lower || "country" in lower || "permission" in lower ->
+                IllegalStateException("دسترسی تصویرسازی برای این کلید یا منطقه در $providerLabel مجاز نیست (403).")
+            code == 404 || "not found" in lower || "does not exist" in lower ->
+                IllegalStateException("مدل تصویر انتخابی در $providerLabel وجود ندارد (404). از بخش تنظیمات ← تصویرسازی لیست مدل‌های مجاز را دریافت کنید.")
+            code == 429 ->
+                IllegalStateException("سهمیه یا محدودیت سرعت تصویرسازی در $providerLabel پر شده است (429). کمی بعد دوباره امتحان کنید.")
+            else -> {
+                val suffix = if (apiMsg.isNotBlank()) ": $apiMsg" else ""
+                IllegalStateException("خطای تصویرسازی $providerLabel (کد $code)$suffix")
+            }
+        }
     }
 
     private fun mapHttpError(

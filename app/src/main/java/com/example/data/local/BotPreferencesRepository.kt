@@ -73,6 +73,8 @@ class BotPreferencesRepository(
         val LIVE_AUTO_POLLING = booleanPreferencesKey("live_auto_polling")
         val LOCAL_MODE_ENABLED = booleanPreferencesKey("local_mode_enabled")
         val AI_PRIMARY_MODEL = stringPreferencesKey("ai_primary_model")
+        val AI_IMAGE_MODEL = stringPreferencesKey("ai_image_model")
+        val CACHED_IMAGE_MODELS_CSV = stringPreferencesKey("cached_image_models_csv")
         val AI_THINKING_LEVEL = stringPreferencesKey("ai_thinking_level")
         val LAST_BALE_UPDATE_OFFSET = longPreferencesKey("last_bale_update_offset")
         val BROADCAST_RATE_LIMIT_MS = longPreferencesKey("broadcast_rate_limit_ms")
@@ -161,6 +163,27 @@ class BotPreferencesRepository(
         }
     }
 
+    val cachedImageModelsFlow: Flow<List<String>> = context.applicationContext.botSettingsDataStore.data.map { prefs ->
+        prefs[Keys.CACHED_IMAGE_MODELS_CSV].orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    suspend fun saveCachedImageModels(models: List<String>) {
+        val clean = models.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        context.applicationContext.botSettingsDataStore.edit { prefs ->
+            prefs[Keys.CACHED_IMAGE_MODELS_CSV] = clean.joinToString(",")
+        }
+    }
+
+    suspend fun saveAiImageModel(modelId: String) {
+        context.applicationContext.botSettingsDataStore.edit { prefs ->
+            prefs[Keys.AI_IMAGE_MODEL] = modelId.trim()
+        }
+    }
+
     suspend fun saveBroadcastRateLimitMs(delayMs: Long) {
         context.applicationContext.botSettingsDataStore.edit { prefs ->
             prefs[Keys.BROADCAST_RATE_LIMIT_MS] = delayMs.coerceIn(150L, 5_000L)
@@ -221,6 +244,7 @@ class BotPreferencesRepository(
             autoImportChannelProductsEnabled = prefs[Keys.AUTO_IMPORT_CHANNEL_PRODUCTS] ?: true,
             geminiApiKey = secrets.geminiApiKey,
             aiPrimaryModel = prefs[Keys.AI_PRIMARY_MODEL] ?: DEFAULT_AI_MODEL,
+            aiImageModel = prefs[Keys.AI_IMAGE_MODEL].orEmpty(),
             aiThinkingLevel = com.example.ai.AiThinkingLevel.fromRaw(prefs[Keys.AI_THINKING_LEVEL]).name,
             aiProvider = prefs[Keys.AI_PROVIDER] ?: com.example.data.model.AiProvider.FIREBASE_GEMINI.name,
             gapGptApiKey = secrets.gapGptApiKey,
@@ -334,6 +358,7 @@ class BotPreferencesRepository(
             prefs[Keys.PRODUCT_SOURCE_CHANNELS] = settings.productSourceChannels.trim()
             prefs[Keys.AUTO_IMPORT_CHANNEL_PRODUCTS] = settings.autoImportChannelProductsEnabled
             prefs[Keys.AI_PRIMARY_MODEL] = settings.aiPrimaryModel.ifBlank { DEFAULT_AI_MODEL }
+            prefs[Keys.AI_IMAGE_MODEL] = settings.aiImageModel.trim()
             prefs[Keys.AI_THINKING_LEVEL] = settings.aiThinkingLevelEnum().name
             prefs[Keys.AI_PROVIDER] = settings.aiProviderEnum().name
             prefs[Keys.GAPGPT_BASE_URL] = settings.gapGptBaseUrl.trim().trimEnd('/').ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }

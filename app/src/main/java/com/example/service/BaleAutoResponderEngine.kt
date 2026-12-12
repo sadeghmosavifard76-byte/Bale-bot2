@@ -40,6 +40,7 @@ import com.example.crm.CrmIntelligence
 import com.example.crm.FollowUpEngine
 import com.example.data.local.CustomerOrderStore
 import com.example.data.local.FinanceCrmFollowUpStore
+import com.example.data.local.KnowledgeBaseStore
 import com.example.data.local.database.entities.CrmCustomerMetaEntity
 import com.example.data.local.database.entities.FinancialEventEntity
 import com.example.data.repository.ShopDataSource
@@ -77,7 +78,8 @@ class BaleAutoResponderEngine(
     private val customerNeedProfileStore: CustomerNeedProfileStore = CustomerNeedProfileStore(),
     private val customerOrderStore: CustomerOrderStore? = null,
     private val financeCrmFollowUpStore: FinanceCrmFollowUpStore? = null,
-    private val followUpEngine: FollowUpEngine? = null
+    private val followUpEngine: FollowUpEngine? = null,
+    private val knowledgeBaseStore: KnowledgeBaseStore? = null
 ) {
     private data class VoiceDeliveryResult(
         val sentFilePath: String? = null,
@@ -1584,6 +1586,10 @@ class BaleAutoResponderEngine(
             null
         }
 
+        val folderedKnowledgeEntries = runCatching {
+            knowledgeBaseStore?.getEnabledEntriesOnce().orEmpty()
+        }.getOrDefault(emptyList())
+
         return try {
             val smartResult = smartResponder.generateSmartReply(
                 shopName = settings.shopName,
@@ -1599,7 +1605,8 @@ class BaleAutoResponderEngine(
                 customerProfileSummary = customerProfileSummary,
                 orderStateSummary = orderStateSummary,
                 activeGatewaysSummary = activeGatewaysSummary,
-                customerNeedProfileSummary = customerNeedProfileSummary
+                customerNeedProfileSummary = customerNeedProfileSummary,
+                folderedKnowledgeEntries = folderedKnowledgeEntries
             ).getOrElse { err ->
                 return dispatchNonRepeatingSafeFallback(
                     token = token,

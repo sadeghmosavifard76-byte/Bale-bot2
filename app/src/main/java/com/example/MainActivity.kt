@@ -71,6 +71,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.local.database.entities.FinancialEventEntity
+import com.example.data.local.database.entities.FollowUpScheduleEntity
 import com.example.data.model.PaymentStatus
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutUser
@@ -80,13 +82,13 @@ import com.example.ui.components.AtelierErrorState
 import com.example.ui.components.AtelierLoadingState
 import com.example.ui.navigation.AppRoute
 import com.example.ui.screens.AuthScreen
-import com.example.ui.screens.BotSettingsDialog
 import com.example.ui.screens.BroadcastMediaScreen
 import com.example.ui.screens.CatalogScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FinanceAndSettingsScreen
 import com.example.ui.screens.HtmlExportDialog
 import com.example.ui.screens.IntelligenceHubScreen
+import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.theme.CharmYarTheme
 import com.example.ui.theme.atelierColors
 import com.google.firebase.Firebase
@@ -245,6 +247,30 @@ private fun AuthenticatedBotWorkspace(
         }
     }
 
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.startVoiceRecording()
+        }
+    }
+
+    val startVoiceTrainingWithPermission: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.startVoiceRecording()
+        } else {
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.ensureDefaultKnowledgeFolders()
+    }
+
     // SAF JSON Backup & Restore launchers (ZERO storage permissions)
     val backupExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -296,6 +322,14 @@ private fun AuthenticatedBotWorkspace(
     val voiceDispatchLogs by viewModel.voiceDispatchLogs.collectAsStateWithLifecycle()
     val dynamicGeminiTtsModels by viewModel.dynamicGeminiTtsModels.collectAsStateWithLifecycle()
     val isLoadingGeminiTtsModels by viewModel.isLoadingGeminiTtsModels.collectAsStateWithLifecycle()
+    val knowledgeFolders by viewModel.knowledgeFolders.collectAsStateWithLifecycle()
+    val folderedKnowledgeEntries by viewModel.folderedKnowledgeEntries.collectAsStateWithLifecycle()
+    val knowledgeLastStatus by viewModel.knowledgeLastStatus.collectAsStateWithLifecycle()
+    val channelStatuses by viewModel.channelStatuses.collectAsStateWithLifecycle()
+    val channelLogs by viewModel.channelLogs.collectAsStateWithLifecycle()
+    val cachedImageModels by viewModel.cachedImageModels.collectAsStateWithLifecycle()
+    val isLoadingImageModels by viewModel.isLoadingImageModels.collectAsStateWithLifecycle()
+    val imageModelsError by viewModel.imageModelsError.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusyAction.collectAsStateWithLifecycle()
 
     val products = (productsState as? DataState.Success)?.data.orEmpty()
@@ -583,7 +617,9 @@ private fun AuthenticatedBotWorkspace(
                                         viewModel.approvePendingChannelProduct(draft, edited)
                                     },
                                     onApproveAllPendingProducts = { viewModel.approveAllPendingChannelProducts() },
-                                    onRejectPendingProduct = { viewModel.rejectPendingChannelProduct(it) }
+                                    onRejectPendingProduct = { viewModel.rejectPendingChannelProduct(it) },
+                                    channelStatuses = channelStatuses,
+                                    channelLogs = channelLogs
                                 )
                             }
                         }
@@ -733,7 +769,30 @@ private fun AuthenticatedBotWorkspace(
                                         draftIdToMarkPublished = draftId
                                     )
                                 },
-                                playingAudioKey = playingAudioKey
+                                playingAudioKey = playingAudioKey,
+                                knowledgeFolders = knowledgeFolders,
+                                folderedKnowledgeEntries = folderedKnowledgeEntries,
+                                knowledgeLastStatus = knowledgeLastStatus,
+                                isRecordingKnowledgeVoice = isRecordingVoice,
+                                onIngestKnowledgeText = { txt, folderId ->
+                                    viewModel.ingestKnowledgeText(txt, folderId)
+                                },
+                                onStartKnowledgeVoice = startVoiceTrainingWithPermission,
+                                onStopKnowledgeVoice = { folderId ->
+                                    viewModel.stopVoiceRecordingAndIngestKnowledge(folderId)
+                                },
+                                onCancelKnowledgeVoice = { viewModel.cancelVoiceRecording() },
+                                onCreateKnowledgeFolder = { viewModel.createKnowledgeFolder(it) },
+                                onEditKnowledgeItem = { id, title, content, folderId, kw ->
+                                    viewModel.editKnowledgeItem(id, title, content, folderId, kw)
+                                },
+                                onMoveKnowledgeItem = { id, folderId ->
+                                    viewModel.moveKnowledgeItem(id, folderId)
+                                },
+                                onToggleKnowledgeItem = { id, en ->
+                                    viewModel.toggleKnowledgeItem(id, en)
+                                },
+                                onDeleteKnowledgeItem = { viewModel.deleteKnowledgeItem(it) }
                             )
                         }
 
@@ -798,42 +857,75 @@ private fun AuthenticatedBotWorkspace(
     }
 
     if (showSettingsDialog) {
-        BotSettingsDialog(
-            initial = botSettings,
+        SettingsScreen(
+            settings = botSettings,
             webhookStatus = webhookStatus,
-            isBusy = isBusy,
-            onDismiss = { showSettingsDialog = false },
-            onSave = { updated, verify, clearedSecrets ->
-                viewModel.saveBotSettings(updated, verify, clearedSecrets)
-            },
-            onRegisterCommands = { viewModel.registerDefaultBaleCommands() },
-            onRefreshWebhook = { viewModel.refreshWebhookInfo() },
-            onUpdateWebhook = { url -> viewModel.updateWebhook(url) },
+            pollingState = pollingServiceState,
+            channelStatuses = channelStatuses,
             paymentLinks = paymentLinks,
+            productsCount = products.size,
+            contactsCount = contacts.size,
+            activeFollowUpCount = followUpSchedulesMap.values.count { it.status == FollowUpScheduleEntity.STATUS_ACTIVE },
+            pendingFinancialCount = financialEvents.count { it.financeStatus != FinancialEventEntity.STATUS_PAID },
+            knowledgeFolders = knowledgeFolders,
+            knowledgeEntries = folderedKnowledgeEntries,
+            knowledgeLastStatus = knowledgeLastStatus,
             dynamicGeminiTtsModels = dynamicGeminiTtsModels,
             isLoadingGeminiTtsModels = isLoadingGeminiTtsModels,
             voiceDispatchLogs = voiceDispatchLogs,
-            onTestGapGptConnection = { url, key, model, provider, cb ->
+            cachedImageModels = cachedImageModels,
+            isLoadingImageModels = isLoadingImageModels,
+            imageModelsError = imageModelsError,
+            isSignedInCloud = !useLocalStore,
+            isBusy = isBusy,
+            onClose = { showSettingsDialog = false },
+            onSaveSettings = { updated, verify, clearedSecrets ->
+                viewModel.saveBotSettings(updated, verify, clearedSecrets)
+            },
+            onToggleLivePolling = toggleLivePollingWithPermission,
+            onRegisterCommands = { viewModel.registerDefaultBaleCommands() },
+            onRefreshWebhook = { viewModel.refreshWebhookInfo() },
+            onUpdateWebhook = { url -> viewModel.updateWebhook(url) },
+            onVerifyChannel = { ch, cb -> viewModel.verifyBaleChannelAccess(ch, cb) },
+            onTestAiConnection = { url, key, model, provider, cb ->
                 viewModel.testGapGptConnection(url, key, model, provider, cb)
+            },
+            onRefreshGeminiTtsModels = { viewModel.refreshGeminiTtsModels() },
+            onPreviewTtsVoice = { cfg, cb ->
+                viewModel.previewTtsVoice(draftTts = cfg, onStatus = cb)
+            },
+            onSaveDefaultTtsConfig = { cfg ->
+                viewModel.saveDefaultTtsConfig(cfg)
+            },
+            onRefreshImageModels = { cb ->
+                viewModel.refreshAvailableImageModels(onResult = cb)
+            },
+            onSaveImageModel = { modelId ->
+                viewModel.saveSelectedImageModel(modelId)
             },
             onTestGatewayLink = { url, cb ->
                 viewModel.testGatewayLink(url, cb)
             },
-            onRefreshGeminiTtsModels = { keyOverride ->
-                viewModel.refreshGeminiTtsModels(apiKeyOverride = keyOverride)
+            onSaveNeedsDiscoverySettings = { cfg ->
+                viewModel.saveNeedsDiscoverySettings(cfg)
             },
-            onPreviewTtsVoice = { cfg, gemKey, gapKey, gapUrl, cb ->
-                viewModel.previewTtsVoice(
-                    draftTts = cfg,
-                    geminiKeyOverride = gemKey,
-                    gapGptKeyOverride = gapKey,
-                    gapGptBaseUrlOverride = gapUrl,
-                    onStatus = cb
-                )
+            onSaveFollowUpSettings = { cfg ->
+                viewModel.saveFollowUpSettings(cfg)
             },
-            onSaveDefaultTtsConfig = { cfg ->
-                viewModel.saveDefaultTtsConfig(cfg)
-            }
+            onIngestKnowledgeText = { txt, folderId ->
+                viewModel.ingestKnowledgeText(txt, folderId)
+            },
+            onExportJsonBackup = {
+                backupExportLauncher.launch("charmyar-bale-backup.json")
+            },
+            onRestoreJsonBackup = {
+                backupRestoreLauncher.launch(arrayOf("application/json", "*/*"))
+            },
+            onOpenHtmlExport = {
+                exportedHtml = viewModel.buildHtmlReport()
+                showHtmlDialog = true
+            },
+            onTriggerCloudSync = { viewModel.triggerCloudSync() }
         )
     }
 

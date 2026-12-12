@@ -59,6 +59,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.crm.JalaliCalendarUtil
+import com.example.data.model.ChannelExtractionLogEntry
+import com.example.data.model.ChannelMonitorStatus
 import com.example.data.model.PendingChannelProduct
 import com.example.data.model.ProductCategory
 import com.example.data.model.formatToman
@@ -73,7 +76,9 @@ fun BaleChannelImportCard(
     isBusy: Boolean,
     onConfigureChannels: () -> Unit,
     onScanNow: () -> Unit,
-    onOpenManualAiImport: () -> Unit
+    onOpenManualAiImport: () -> Unit,
+    channelStatuses: List<ChannelMonitorStatus> = emptyList(),
+    channelLogs: List<ChannelExtractionLogEntry> = emptyList()
 ) {
     val atelier = MaterialTheme.atelierColors
     Card(
@@ -191,6 +196,102 @@ fun BaleChannelImportCard(
                 Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("تحلیل فوری پست کانال با هوش مصنوعی (کپی متن/عکس)")
+            }
+
+            // Stage 9: Per-channel bot admin status & last received post monitor
+            if (channelStatuses.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "وضعیت کانال‌های متصل (ادمین و آخرین پست):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    channelStatuses.take(4).forEach { st ->
+                        val adminText = when (st.isBotAdmin) {
+                            true -> "ادمین تأییدشده"
+                            false -> "ادمین نیست"
+                            null -> "بررسی‌نشده"
+                        }
+                        val adminTint = when (st.isBotAdmin) {
+                            true -> atelier.success
+                            false -> MaterialTheme.colorScheme.error
+                            null -> MaterialTheme.colorScheme.tertiary
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = st.channelTitle.ifBlank { st.channelUsername.ifBlank { st.channelKey } },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Surface(
+                                        color = adminTint.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(99.dp)
+                                    ) {
+                                        Text(
+                                            text = adminText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = adminTint,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (st.lastPostEpochMs > 0L) {
+                                    val dateStr = JalaliCalendarUtil.epochMsToJalali(st.lastPostEpochMs).format()
+                                    val editedTag = if (st.lastPostWasEdited) " (ویرایش‌شده)" else ""
+                                    Text(
+                                        text = "آخرین پست$editedTag • $dateStr: ${st.lastPostPreview.ifBlank { "(بدون کپشن)" }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    Text(
+                                        text = "هنوز پستی از این کانال دریافت نشده است.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (st.lastErrorFa.isNotBlank()) {
+                                    Text(
+                                        text = "خطا: ${st.lastErrorFa}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val latestErrorLog = channelLogs.firstOrNull { it.isError }
+            if (latestErrorLog != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "آخرین خطای استخراج (${latestErrorLog.channelLabel}): ${latestErrorLog.messageFa}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
         }
     }

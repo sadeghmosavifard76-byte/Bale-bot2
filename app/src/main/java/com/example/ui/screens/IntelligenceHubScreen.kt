@@ -55,6 +55,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import android.graphics.Bitmap
+import com.example.data.local.FolderedKnowledgeEntry
+import com.example.data.local.database.entities.KnowledgeFolderEntity
 import com.example.data.model.AiTrainingItem
 import com.example.data.model.AutoReplyRule
 import com.example.data.model.BotContact
@@ -71,6 +73,7 @@ import com.example.ui.StudioImageState
 import com.example.ui.StudioPostState
 import com.example.ui.components.AtelierEmptyState
 import com.example.ui.components.AtelierPrimaryButton
+import com.example.ui.components.FolderedKnowledgeSection
 import com.example.ui.components.HeroBanner
 import com.example.ui.components.leatherStitchBorder
 
@@ -124,7 +127,20 @@ fun IntelligenceHubScreen(
     onDeleteContentDraft: (String) -> Unit,
     onReportAiContent: (String) -> Unit,
     onPublishStudioToBale: (String, String, String, Boolean, Boolean, Bitmap?, String) -> Unit,
-    playingAudioKey: String? = null
+    playingAudioKey: String? = null,
+    knowledgeFolders: List<KnowledgeFolderEntity> = emptyList(),
+    folderedKnowledgeEntries: List<FolderedKnowledgeEntry> = emptyList(),
+    knowledgeLastStatus: String = "",
+    isRecordingKnowledgeVoice: Boolean = false,
+    onIngestKnowledgeText: (String, String?) -> Unit = { _, _ -> },
+    onStartKnowledgeVoice: () -> Unit = {},
+    onStopKnowledgeVoice: (String?) -> Unit = {},
+    onCancelKnowledgeVoice: () -> Unit = {},
+    onCreateKnowledgeFolder: (String) -> Unit = {},
+    onEditKnowledgeItem: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onMoveKnowledgeItem: (String, String) -> Unit = { _, _ -> },
+    onToggleKnowledgeItem: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteKnowledgeItem: (String) -> Unit = {}
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -174,6 +190,15 @@ fun IntelligenceHubScreen(
                     modifier = Modifier.testTag("intel_subtab_studio")
                 )
             }
+            item {
+                FilterChip(
+                    selected = selectedSubTab == 4,
+                    onClick = { selectedSubTab = 4 },
+                    label = { Text("آموزش ربات (${folderedKnowledgeEntries.size})") },
+                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.testTag("intel_subtab_knowledge")
+                )
+            }
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -214,7 +239,7 @@ fun IntelligenceHubScreen(
                     onSaveTemplate = onSaveTemplate,
                     onDeleteTemplate = onDeleteTemplate
                 )
-                else -> ContentStudioScreen(
+                3 -> ContentStudioScreen(
                     shopName = shopName,
                     products = products,
                     contacts = contacts,
@@ -230,6 +255,30 @@ fun IntelligenceHubScreen(
                     onReportAiContent = onReportAiContent,
                     onPublishToBale = onPublishStudioToBale
                 )
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        FolderedKnowledgeSection(
+                            folders = knowledgeFolders,
+                            entries = folderedKnowledgeEntries,
+                            lastStatus = knowledgeLastStatus,
+                            isRecordingVoice = isRecordingKnowledgeVoice,
+                            isBusy = isBusy,
+                            onIngestText = onIngestKnowledgeText,
+                            onStartVoiceTraining = onStartKnowledgeVoice,
+                            onStopVoiceTraining = onStopKnowledgeVoice,
+                            onCancelVoiceTraining = onCancelKnowledgeVoice,
+                            onCreateFolder = onCreateKnowledgeFolder,
+                            onEditItem = onEditKnowledgeItem,
+                            onMoveItem = onMoveKnowledgeItem,
+                            onToggleItem = onToggleKnowledgeItem,
+                            onDeleteItem = onDeleteKnowledgeItem
+                        )
+                    }
+                }
             }
         }
     }

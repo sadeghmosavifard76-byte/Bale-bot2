@@ -17,12 +17,15 @@ import com.example.crm.FollowUpSettings
 import com.example.data.local.BotPreferencesRepository
 import com.example.data.local.CrmStore
 import com.example.data.local.CustomerRecord
+import com.example.data.local.FolderedKnowledgeEntry
 import com.example.data.local.OrderRecord
 import com.example.data.local.VoiceAudioHelper
 import com.example.data.local.database.entities.CrmCustomerMetaEntity
 import com.example.data.local.database.entities.CustomerNeedProfileEntity
 import com.example.data.local.database.entities.FinancialEventEntity
 import com.example.data.local.database.entities.FollowUpScheduleEntity
+import com.example.data.local.database.entities.KnowledgeFolderEntity
+import com.example.data.local.database.entities.KnowledgeItemEntity
 import com.example.data.local.database.entities.OrderEntity
 import com.example.data.model.AiProvider
 import com.example.data.model.AiTrainingItem
@@ -34,6 +37,8 @@ import com.example.data.model.BotContact
 import com.example.data.model.BotSettings
 import com.example.data.model.BroadcastCampaign
 import com.example.data.model.BroadcastStatus
+import com.example.data.model.ChannelExtractionLogEntry
+import com.example.data.model.ChannelMonitorStatus
 import com.example.data.model.ContactSegment
 import com.example.data.model.CrmCustomerThread
 import com.example.data.model.IncomingBaleMessage
@@ -241,6 +246,44 @@ class CharmYarViewModel(
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = emptyList()
         )
+
+    val knowledgeFolders: StateFlow<List<KnowledgeFolderEntity>> = appContainer.knowledgeBaseStore
+        .observeFolders()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val folderedKnowledgeEntries: StateFlow<List<FolderedKnowledgeEntry>> = appContainer.knowledgeBaseStore
+        .observeEntries()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    private val _knowledgeLastStatus = MutableStateFlow("")
+    val knowledgeLastStatus: StateFlow<String> = _knowledgeLastStatus.asStateFlow()
+
+    val channelStatuses: StateFlow<List<ChannelMonitorStatus>> =
+        appContainer.pendingChannelProductStore.channelStatuses
+
+    val channelLogs: StateFlow<List<ChannelExtractionLogEntry>> =
+        appContainer.pendingChannelProductStore.extractionLogs
+
+    val cachedImageModels: StateFlow<List<String>> = preferencesRepository.cachedImageModelsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    private val _isLoadingImageModels = MutableStateFlow(false)
+    val isLoadingImageModels: StateFlow<Boolean> = _isLoadingImageModels.asStateFlow()
+
+    private val _imageModelsError = MutableStateFlow<String?>(null)
+    val imageModelsError: StateFlow<String?> = _imageModelsError.asStateFlow()
 
     val messageTemplates: StateFlow<List<MessageTemplate>> = offlineShopRepository.observeMessageTemplates()
         .stateIn(
@@ -1539,7 +1582,8 @@ class CharmYarViewModel(
                 val bitmap = aiRepository.generateLeatherStudioImage(
                     subjectPrompt = subjectPrompt,
                     styleHint = styleHint,
-                    aiConfig = com.example.ai.AiRequestConfig.fromSettings(botSettings.value)
+                    aiConfig = com.example.ai.AiRequestConfig.fromSettings(botSettings.value),
+                    cachedImageModels = cachedImageModels.value
                 )
                 _studioImageState.value = StudioImageState.Ready(bitmap = bitmap, generatedByAi = true)
                 showNotice("تصویر تبلیغاتی با هوش مصنوعی تولید شد. می‌توانید آن را در پوسترساز اعمال کنید.")
@@ -2193,22 +2237,19 @@ class CharmYarViewModel(
             }
             _isBusyAction.value = true
             try {
-                baleService.getChat(token, queryId)
-                    .onSuccess { info ->
-                        val title = info.title.ifBlank { info.username.ifBlank { info.id } }
-                        val membersText = baleService.getChatMembersCount(token, info.id.ifBlank { queryId })
-                            .getOrNull()
-                            ?.let { " • $it عضو" }
-                            .orEmpty()
-                        val msg = "کانال «$title» (شناسه عددی: ${info.id}$membersText) شناسایی شد! حتماً در صفحه «مجوز مدیر» بله، گزینه‌های «ارسال پیام» و «ارسال رسانه» را روشن کنید و «تایید» را بزنید."
-                        showNotice(msg)
-                        onResult(true, msg)
+                baleService.checkBotAdminInChannel(token, queryId)
+                    .onSuccess { checkResult ->
+                        appContainer.pendingChannelProductStore.recordAdminCheck(checkResult)
+                        val ok = checkResult.isBotAdmin != false && checkResult.chatId.isNotBlank()
+                        showNotice(checkResult.detailFa)
+                        onResult(ok, checkResult.detailFa)
                     }
                     .onFailure { err ->
                         val base = SecretMasker.safeMessage(
                             err,
                             "دسترسی به کانال ممکن نشد."
                         )
+                        appContainer.pendingChannelProductStore.recordChannelError(queryId, base)
                         val msg = "$base\nراهنما: ۱) در @BotFather بله امکان عضویت ربات در کانال/گروه را فعال کنید. ۲) در تنظیمات کانال بله ربات را مدیر کنید و در صفحه «مجوز مدیر» حتماً «ارسال پیام» و «ارسال رسانه» را روشن کرده و دکمه «تایید» را بزنید."
                         showNotice(base)
                         onResult(false, msg)
@@ -2591,6 +2632,210 @@ class CharmYarViewModel(
             }
             val label = if (config.enabled) "فعال (حداکثر ${config.effectiveMaxReminders()} مرحله)" else "غیرفعال"
             showNotice("تنظیمات پیگیری خودکار و یادآور تولد ذخیره شد: $label")
+        }
+    }
+
+    // =========================================================================
+    // Stage 9: Foldered Knowledge Base & Dynamic Image Model Discovery
+    // =========================================================================
+
+    fun ensureDefaultKnowledgeFolders() {
+        viewModelScope.launch {
+            runCatching { appContainer.knowledgeBaseStore.ensureDefaultFolders() }
+        }
+    }
+
+    fun ingestKnowledgeText(rawText: String, preferredFolderId: String? = null) {
+        val clean = rawText.trim()
+        if (clean.isBlank()) {
+            showNotice("لطفاً متن آموزش ربات را وارد کنید.")
+            return
+        }
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            try {
+                val outcome = appContainer.knowledgeOrganizerEngine.ingestTraining(
+                    rawText = clean,
+                    sourceType = KnowledgeItemEntity.SOURCE_TEXT,
+                    preferredFolderId = preferredFolderId,
+                    aiConfig = AiRequestConfig.fromSettings(botSettings.value)
+                )
+                _knowledgeLastStatus.value = outcome.summaryFa
+                showNotice(outcome.summaryFa)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val err = SecretMasker.safeMessage(e, "خطا در ثبت آموزش در پایگاه دانش.")
+                _knowledgeLastStatus.value = err
+                showNotice(err)
+            } finally {
+                _isBusyAction.value = false
+            }
+        }
+    }
+
+    fun stopVoiceRecordingAndIngestKnowledge(preferredFolderId: String? = null) {
+        val audioFile = voiceAudioHelper.stopRecording(discard = false)
+        _isRecordingVoice.value = false
+        _recordedVoicePreviewPath.value = null
+        if (audioFile == null || !audioFile.exists() || audioFile.length() < 256L) {
+            showNotice("صدای ضبط‌شده کوتاه یا نامعتبر بود؛ لطفاً دوباره ضبط کنید.")
+            return
+        }
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            try {
+                val audioBytes = withContext(Dispatchers.IO) { audioFile.readBytes() }
+                val transcriptRes = aiRepository.transcribeCustomerVoice(
+                    audioBytes = audioBytes,
+                    mimeType = "audio/mp4",
+                    aiConfig = AiRequestConfig.fromSettings(botSettings.value)
+                )
+                val transcript = transcriptRes.getOrElse { err ->
+                    val msg = "تبدیل ویس آموزش به متن ناموفق بود: ${SecretMasker.safeMessage(err)}"
+                    _knowledgeLastStatus.value = msg
+                    showNotice(msg)
+                    return@launch
+                }.trim()
+                if (transcript.isBlank()) {
+                    showNotice("متنی از ویس استخراج نشد؛ لطفاً واضح‌تر صحبت کنید.")
+                    return@launch
+                }
+                val outcome = appContainer.knowledgeOrganizerEngine.ingestTraining(
+                    rawText = transcript,
+                    sourceType = KnowledgeItemEntity.SOURCE_VOICE,
+                    preferredFolderId = preferredFolderId,
+                    aiConfig = AiRequestConfig.fromSettings(botSettings.value)
+                )
+                val fullSummary = "🎙️ متن استخراج‌شده: «${transcript.take(60)}»\n${outcome.summaryFa}"
+                _knowledgeLastStatus.value = fullSummary
+                showNotice(outcome.summaryFa)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val err = SecretMasker.safeMessage(e, "خطا در پردازش آموزش صوتی.")
+                _knowledgeLastStatus.value = err
+                showNotice(err)
+            } finally {
+                _isBusyAction.value = false
+            }
+        }
+    }
+
+    fun createKnowledgeFolder(name: String) {
+        if (name.trim().isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                appContainer.knowledgeBaseStore.createOrFindFolder(name)
+            }.onSuccess { folder ->
+                val msg = "پوشه «${folder.name}» در پایگاه دانش آماده شد."
+                _knowledgeLastStatus.value = msg
+                showNotice(msg)
+            }.onFailure { err ->
+                showNotice("خطا در ساخت پوشه: ${SecretMasker.safeMessage(err)}")
+            }
+        }
+    }
+
+    fun editKnowledgeItem(
+        id: String,
+        title: String,
+        content: String,
+        folderId: String,
+        keywords: String
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                appContainer.knowledgeBaseStore.editItem(id, title, content, folderId, keywords)
+            }.onSuccess { updated ->
+                if (updated != null) {
+                    val msg = "آیتم «${updated.title}» با نسخه v${updated.version} ذخیره شد."
+                    _knowledgeLastStatus.value = msg
+                    showNotice(msg)
+                }
+            }.onFailure { err ->
+                showNotice("خطا در ویرایش دانش: ${SecretMasker.safeMessage(err)}")
+            }
+        }
+    }
+
+    fun moveKnowledgeItem(id: String, targetFolderId: String) {
+        viewModelScope.launch {
+            runCatching {
+                appContainer.knowledgeBaseStore.moveItem(id, targetFolderId)
+            }.onSuccess {
+                showNotice("آیتم دانش به پوشه جدید منتقل شد.")
+            }.onFailure { err ->
+                showNotice("خطا در جابه‌جایی: ${SecretMasker.safeMessage(err)}")
+            }
+        }
+    }
+
+    fun toggleKnowledgeItem(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                appContainer.knowledgeBaseStore.toggleItem(id, enabled)
+            }
+        }
+    }
+
+    fun deleteKnowledgeItem(id: String) {
+        viewModelScope.launch {
+            runCatching {
+                appContainer.knowledgeBaseStore.deleteItem(id)
+            }.onSuccess {
+                showNotice("آیتم از پایگاه دانش حذف شد.")
+            }
+        }
+    }
+
+    fun refreshAvailableImageModels(
+        settingsOverride: BotSettings? = null,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            _isLoadingImageModels.value = true
+            _imageModelsError.value = null
+            try {
+                val effectiveSettings = settingsOverride ?: botSettings.value
+                val res = aiRepository.discoverAvailableImageModels(
+                    AiRequestConfig.fromSettings(effectiveSettings)
+                )
+                res.onSuccess { models ->
+                    preferencesRepository.saveCachedImageModels(models)
+                    if (models.isEmpty()) {
+                        val msg = "هیچ مدل تصویرسازی فعالی برای کلید/سرویس فعلی یافت نشد. ممکن است کلید شما دسترسی تصویرسازی نداشته باشد."
+                        _imageModelsError.value = msg
+                        showNotice(msg)
+                        onResult(false, msg)
+                    } else {
+                        if (effectiveSettings.aiImageModel.isBlank()) {
+                            preferencesRepository.saveAiImageModel(models.first())
+                        }
+                        val msg = "${models.size} مدل تصویرسازی شناسایی و کش شد: ${models.take(4).joinToString("، ")}"
+                        _imageModelsError.value = null
+                        showNotice(msg)
+                        onResult(true, msg)
+                    }
+                }.onFailure { err ->
+                    val msg = SecretMasker.safeMessage(err, "خطا در دریافت لیست مدل‌های تصویر.")
+                    _imageModelsError.value = msg
+                    showNotice(msg)
+                    onResult(false, msg)
+                }
+            } finally {
+                _isLoadingImageModels.value = false
+            }
+        }
+    }
+
+    fun saveSelectedImageModel(modelId: String) {
+        viewModelScope.launch {
+            preferencesRepository.saveAiImageModel(modelId)
+            showNotice(
+                if (modelId.isBlank()) "مدل تصویرسازی روی انتخاب خودکار از لیست کش‌شده قرار گرفت."
+                else "مدل تصویرسازی روی «$modelId» ذخیره شد."
+            )
         }
     }
 }

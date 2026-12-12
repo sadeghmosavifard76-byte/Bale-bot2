@@ -9,7 +9,9 @@ import java.util.TimeZone
  */
 object JalaliCalendarUtil {
 
-    data class JalaliDate(val year: Int, val month: Int, val day: Int)
+    data class JalaliDate(val year: Int, val month: Int, val day: Int) {
+        fun format(): String = "%04d/%02d/%02d".format(year, month, day)
+    }
 
     private val IRAN_TZ: TimeZone = TimeZone.getTimeZone("Asia/Tehran")
 

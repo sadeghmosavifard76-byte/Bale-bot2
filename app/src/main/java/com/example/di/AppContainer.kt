@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.example.ai.AiRequestConfig
 import com.example.ai.ChannelProductAiExtractor
+import com.example.ai.KnowledgeOrganizerEngine
 import com.example.ai.LeatherAiRepository
 import com.example.ai.VoiceDispatchLogEntry
 import com.example.crm.BirthdayReminderEngine
@@ -16,6 +17,7 @@ import com.example.data.local.CrmStore
 import com.example.data.local.CustomerNeedProfileStore
 import com.example.data.local.CustomerOrderStore
 import com.example.data.local.FinanceCrmFollowUpStore
+import com.example.data.local.KnowledgeBaseStore
 import com.example.data.local.PendingChannelProductStore
 import com.example.data.local.SecretStore
 import com.example.data.local.VoiceAudioHelper
@@ -207,6 +209,20 @@ class AppContainer(context: Context) {
         runCatching { BirthdayReminderWorker.schedulePeriodic(appContext) }
     }
 
+    val knowledgeBaseStore: KnowledgeBaseStore by lazy {
+        KnowledgeBaseStore(
+            folderDao = database.knowledgeFolderDao(),
+            itemDao = database.knowledgeItemDao()
+        )
+    }
+
+    val knowledgeOrganizerEngine: KnowledgeOrganizerEngine by lazy {
+        KnowledgeOrganizerEngine(
+            store = knowledgeBaseStore,
+            aiRepository = aiRepository
+        )
+    }
+
     val autoResponderEngine: BaleAutoResponderEngine by lazy {
         BaleAutoResponderEngine(
             baleService = baleService,
@@ -221,7 +237,8 @@ class AppContainer(context: Context) {
             customerNeedProfileStore = customerNeedProfileStore,
             customerOrderStore = customerOrderStore,
             financeCrmFollowUpStore = financeCrmFollowUpStore,
-            followUpEngine = followUpEngine
+            followUpEngine = followUpEngine,
+            knowledgeBaseStore = knowledgeBaseStore
         )
     }
 
@@ -543,14 +560,18 @@ class AppContainer(context: Context) {
         token: String,
         settings: BotSettings
     ): Boolean {
-        if (pendingChannelProductStore.hasSeenPost(post.chatId, post.messageId)) {
+        val channelLabel = post.channelUsername.ifBlank { post.channelTitle.ifBlank { post.chatId } }
+        pendingChannelProductStore.recordChannelPostReceived(post)
+
+        if (!post.isEdited && pendingChannelProductStore.hasSeenPost(post.chatId, post.messageId)) {
             return false
         }
         var localPhotoUri: String? = null
         var photoBitmap: android.graphics.Bitmap? = null
         val photoFileId = post.photoFileId
         if (!photoFileId.isNullOrBlank()) {
-            val dl = baleService.downloadFileBytes(token = token, fileId = photoFileId).toKotlinResult().getOrNull()
+            val dlResult = baleService.downloadFileBytes(token = token, fileId = photoFileId).toKotlinResult()
+            val dl = dlResult.getOrNull()
             if (dl != null && dl.isNotEmpty()) {
                 val savedFile = withContext(Dispatchers.IO) {
                     voiceAudioHelper.saveDownloadedMedia(
@@ -568,20 +589,34 @@ class AppContainer(context: Context) {
                         BitmapFactory.decodeByteArray(dl, 0, dl.size, opts)
                     }.getOrNull()
                 }
+            } else if (dlResult.isFailure) {
+                pendingChannelProductStore.recordChannelError(
+                    channelLabel = channelLabel,
+                    errorMessageFa = "خطا در دانلود عکس پست #${post.messageId}: ${SecretMasker.safeMessage(dlResult.exceptionOrNull(), "خطای دریافت فایل")}"
+                )
             }
         }
 
-        val draft = channelProductAiExtractor.extractProductDraft(
-            post = post,
-            shopName = settings.shopName,
-            aiConfig = AiRequestConfig.fromSettings(settings),
-            localPhotoUri = localPhotoUri,
-            attachedBitmap = photoBitmap,
-            forceIncludeAsProduct = false
-        )
+        val draft = try {
+            channelProductAiExtractor.extractProductDraft(
+                post = post,
+                shopName = settings.shopName,
+                aiConfig = AiRequestConfig.fromSettings(settings),
+                localPhotoUri = localPhotoUri,
+                attachedBitmap = photoBitmap,
+                forceIncludeAsProduct = false
+            )
+        } catch (e: Exception) {
+            pendingChannelProductStore.recordChannelError(
+                channelLabel = channelLabel,
+                errorMessageFa = "خطا در تحلیل هوش مصنوعی پست #${post.messageId}: ${SecretMasker.safeMessage(e, "خطای پردازش")}"
+            )
+            return false
+        }
 
         return if (draft != null) {
             pendingChannelProductStore.upsertPending(draft)
+            pendingChannelProductStore.recordChannelPostReceived(post, extractedProductTitle = draft.title)
             true
         } else {
             pendingChannelProductStore.markPostSeen(post.chatId, post.messageId)

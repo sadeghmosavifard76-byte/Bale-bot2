@@ -105,10 +105,17 @@ object NeedsDiscoveryEngine {
     ): Boolean {
         val norm = normalize(rawText)
         if (norm.isBlank()) return false
-        if (analysis.primaryIntent == CustomerIntent.PRICE_INQUIRY) return true
-        if (listOf("قیمت", "چنده", "چند تومن", "چند تومان", "تخفیف", "موجوده", "موجودی", "ارسال چقدر", "هزینه ارسال").any { norm.contains(it) }) {
+        val hasExplicitPriceQuestion = listOf(
+            "قیمت", "چنده", "چند تومن", "چند تومان", "تخفیف", "موجوده", "موجودی", "ارسال چقدر", "هزینه ارسال"
+        ).any { norm.contains(it) }
+        val isBudgetStatement = listOf("بودجه", "بودجم", "تا سقف", "رنج قیمتی").any { norm.contains(it) }
+        if (isBudgetStatement && !hasExplicitPriceQuestion && !rawText.contains('؟') && !rawText.contains('?')) {
+            return false
+        }
+        if (hasExplicitPriceQuestion) {
             return true
         }
+        if (analysis.primaryIntent == CustomerIntent.PRICE_INQUIRY) return true
         // Check if customer explicitly mentioned a specific catalog product title (at least 2 meaningful tokens matching)
         val msgTokens = norm.split(" ", "،", ",", ".", "؟", "?").filter { it.length >= 3 }.toSet()
         if (msgTokens.size >= 2) {
@@ -363,7 +370,11 @@ object NeedsDiscoveryEngine {
 
         val maxQ = settings.effectiveMaxQuestions()
         val nextStep = findNextMissingStep(profile, catalogProducts)
+        val answeringBudgetPrompt = profile.lastAskedStep == NeedsDiscoveryStep.BUDGET.code &&
+            profile.budget.isNotBlank() &&
+            !customerMessage.contains('؟') && !customerMessage.contains('?')
         val directInquiry = !triggeredByDiscoveryButton &&
+            !answeringBudgetPrompt &&
             isDirectPriceOrProductInquiry(customerMessage, analysis, catalogProducts)
 
         // Rule: Direct price / specific product inquiry -> answer completely FIRST, then append 1 question (if under cap)

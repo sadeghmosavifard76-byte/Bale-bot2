@@ -291,7 +291,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_4_5,
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
-                CharmYarDatabase.MIGRATION_7_8
+                CharmYarDatabase.MIGRATION_7_8,
+                CharmYarDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()
@@ -390,7 +391,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_4_5,
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
-                CharmYarDatabase.MIGRATION_7_8
+                CharmYarDatabase.MIGRATION_7_8,
+                CharmYarDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()
@@ -457,7 +459,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_4_5,
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
-                CharmYarDatabase.MIGRATION_7_8
+                CharmYarDatabase.MIGRATION_7_8,
+                CharmYarDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()
@@ -525,7 +528,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_4_5,
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
-                CharmYarDatabase.MIGRATION_7_8
+                CharmYarDatabase.MIGRATION_7_8,
+                CharmYarDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()
@@ -610,7 +614,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_4_5,
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
-                CharmYarDatabase.MIGRATION_7_8
+                CharmYarDatabase.MIGRATION_7_8,
+                CharmYarDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()
@@ -724,7 +729,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_4_5,
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
-                CharmYarDatabase.MIGRATION_7_8
+                CharmYarDatabase.MIGRATION_7_8,
+                CharmYarDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()
@@ -818,7 +824,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_4_5,
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
-                CharmYarDatabase.MIGRATION_7_8
+                CharmYarDatabase.MIGRATION_7_8,
+                CharmYarDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()
@@ -1003,5 +1010,77 @@ class CharmYarDatabaseTest {
         assertEquals(1, db.aiKnowledgeDao().getAllOnce().size)
 
         secretStore.clearAll()
+    }
+
+    @Test
+    fun migration8To9_seedsNineFolders_andMigratesLegacyAiKnowledgeLosslessly() = runBlocking {
+        val dbName = "test_mig_v8_to_v9.db"
+        context.deleteDatabase(dbName)
+
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+        val sqlite = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        try {
+            sqlite.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `ai_knowledge` (
+                    `id` TEXT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `category` TEXT NOT NULL,
+                    `content` TEXT NOT NULL,
+                    `enabled` INTEGER NOT NULL,
+                    `updatedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            sqlite.execSQL(
+                """
+                INSERT INTO `ai_knowledge` (`id`, `title`, `category`, `content`, `enabled`, `updatedAt`)
+                VALUES ('legacy_k1', 'ارسال تیپاکس', 'ارسال', 'ارسال به کل ایران در ۲ روز کاری', 1, 1750000000000)
+                """.trimIndent()
+            )
+            // Create minimal schema for all v8 tables via Room helper or run MIGRATION_8_9 directly on SupportSQLiteDatabase
+            sqlite.version = 8
+        } finally {
+            sqlite.close()
+        }
+
+        // Verify MIGRATION_8_9 executes cleanly on a real SQLite v8 database containing ai_knowledge
+        val helperFactory = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+        val openHelper = helperFactory.create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(9) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        if (oldVersion == 8 && newVersion == 9) {
+                            CharmYarDatabase.MIGRATION_8_9.migrate(db)
+                        }
+                    }
+                })
+                .build()
+        )
+        try {
+            val migrated = openHelper.writableDatabase
+            migrated.query("SELECT COUNT(*) FROM knowledge_folders").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(9, c.getInt(0))
+            }
+            migrated.query("SELECT folderId, title, version FROM knowledge_items WHERE id = 'legacy_k1'").use { c ->
+                assertTrue("Legacy ai_knowledge item must be migrated into knowledge_items", c.moveToFirst())
+                assertEquals("folder_shipping", c.getString(0))
+                assertEquals("ارسال تیپاکس", c.getString(1))
+                assertEquals(1, c.getInt(2))
+            }
+            // Lossless guarantee: original ai_knowledge table row must still be preserved!
+            migrated.query("SELECT COUNT(*) FROM ai_knowledge WHERE id = 'legacy_k1'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1, c.getInt(0))
+            }
+        } finally {
+            openHelper.close()
+            context.deleteDatabase(dbName)
+        }
     }
 }

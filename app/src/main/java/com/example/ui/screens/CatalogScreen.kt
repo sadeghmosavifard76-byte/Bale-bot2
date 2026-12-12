@@ -77,6 +77,8 @@ import com.example.data.model.BotContact
 import com.example.data.model.LeatherProduct
 import com.example.data.model.LeatherType
 import com.example.data.model.PendingChannelProduct
+import com.example.data.model.ChannelExtractionLogEntry
+import com.example.data.model.ChannelMonitorStatus
 import com.example.data.model.ProductCategory
 import com.example.data.model.formatToman
 import com.example.ui.components.leatherStitchBorder
@@ -114,7 +116,9 @@ fun CatalogScreen(
     onExtractFromChannelPost: (String, String, Uri?) -> Unit = { _, _, _ -> },
     onApprovePendingProduct: (PendingChannelProduct, LeatherProduct?) -> Unit = { _, _ -> },
     onApproveAllPendingProducts: () -> Unit = {},
-    onRejectPendingProduct: (String) -> Unit = {}
+    onRejectPendingProduct: (String) -> Unit = {},
+    channelStatuses: List<ChannelMonitorStatus> = emptyList(),
+    channelLogs: List<ChannelExtractionLogEntry> = emptyList()
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<ProductCategory?>(null) }
@@ -179,7 +183,9 @@ fun CatalogScreen(
                     isBusy = isBusy,
                     onConfigureChannels = { showChannelConfigDialog = true },
                     onScanNow = onScanBaleChannelsNow,
-                    onOpenManualAiImport = { showManualChannelPostDialog = true }
+                    onOpenManualAiImport = { showManualChannelPostDialog = true },
+                    channelStatuses = channelStatuses,
+                    channelLogs = channelLogs
                 )
             }
 

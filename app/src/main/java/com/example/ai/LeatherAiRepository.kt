@@ -83,6 +83,7 @@ object AiModelCatalog {
     const val FALLBACK_FAST = "gemini-3.5-flash-lite"
     const val IMAGE_GEN_MODEL = "gemini-nano-banana-2.1"
     const val TTS_MODEL = "gemini-3.1-flash-tts-preview"
+    val FIREBASE_IMAGE_MODELS: List<String> = listOf(IMAGE_GEN_MODEL)
 
     val SUPPORTED_MODELS: List<AiModelOption> = listOf(
         AiModelOption(
@@ -126,7 +127,8 @@ class LeatherAiRepository(
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build(),
-    private val gapGptClient: GapGptClient = GapGptClient(httpClient = httpClient)
+    private val gapGptClient: GapGptClient = GapGptClient(httpClient = httpClient),
+    private val geminiApiBaseUrl: String = "https://generativelanguage.googleapis.com"
 ) {
     suspend fun testGapGptConnection(
         baseUrl: String,
@@ -1533,16 +1535,91 @@ class LeatherAiRepository(
     }
 
     /**
-     * Stage 9 Content Studio: Generates studio leather product imagery using the active AI provider:
-     * 1) External OpenAI-compatible provider (GapGPT, ChatGPT, AvalAI, Liara, MetisAI) -> `/images/generations`
-     * 2) Custom Gemini API key -> direct Gemini REST image generation (`x-goog-api-key`)
-     * 3) Firebase AI Logic -> `gemini-nano-banana-2.1` (`ResponseModality.IMAGE`, 60s timeout)
-     * Never returns fake/procedural images on error — always surfaces the real AI error.
+     * Stage 9: Dynamically discovers image-capable models for the active AI provider via real ListModels / `/models` APIs.
+     * Never uses hardcoded legacy fallback arrays.
+     */
+    suspend fun discoverAvailableImageModels(aiConfig: AiRequestConfig): Result<List<String>> {
+        if (aiConfig.provider.usesExternalApi) {
+            return gapGptClient.fetchAvailableImageModels(aiConfig)
+        }
+        if (aiConfig.customGeminiApiKey.isNotBlank()) {
+            return fetchAvailableGeminiImageModels(aiConfig.customGeminiApiKey)
+        }
+        return Result.success(AiModelCatalog.FIREBASE_IMAGE_MODELS)
+    }
+
+    /**
+     * Stage 9: Calls official Gemini `GET /v1beta/models` (ListModels) with `x-goog-api-key`
+     * and extracts all image-generation-capable models available to this specific key.
+     */
+    suspend fun fetchAvailableGeminiImageModels(apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
+        if (cleanKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("کلید اختصاصی Gemini API وارد نشده است."))
+        }
+        val base = geminiApiBaseUrl.trimEnd('/')
+        val req = Request.Builder()
+            .url("$base/v1beta/models?pageSize=200")
+            .header("x-goog-api-key", cleanKey)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        try {
+            httpClient.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    return@withContext Result.failure(mapDirectGeminiImageError(res.code, raw, ""))
+                }
+                val modelsArr = runCatching { JSONObject(raw).optJSONArray("models") }.getOrNull() ?: JSONArray()
+                val discovered = mutableListOf<String>()
+                for (i in 0 until modelsArr.length()) {
+                    val obj = modelsArr.optJSONObject(i) ?: continue
+                    val rawName = obj.optString("name", "").trim()
+                    val shortId = rawName.removePrefix("models/").trim()
+                    if (shortId.isBlank()) continue
+                    val methods = mutableListOf<String>()
+                    val methodsArr = obj.optJSONArray("supportedGenerationMethods")
+                    if (methodsArr != null) {
+                        for (m in 0 until methodsArr.length()) {
+                            methods.add(methodsArr.optString(m, "").lowercase())
+                        }
+                    }
+                    val lower = shortId.lowercase()
+                    val supportsPredict = methods.any { it == "predict" || it == "generateimages" }
+                    val supportsGenerateContent = methods.any { it == "generatecontent" }
+                    val isImageModel = ("imagen" in lower && (supportsPredict || methods.isEmpty())) ||
+                        (("image" in lower || "banana" in lower) && (supportsGenerateContent || methods.isEmpty()))
+                    if (isImageModel) {
+                        discovered.add(shortId)
+                    }
+                }
+                Result.success(discovered.distinct())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException(
+                    "خطا در دریافت لیست مدل‌های تصویر از Gemini (ListModels): ${SecretMasker.safeMessage(e, "خطای شبکه")}",
+                    e
+                )
+            )
+        }
+    }
+
+    /**
+     * Stage 9 Content Studio: Generates studio leather product imagery using the active AI provider
+     * and the dedicated image model (`aiConfig.imageModel`, separate from text model):
+     * 1) External OpenAI-compatible provider -> `/images/generations` (dynamic `/models` discovery)
+     * 2) Custom Gemini API key -> direct Gemini/Imagen REST (`x-goog-api-key`, dynamic `ListModels` discovery)
+     * 3) Firebase AI Logic -> selected image model (`ResponseModality.IMAGE`, 60s timeout)
+     * Never returns fake/procedural images or hardcoded legacy fallback lists.
      */
     suspend fun generateLeatherStudioImage(
         subjectPrompt: String,
         styleHint: String = "editorial luxury studio lighting",
-        aiConfig: AiRequestConfig = AiRequestConfig()
+        aiConfig: AiRequestConfig = AiRequestConfig(),
+        cachedImageModels: List<String> = emptyList()
     ): Bitmap {
         val cleanSubject = subjectPrompt.trim().take(400)
         require(cleanSubject.isNotEmpty()) { "شرح تصویر برای تصویرسازی هوش مصنوعی خالی است." }
@@ -1556,7 +1633,7 @@ class LeatherAiRepository(
         if (aiConfig.provider.usesExternalApi) {
             return try {
                 withTimeout(IMAGE_GEN_TIMEOUT_MS) {
-                    gapGptClient.generateImage(aiConfig, fullPrompt)
+                    gapGptClient.generateImage(aiConfig, fullPrompt, cachedImageModels)
                 }
             } catch (e: TimeoutCancellationException) {
                 throw IllegalStateException("زمان تصویرسازی هوش مصنوعی (۶۰ ثانیه) به پایان رسید. لطفاً دوباره تلاش کنید.", e)
@@ -1566,15 +1643,21 @@ class LeatherAiRepository(
         if (aiConfig.customGeminiApiKey.isNotBlank()) {
             return try {
                 withTimeout(IMAGE_GEN_TIMEOUT_MS) {
-                    callDirectGeminiImageApi(aiConfig.customGeminiApiKey, fullPrompt)
+                    callDirectGeminiImageApi(
+                        apiKey = aiConfig.customGeminiApiKey,
+                        prompt = fullPrompt,
+                        selectedImageModel = aiConfig.imageModel,
+                        cachedImageModels = cachedImageModels
+                    )
                 }
             } catch (e: TimeoutCancellationException) {
                 throw IllegalStateException("زمان تصویرسازی هوش مصنوعی (۶۰ ثانیه) به پایان رسید. لطفاً دوباره تلاش کنید.", e)
             }
         }
 
+        val firebaseImageModelName = aiConfig.imageModel.trim().ifBlank { AiModelCatalog.IMAGE_GEN_MODEL }
         val imageModel = Firebase.ai.generativeModel(
-            modelName = AiModelCatalog.IMAGE_GEN_MODEL,
+            modelName = firebaseImageModelName,
             generationConfig = generationConfig {
                 responseModalities = listOf(ResponseModality.IMAGE)
             }
@@ -1605,78 +1688,139 @@ class LeatherAiRepository(
 
     private suspend fun callDirectGeminiImageApi(
         apiKey: String,
-        prompt: String
+        prompt: String,
+        selectedImageModel: String = "",
+        cachedImageModels: List<String> = emptyList()
     ): Bitmap = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
-        val payload = JSONObject()
-            .put(
-                "contents",
-                JSONArray().put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+        val explicitModel = selectedImageModel.trim().removePrefix("models/")
+        val resolvedModels: List<String> = when {
+            explicitModel.isNotBlank() -> listOf(explicitModel)
+            cachedImageModels.isNotEmpty() -> cachedImageModels.map { it.trim().removePrefix("models/") }.filter { it.isNotBlank() }.distinct()
+            else -> fetchAvailableGeminiImageModels(cleanKey).getOrElse { err ->
+                throw IllegalStateException(
+                    err.message ?: "خطا در دریافت مدل‌های تصویر Gemini. دسترسی کلید API خود را بررسی کنید.",
+                    err
                 )
+            }
+        }
+        if (resolvedModels.isEmpty()) {
+            throw IllegalStateException(
+                "کلید Gemini شما در حال حاضر به هیچ مدل تصویرسازی (Imagen یا Gemini Image) دسترسی ندارد. در تنظیمات ← تصویرسازی مدل‌های مجاز را بررسی کنید یا از پلن دارای دسترسی تصویر استفاده نمایید."
             )
-            .put(
-                "generationConfig",
-                JSONObject().put("responseModalities", JSONArray().put("IMAGE"))
-            )
+        }
 
-        val candidateModels = listOf(
-            "gemini-2.5-flash-image",
-            AiModelCatalog.IMAGE_GEN_MODEL,
-            "gemini-2.0-flash-exp-image-generation"
-        ).distinct()
+        val base = geminiApiBaseUrl.trimEnd('/')
+        var lastError: IllegalStateException? = null
 
-        var lastError: String? = null
-        for (modelName in candidateModels) {
+        for (modelName in resolvedModels) {
             currentCoroutineContext().ensureActive()
-            val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
-                .header("x-goog-api-key", cleanKey)
-                .post(payload.toString().toRequestBody(JSON_MEDIA))
-                .build()
+            val isImagen = modelName.lowercase().startsWith("imagen")
+            val req = if (isImagen) {
+                val predictBody = JSONObject()
+                    .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
+                    .put("parameters", JSONObject().put("sampleCount", 1))
+                Request.Builder()
+                    .url("$base/v1beta/models/$modelName:predict")
+                    .header("x-goog-api-key", cleanKey)
+                    .post(predictBody.toString().toRequestBody(JSON_MEDIA))
+                    .build()
+            } else {
+                val contentBody = JSONObject()
+                    .put(
+                        "contents",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("role", "user")
+                                .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                        )
+                    )
+                    .put(
+                        "generationConfig",
+                        JSONObject().put("responseModalities", JSONArray().put("IMAGE"))
+                    )
+                Request.Builder()
+                    .url("$base/v1beta/models/$modelName:generateContent")
+                    .header("x-goog-api-key", cleanKey)
+                    .post(contentBody.toString().toRequestBody(JSON_MEDIA))
+                    .build()
+            }
+
             try {
                 httpClient.newCall(req).execute().use { res ->
                     val raw = res.body?.string().orEmpty()
                     if (!res.isSuccessful) {
-                        val apiMsg = SecretMasker.sanitizeText(
-                            runCatching { JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty() }.getOrDefault("")
-                        )
-                        if (res.code == 400 && ("api key" in apiMsg.lowercase() || "api_key" in raw.lowercase())) {
-                            throw IllegalStateException("کلید اختصاصی Gemini API نامعتبر است.")
+                        val mapped = mapDirectGeminiImageError(res.code, raw, modelName)
+                        if (res.code == 400 || res.code == 401 || res.code == 403) {
+                            throw mapped
                         }
-                        lastError = apiMsg.ifBlank { "خطای تصویرسازی Gemini (کد ${res.code})" }
+                        lastError = mapped
                         return@use
                     }
                     val root = JSONObject(raw)
-                    val parts = root.optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                    if (parts != null) {
-                        for (i in 0 until parts.length()) {
-                            val part = parts.optJSONObject(i) ?: continue
-                            val inlineObj = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
-                            val b64 = inlineObj?.optString("data", "").orEmpty()
-                            if (b64.isNotBlank()) {
-                                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                if (bmp != null) return@withContext bmp
+                    if (isImagen) {
+                        val b64 = root.optJSONArray("predictions")
+                            ?.optJSONObject(0)
+                            ?.optString("bytesBase64Encoded", "")
+                            .orEmpty()
+                        if (b64.isNotBlank()) {
+                            val bytes = Base64.decode(b64, Base64.DEFAULT)
+                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            if (bmp != null) return@withContext bmp
+                        }
+                    } else {
+                        val parts = root.optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val part = parts.optJSONObject(i) ?: continue
+                                val inlineObj = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
+                                val b64 = inlineObj?.optString("data", "").orEmpty()
+                                if (b64.isNotBlank()) {
+                                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                    if (bmp != null) return@withContext bmp
+                                }
                             }
                         }
                     }
-                    lastError = "مدل تصویرسازی Gemini خروجی تصویری برنگرداند."
+                    lastError = IllegalStateException("مدل تصویرسازی ($modelName) خروجی تصویری برنگرداند.")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalStateException) {
                 throw e
             } catch (e: Exception) {
-                lastError = SecretMasker.safeMessage(e, "خطای شبکه در تصویرسازی Gemini")
+                lastError = IllegalStateException(
+                    "خطای شبکه در تصویرسازی Gemini: ${SecretMasker.safeMessage(e, "خطای اتصال")}",
+                    e
+                )
             }
         }
-        throw IllegalStateException(lastError ?: "تصویرسازی با کلید Gemini ناموفق بود.")
+        throw lastError ?: IllegalStateException("تصویرسازی با کلید Gemini ناموفق بود.")
+    }
+
+    private fun mapDirectGeminiImageError(code: Int, rawBody: String, modelName: String): IllegalStateException {
+        val lower = rawBody.lowercase()
+        val apiMsg = SecretMasker.sanitizeText(
+            runCatching { JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty() }.getOrDefault("")
+        ).take(160)
+        return when {
+            code == 401 || (code == 400 && ("api key" in lower || "api_key" in lower)) ->
+                IllegalStateException("کلید اختصاصی Gemini API نامعتبر است یا دسترسی ندارد.")
+            code == 403 || "permission_denied" in lower || "billing" in lower || "location" in lower || "region" in lower ->
+                IllegalStateException("این کلید Gemini به تصویرسازی یا مدل $modelName دسترسی ندارد (403). محدودیت منطقه یا صورتحساب کلید API را بررسی کنید.")
+            code == 404 || "not_found" in lower ->
+                IllegalStateException("مدل تصویر انتخابی ($modelName) برای این کلید در دسترس نیست (404). از تنظیمات ← تصویرسازی لیست مدل‌ها را به‌روزرسانی کنید.")
+            code == 429 || "resource_exhausted" in lower || "quota" in lower ->
+                IllegalStateException("سهمیه تصویرسازی کلید Gemini شما به پایان رسیده است (429). لطفاً بعداً تلاش کنید یا مدل دیگری انتخاب نمایید.")
+            else -> {
+                val suffix = if (apiMsg.isNotBlank()) ": $apiMsg" else ""
+                IllegalStateException("خطای تصویرسازی Gemini (کد $code)$suffix")
+            }
+        }
     }
 
     companion object {

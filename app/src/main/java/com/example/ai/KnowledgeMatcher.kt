@@ -1,5 +1,8 @@
 package com.example.ai
 
+import com.example.crm.JalaliCalendarUtil
+import com.example.data.local.FolderedKnowledgeEntry
+import com.example.data.local.database.entities.KnowledgeFolderEntity
 import com.example.data.model.AiTrainingItem
 import com.example.data.model.LeatherProduct
 import com.example.data.model.formatToman
@@ -8,7 +11,8 @@ data class MatchedContextBundle(
     val managerTrainingMatches: List<AiTrainingItem>,
     val catalogMatches: List<LeatherProduct>,
     val knowledgeBankMatches: List<KnowledgeBankEntry>,
-    val bestCatalogProduct: LeatherProduct?
+    val bestCatalogProduct: LeatherProduct?,
+    val folderedKnowledgeMatches: List<FolderedKnowledgeEntry> = emptyList()
 ) {
     /**
      * Builds the strict priority-ordered prompt context sent on every AI sales turn:
@@ -28,7 +32,14 @@ data class MatchedContextBundle(
     ): String = buildString {
         appendLine("نام فروشگاه: $shopName")
 
-        // Priority 1: Manager Training
+        // Priority 1: Stage 9 Foldered Knowledge Base (versioned & dated, highest authority) + Legacy Manager Training
+        if (folderedKnowledgeMatches.isNotEmpty()) {
+            appendLine("\n[اولویت ۱ — پایگاه دانش پوشه‌بندی‌شده مدیر فروشگاه (جدیدترین نسخه معتبر)]:")
+            folderedKnowledgeMatches.forEach { entry ->
+                val jalaliDate = JalaliCalendarUtil.epochMsToJalali(entry.item.updatedAtEpochMs).format()
+                appendLine("- [پوشه: ${entry.folderName} | نسخه v${entry.item.version} | تاریخ $jalaliDate] ${entry.item.title}: ${entry.item.content}")
+            }
+        }
         if (managerTrainingMatches.isNotEmpty()) {
             appendLine("\n[اولویت ۱ — آموزش‌ها و قوانین اختصاصی مدیر فروشگاه (مقدم بر همه)]:")
             managerTrainingMatches.forEach { item ->
@@ -103,6 +114,57 @@ object KnowledgeMatcher {
             .filter { it.length >= 2 }
             .toSet()
 
+    fun selectRelevantFolderedItems(
+        customerMessage: String,
+        intent: CustomerIntent?,
+        entries: List<FolderedKnowledgeEntry>,
+        maxItems: Int = 8
+    ): List<FolderedKnowledgeEntry> {
+        val active = entries.filter { it.item.enabled && it.item.content.isNotBlank() }
+        if (active.isEmpty()) return emptyList()
+        val normMsg = CustomerIntentAnalyzer.normalizePersian(customerMessage)
+        val tokens = tokenize(customerMessage)
+
+        val preferredFolderId = when (intent) {
+            CustomerIntent.PRICE_INQUIRY -> KnowledgeFolderEntity.ID_PRICING
+            CustomerIntent.ORDER_AND_SHIPPING -> KnowledgeFolderEntity.ID_SHIPPING
+            CustomerIntent.PAYMENT_OR_INSTALLMENT -> KnowledgeFolderEntity.ID_PAYMENT
+            CustomerIntent.WARRANTY_AND_EXCHANGE -> KnowledgeFolderEntity.ID_WARRANTY
+            CustomerIntent.SIZE_GUIDE -> KnowledgeFolderEntity.ID_SIZING
+            CustomerIntent.CARE_AND_MAINTENANCE -> KnowledgeFolderEntity.ID_CARE
+            CustomerIntent.PHOTO_OR_CATALOG_REQUEST,
+            CustomerIntent.LEATHER_AUTHENTICITY -> KnowledgeFolderEntity.ID_PRODUCTS
+            else -> null
+        }
+
+        return active.map { entry ->
+            val haystack = CustomerIntentAnalyzer.normalizePersian(
+                "${entry.folderName} ${entry.item.title} ${entry.item.keywords} ${entry.item.content}"
+            )
+            var score = 0
+            tokens.forEach { tok ->
+                if (haystack.contains(tok)) score += 7
+            }
+            entry.item.keywords.split(",", "،").forEach { kw ->
+                val cleanKw = CustomerIntentAnalyzer.normalizePersian(kw)
+                if (cleanKw.length >= 2 && normMsg.contains(cleanKw)) score += 9
+            }
+            if (preferredFolderId != null && entry.item.folderId == preferredFolderId) {
+                score += 12
+            }
+            if (entry.item.folderId == KnowledgeFolderEntity.ID_POLICIES && score == 0) {
+                score += 2
+            }
+            // Prefer newer versions when tied
+            val recencyTieBreaker = entry.item.version.coerceAtMost(20)
+            entry to (score * 100 + recencyTieBreaker)
+        }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .take(maxItems)
+            .map { it.first }
+    }
+
     fun matchContext(
         customerMessage: String,
         analysis: CustomerIntentAnalysis,
@@ -111,13 +173,25 @@ object KnowledgeMatcher {
         knowledgeBank: List<KnowledgeBankEntry> = LeatherKnowledgeBank.entries,
         maxTraining: Int = 8,
         maxCatalog: Int = 12,
-        maxBank: Int = 6
+        maxBank: Int = 6,
+        folderedEntries: List<FolderedKnowledgeEntry> = emptyList()
     ): MatchedContextBundle {
         val normMsg = CustomerIntentAnalyzer.normalizePersian(customerMessage)
         val tokens = tokenize(customerMessage)
 
-        // Priority 1: Manager Training (active items scored by relevance; always keep top relevant + general policies)
-        val activeTraining = trainingItems.filter { it.enabled && it.content.isNotBlank() }
+        // Priority 1a: Stage 9 Foldered Knowledge Base
+        val matchedFoldered = selectRelevantFolderedItems(
+            customerMessage = customerMessage,
+            intent = analysis.primaryIntent,
+            entries = folderedEntries,
+            maxItems = maxTraining
+        )
+        val folderedContentSet = matchedFoldered.map { it.item.content.trim() }.toSet()
+
+        // Priority 1b: Legacy Manager Training (deduplicated against migrated foldered items)
+        val activeTraining = trainingItems.filter {
+            it.enabled && it.content.isNotBlank() && it.content.trim() !in folderedContentSet
+        }
         val scoredTraining = activeTraining.map { item ->
             val haystack = CustomerIntentAnalyzer.normalizePersian("${item.category} ${item.title} ${item.content}")
             var score = 10 // Base priority boost so manager rules always lead
@@ -217,7 +291,8 @@ object KnowledgeMatcher {
             managerTrainingMatches = scoredTraining,
             catalogMatches = selectedCatalog,
             knowledgeBankMatches = scoredBank,
-            bestCatalogProduct = bestProduct
+            bestCatalogProduct = bestProduct,
+            folderedKnowledgeMatches = matchedFoldered
         )
     }
 }

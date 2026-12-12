@@ -11,6 +11,7 @@ import com.example.data.model.BaleChannelPost
 import com.example.data.model.BaleChatInfo
 import com.example.data.model.BaleUpdatesBatch
 import com.example.data.model.BaleWebhookStatus
+import com.example.data.model.ChannelAdminCheckResult
 import com.example.data.model.IncomingBaleMessage
 import com.example.util.BaleTokenValidator
 import com.example.util.SecretMasker
@@ -302,6 +303,7 @@ class BaleBotService(
             val body = JSONObject().apply {
                 if (offset != null && offset > 0L) put("offset", offset)
                 put("limit", limit.coerceIn(1, 100))
+                put("allowed_updates", JSONArray(ALLOWED_UPDATES))
             }
             when (val res = postJson(cleanToken, "getUpdates", body)) {
                 is BaleApiResult.Error -> res
@@ -347,8 +349,10 @@ class BaleBotService(
                             continue
                         }
 
-                        val channelPostObj = update.optJSONObject("channel_post")
-                            ?: update.optJSONObject("edited_channel_post")
+                        val rawChannelPost = update.optJSONObject("channel_post")
+                        val rawEditedChannelPost = update.optJSONObject("edited_channel_post")
+                        val isEditedPost = rawChannelPost == null && rawEditedChannelPost != null
+                        val channelPostObj = rawChannelPost ?: rawEditedChannelPost
                         if (channelPostObj != null) {
                             val postChat = channelPostObj.optJSONObject("chat")
                             val postChatId = postChat?.opt("id")?.toString().orEmpty()
@@ -378,7 +382,8 @@ class BaleBotService(
                                             text = postText,
                                             photoFileId = postPhotoFileId,
                                             photoDownloadUrl = postPhotoUrl,
-                                            dateEpochSeconds = channelPostObj.optLong("date", 0L)
+                                            dateEpochSeconds = channelPostObj.optLong("date", 0L),
+                                            isEdited = isEditedPost
                                         )
                                     )
                                 }
@@ -1286,7 +1291,142 @@ class BaleBotService(
         }
     }
 
+    /** Stage 9: Checks the bot's membership status in a channel via `getChatMember`. */
+    suspend fun getChatMemberStatus(
+        token: String,
+        chatId: String,
+        userId: Long
+    ): Result<Pair<String, Boolean?>> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            val body = JSONObject()
+                .put("chat_id", chatId.trim())
+                .put("user_id", userId)
+            when (val res = postJson(cleanToken, "getChatMember", body)) {
+                is BaleApiResult.Success -> {
+                    val result = res.data.optJSONObject("result")
+                    val status = result?.optString("status", "").orEmpty().lowercase()
+                    val canPost = if (result != null && result.has("can_post_messages")) {
+                        result.optBoolean("can_post_messages", false)
+                    } else null
+                    Result.success(status to canPost)
+                }
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("getChatMember", e).toKotlinResult()
+        }
+    }
+
+    /** Stage 9: Fallback admin check via `getChatAdministrators`. */
+    suspend fun getChatAdministratorIds(token: String, chatId: String): Result<Set<Long>> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            val body = JSONObject().put("chat_id", chatId.trim())
+            when (val res = postJson(cleanToken, "getChatAdministrators", body)) {
+                is BaleApiResult.Success -> {
+                    val arr = res.data.optJSONArray("result") ?: JSONArray()
+                    val ids = LinkedHashSet<Long>()
+                    for (i in 0 until arr.length()) {
+                        val uid = arr.optJSONObject(i)?.optJSONObject("user")?.optLong("id", 0L) ?: 0L
+                        if (uid > 0L) ids.add(uid)
+                    }
+                    Result.success(ids)
+                }
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("getChatAdministrators", e).toKotlinResult()
+        }
+    }
+
+    /**
+     * Stage 9: Verifies whether the bot is an administrator in a Bale channel.
+     * Combines `getMe`, `getChat`, `getChatMember`, and `getChatAdministrators` fallback.
+     */
+    suspend fun checkBotAdminInChannel(
+        token: String,
+        channelIdOrUsername: String
+    ): Result<ChannelAdminCheckResult> = withContext(Dispatchers.IO) {
+        val cleanQuery = channelIdOrUsername.trim()
+        if (cleanQuery.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("شناسه یا آیدی کانال خالی است."))
+        }
+        val botProfile = getMe(token).getOrElse { return@withContext Result.failure(it) }
+        val chatInfo = getChat(token, cleanQuery).getOrElse { err ->
+            return@withContext Result.success(
+                ChannelAdminCheckResult(
+                    channelQuery = cleanQuery,
+                    isBotAdmin = false,
+                    detailFa = "دسترسی به کانال «$cleanQuery» ممکن نیست: ${SecretMasker.safeMessage(err)}"
+                )
+            )
+        }
+        val resolvedId = chatInfo.id.ifBlank { cleanQuery }
+        val memberCheck = getChatMemberStatus(token, resolvedId, botProfile.id).getOrNull()
+        if (memberCheck != null && memberCheck.first.isNotBlank()) {
+            val isAdmin = memberCheck.first == "administrator" || memberCheck.first == "creator"
+            return@withContext Result.success(
+                ChannelAdminCheckResult(
+                    channelQuery = cleanQuery,
+                    chatId = resolvedId,
+                    channelTitle = chatInfo.title,
+                    channelUsername = chatInfo.username,
+                    isBotAdmin = isAdmin,
+                    memberStatus = memberCheck.first,
+                    canPostMessages = memberCheck.second,
+                    detailFa = if (isAdmin) {
+                        "ربات با نقش «${memberCheck.first}» ادمین کانال «${chatInfo.title.ifBlank { cleanQuery }}» است و پست‌ها دریافت می‌شوند."
+                    } else {
+                        "ربات در کانال «${chatInfo.title.ifBlank { cleanQuery }}» ادمین نیست (نقش فعلی: ${memberCheck.first}). لطفاً ربات را ادمین کانال کنید."
+                    }
+                )
+            )
+        }
+        val admins = getChatAdministratorIds(token, resolvedId).getOrNull()
+        if (admins != null) {
+            val isAdmin = botProfile.id in admins
+            return@withContext Result.success(
+                ChannelAdminCheckResult(
+                    channelQuery = cleanQuery,
+                    chatId = resolvedId,
+                    channelTitle = chatInfo.title,
+                    channelUsername = chatInfo.username,
+                    isBotAdmin = isAdmin,
+                    memberStatus = if (isAdmin) "administrator" else "member",
+                    detailFa = if (isAdmin) {
+                        "ربات در لیست ادمین‌های کانال «${chatInfo.title.ifBlank { cleanQuery }}» تأیید شد."
+                    } else {
+                        "ربات در لیست ادمین‌های کانال «${chatInfo.title.ifBlank { cleanQuery }}» نبود؛ برای دریافت channel_post آن را ادمین کنید."
+                    }
+                )
+            )
+        }
+        Result.success(
+            ChannelAdminCheckResult(
+                channelQuery = cleanQuery,
+                chatId = resolvedId,
+                channelTitle = chatInfo.title,
+                channelUsername = chatInfo.username,
+                isBotAdmin = null,
+                detailFa = "کانال «${chatInfo.title.ifBlank { cleanQuery }}» پیدا شد، اما وضعیت ادمین بودن از API برنگشت. مطمئن شوید ربات ادمین کانال است."
+            )
+        )
+    }
+
     companion object {
+        val ALLOWED_UPDATES: List<String> = listOf(
+            "message",
+            "edited_message",
+            "channel_post",
+            "edited_channel_post",
+            "callback_query"
+        )
+
         fun defaultOkHttpClient(
             loggingInterceptor: MaskedBaleLoggingInterceptor = MaskedBaleLoggingInterceptor()
         ): OkHttpClient = OkHttpClient.Builder()

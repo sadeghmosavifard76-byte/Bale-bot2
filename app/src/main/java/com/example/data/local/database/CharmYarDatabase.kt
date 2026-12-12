@@ -18,6 +18,8 @@ import com.example.data.local.database.dao.CustomerDao
 import com.example.data.local.database.dao.CustomerNeedProfileDao
 import com.example.data.local.database.dao.FinancialEventDao
 import com.example.data.local.database.dao.FollowUpScheduleDao
+import com.example.data.local.database.dao.KnowledgeFolderDao
+import com.example.data.local.database.dao.KnowledgeItemDao
 import com.example.data.local.database.dao.LeatherProductDao
 import com.example.data.local.database.dao.MessageTemplateDao
 import com.example.data.local.database.dao.OrderDao
@@ -36,6 +38,8 @@ import com.example.data.local.database.entities.CustomerEntity
 import com.example.data.local.database.entities.CustomerNeedProfileEntity
 import com.example.data.local.database.entities.FinancialEventEntity
 import com.example.data.local.database.entities.FollowUpScheduleEntity
+import com.example.data.local.database.entities.KnowledgeFolderEntity
+import com.example.data.local.database.entities.KnowledgeItemEntity
 import com.example.data.local.database.entities.LeatherProductEntity
 import com.example.data.local.database.entities.MessageTemplateEntity
 import com.example.data.local.database.entities.OrderEntity
@@ -62,9 +66,11 @@ import com.example.data.local.database.entities.SavedChatEntity
         OrderEntity::class,
         FinancialEventEntity::class,
         CrmCustomerMetaEntity::class,
-        FollowUpScheduleEntity::class
+        FollowUpScheduleEntity::class,
+        KnowledgeFolderEntity::class,
+        KnowledgeItemEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class CharmYarDatabase : RoomDatabase() {
@@ -86,6 +92,8 @@ abstract class CharmYarDatabase : RoomDatabase() {
     abstract fun financialEventDao(): FinancialEventDao
     abstract fun crmCustomerMetaDao(): CrmCustomerMetaDao
     abstract fun followUpScheduleDao(): FollowUpScheduleDao
+    abstract fun knowledgeFolderDao(): KnowledgeFolderDao
+    abstract fun knowledgeItemDao(): KnowledgeItemDao
 
     companion object {
         const val DB_NAME = "charmyar_crm_room.db"
@@ -600,6 +608,83 @@ abstract class CharmYarDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Stage 9 lossless migration from v8 to v9:
+         * - Creates `knowledge_folders` and `knowledge_items` tables
+         * - Seeds the 9 built-in Persian folders
+         * - Migrates any existing `ai_knowledge` rows into `knowledge_items` without deleting `ai_knowledge`
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `knowledge_folders` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `slug` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `isSystem` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_knowledge_folders_slug` ON `knowledge_folders` (`slug`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `knowledge_items` (
+                        `id` TEXT NOT NULL,
+                        `folderId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `keywords` TEXT NOT NULL,
+                        `sourceType` TEXT NOT NULL,
+                        `version` INTEGER NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_items_folderId` ON `knowledge_items` (`folderId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_items_enabled` ON `knowledge_items` (`enabled`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_items_updatedAtEpochMs` ON `knowledge_items` (`updatedAtEpochMs`)")
+
+                val nowMs = System.currentTimeMillis()
+                KnowledgeFolderEntity.defaultFolders(nowMs).forEach { folder ->
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO `knowledge_folders` (`id`, `name`, `slug`, `description`, `isSystem`, `sortOrder`, `createdAtEpochMs`) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        arrayOf<Any>(folder.id, folder.name, folder.slug, folder.description, if (folder.isSystem) 1 else 0, folder.sortOrder, folder.createdAtEpochMs)
+                    )
+                }
+
+                // Preserve existing ai_knowledge rows by migrating them into knowledge_items
+                val hasLegacy = db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='ai_knowledge'").use { it.moveToFirst() }
+                if (hasLegacy) {
+                    db.query("SELECT id, title, content, category, enabled, updatedAt FROM ai_knowledge").use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val id = cursor.getString(0).orEmpty()
+                            val title = cursor.getString(1).orEmpty()
+                            val content = cursor.getString(2).orEmpty()
+                            val category = cursor.getString(3).orEmpty()
+                            val enabled = cursor.getInt(4)
+                            val updatedAt = cursor.getLong(5).takeIf { it > 0L } ?: nowMs
+                            if (id.isNotBlank() && content.isNotBlank()) {
+                                val folderId = KnowledgeFolderEntity.mapCategoryToDefaultFolderId("$category $title $content")
+                                db.execSQL(
+                                    "INSERT OR IGNORE INTO `knowledge_items` (`id`, `folderId`, `title`, `content`, `keywords`, `sourceType`, `version`, `enabled`, `createdAtEpochMs`, `updatedAtEpochMs`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    arrayOf<Any>(id, folderId, title, content, category, KnowledgeItemEntity.SOURCE_MIGRATED, 1, enabled, updatedAt, updatedAt)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         @Volatile
         private var instance: CharmYarDatabase? = null
 
@@ -617,7 +702,8 @@ abstract class CharmYarDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
                     .also { instance = it }

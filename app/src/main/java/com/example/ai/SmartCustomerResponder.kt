@@ -1,5 +1,6 @@
 package com.example.ai
 
+import com.example.data.local.FolderedKnowledgeEntry
 import com.example.data.model.AiTrainingItem
 import com.example.data.model.LeatherProduct
 import com.google.firebase.ai.type.Schema
@@ -540,14 +541,16 @@ class SmartCustomerResponder(
         customerProfileSummary: String = "",
         orderStateSummary: String = "",
         activeGatewaysSummary: String = "",
-        customerNeedProfileSummary: String = ""
+        customerNeedProfileSummary: String = "",
+        folderedKnowledgeEntries: List<FolderedKnowledgeEntry> = emptyList()
     ): Result<SmartResponderResult> {
         val analysis = CustomerIntentAnalyzer.analyze(customerMessage)
         val matched = KnowledgeMatcher.matchContext(
             customerMessage = customerMessage,
             analysis = analysis,
             trainingItems = trainingItems,
-            catalogProducts = products
+            catalogProducts = products,
+            folderedEntries = folderedKnowledgeEntries
         )
 
         val contextBlock = matched.toPromptContext(

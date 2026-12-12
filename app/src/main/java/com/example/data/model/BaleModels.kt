@@ -125,7 +125,49 @@ data class BaleChannelPost(
     val text: String = "",
     val photoFileId: String? = null,
     val photoDownloadUrl: String? = null,
-    val dateEpochSeconds: Long = 0L
+    val dateEpochSeconds: Long = 0L,
+    val isEdited: Boolean = false
+)
+
+/** Stage 9: Result of verifying whether the bot is an administrator in a Bale channel. */
+data class ChannelAdminCheckResult(
+    val channelQuery: String,
+    val chatId: String = "",
+    val channelTitle: String = "",
+    val channelUsername: String = "",
+    val isBotAdmin: Boolean? = null,
+    val memberStatus: String = "",
+    val canPostMessages: Boolean? = null,
+    val detailFa: String = "",
+    val checkedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+/** Stage 9: Persisted per-channel status shown in the Bale Channel Extraction panel. */
+data class ChannelMonitorStatus(
+    val channelKey: String,
+    val resolvedChatId: String = "",
+    val channelTitle: String = "",
+    val channelUsername: String = "",
+    val isBotAdmin: Boolean? = null,
+    val adminDetailFa: String = "",
+    val lastAdminCheckEpochMs: Long = 0L,
+    val lastPostEpochMs: Long = 0L,
+    val lastPostMessageId: Long = 0L,
+    val lastPostPreview: String = "",
+    val lastPostWasEdited: Boolean = false,
+    val lastPostHadPhoto: Boolean = false,
+    val receivedPostCount: Int = 0,
+    val lastErrorFa: String = "",
+    val lastErrorEpochMs: Long = 0L
+)
+
+/** Stage 9: Sanitized event/error log entry for Bale channel product extraction. */
+data class ChannelExtractionLogEntry(
+    val id: String,
+    val timestampEpochMs: Long = System.currentTimeMillis(),
+    val channelLabel: String,
+    val isError: Boolean,
+    val messageFa: String
 )
 
 data class PendingChannelProduct(
@@ -255,6 +297,7 @@ data class BotSettings(
     val autoImportChannelProductsEnabled: Boolean = true,
     val geminiApiKey: String = "",
     val aiPrimaryModel: String = "gemini-4-hydrogen",
+    val aiImageModel: String = "",
     val aiThinkingLevel: String = com.example.ai.AiThinkingLevel.MEDIUM.name,
     val aiProvider: String = AiProvider.FIREBASE_GEMINI.name,
     val gapGptApiKey: String = "",
