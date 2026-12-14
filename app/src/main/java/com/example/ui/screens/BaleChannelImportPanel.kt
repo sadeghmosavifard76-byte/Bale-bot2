@@ -27,7 +27,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -60,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.crm.JalaliCalendarUtil
+import com.example.data.local.ChannelPublishLogEntry
+import com.example.data.local.ScheduledChannelPost
 import com.example.data.model.ChannelExtractionLogEntry
 import com.example.data.model.ChannelMonitorStatus
 import com.example.data.model.PendingChannelProduct
@@ -478,6 +482,256 @@ private fun formatChannelDateTimeFa(epochMs: Long): String {
     val hh = cal.get(java.util.Calendar.HOUR_OF_DAY).toString().padStart(2, '0')
     val mm = cal.get(java.util.Calendar.MINUTE).toString().padStart(2, '0')
     return "$jalali ساعت $hh:$mm"
+}
+
+/**
+ * Panel card displaying:
+ * - Auto-publish status (explicit opt-in switch state)
+ * - Pending scheduled channel posts with cancellation control
+ * - Persistent channel publish logs (channel, Jalali timestamp, success / duplicate-skip / failure).
+ */
+@Composable
+fun ChannelPublishLogsCard(
+    autoPublishEnabled: Boolean,
+    defaultTargetChannel: String,
+    publishLogs: List<ChannelPublishLogEntry>,
+    scheduledPosts: List<ScheduledChannelPost>,
+    onCancelScheduledPost: (String) -> Unit
+) {
+    val atelier = MaterialTheme.atelierColors
+    var showAllPublishLogs by remember { mutableStateOf(false) }
+    val pendingScheduled = remember(scheduledPosts) {
+        scheduledPosts.filter { it.status == ScheduledChannelPost.STATUS_PENDING }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .leatherStitchBorder(
+                cornerRadius = 18.dp,
+                stitchColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+            )
+            .testTag("channel_publish_logs_card"),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "کنترل و لاگ ارسال به کانال بله",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Surface(
+                            color = if (autoPublishEnabled) atelier.success.copy(alpha = 0.16f)
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(99.dp)
+                        ) {
+                            Text(
+                                text = if (autoPublishEnabled) "خودکار: روشن" else "ارسال با تأیید مدیر",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (autoPublishEnabled) atelier.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (defaultTargetChannel.isNotBlank()) {
+                            "کانال پیش‌فرض: $defaultTargetChannel • همه‌ی ارسال‌ها از OutboundGuard عبور می‌کنند."
+                        } else {
+                            "برای انتشار کنترل‌شده، دکمه «انتشار در کانال» هر محصول را بزنید تا پیش‌نمایش باز شود."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (pendingScheduled.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("scheduled_channel_posts_list")
+                ) {
+                    Text(
+                        text = "صف ارسال زمان‌بندی‌شده (${pendingScheduled.size}):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                    pendingScheduled.take(5).forEach { post ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "${post.productTitle} ← ${post.channelTarget}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = "زمان ارسال: ${formatChannelDateTimeFa(post.scheduledForEpochMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onCancelScheduledPost(post.id) },
+                                    modifier = Modifier.testTag("cancel_scheduled_post_${post.id}")
+                                ) {
+                                    Text("لغو", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (publishLogs.isNotEmpty()) {
+                val logsToRender = if (showAllPublishLogs) publishLogs.take(20) else publishLogs.take(4)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("channel_publish_logs_list")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "لاگ ارسال‌ها به کانال (${publishLogs.size}):",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (publishLogs.size > 4) {
+                            TextButton(
+                                onClick = { showAllPublishLogs = !showAllPublishLogs },
+                                modifier = Modifier.testTag("toggle_channel_publish_logs_btn")
+                            ) {
+                                Text(if (showAllPublishLogs) "جمع‌کردن" else "مشاهده همه (${publishLogs.size})")
+                            }
+                        }
+                    }
+                    logsToRender.forEach { entry ->
+                        val badgeLabel = when {
+                            entry.skippedAsDuplicate -> "تکراری (Guard)"
+                            entry.success -> "موفق ✓"
+                            else -> "ناموفق ✕"
+                        }
+                        val badgeTint = when {
+                            entry.skippedAsDuplicate -> MaterialTheme.colorScheme.tertiary
+                            entry.success -> atelier.success
+                            else -> MaterialTheme.colorScheme.error
+                        }
+                        Surface(
+                            color = if (!entry.success) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${entry.channelTarget} • ${entry.productTitle}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(
+                                        color = badgeTint.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(99.dp)
+                                    ) {
+                                        Text(
+                                            text = badgeLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = badgeTint,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = formatChannelDateTimeFa(entry.timestampEpochMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (entry.detailFa.isNotBlank()) {
+                                    Text(
+                                        text = entry.detailFa,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (!entry.success) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (pendingScheduled.isEmpty()) {
+                Text(
+                    text = "هنوز هیچ محصولی به کانال ارسال نشده است. از دکمه «انتشار در کانال» روی کارت هر محصول برای پیش‌نمایش و ارسال استفاده کنید.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
 }
 
 @Composable

@@ -16,10 +16,13 @@ import com.example.ai.TtsConfig
 import com.example.ai.VoiceDispatchLogEntry
 import com.example.crm.FollowUpSettings
 import com.example.data.local.BotPreferencesRepository
+import com.example.data.local.ChannelPublishLogEntry
+import com.example.data.local.ChannelPublishStore
 import com.example.data.local.CrmStore
 import com.example.data.local.CustomerRecord
 import com.example.data.local.FolderedKnowledgeEntry
 import com.example.data.local.OrderRecord
+import com.example.data.local.ScheduledChannelPost
 import com.example.data.local.VoiceAudioHelper
 import com.example.data.local.database.entities.CrmCustomerMetaEntity
 import com.example.data.local.database.entities.CustomerNeedProfileEntity
@@ -53,6 +56,8 @@ import com.example.data.model.PaymentStatus
 import com.example.data.model.RuleCategory
 import com.example.data.model.formatToman
 import com.example.data.remote.BaleBotService
+import com.example.data.remote.ChannelPostButtonSpec
+import com.example.data.remote.ChannelPostTemplateConfig
 import com.example.data.repository.OfflineFirstShopRepository
 import com.example.data.repository.ShopDataSource
 import com.example.di.AppContainer
@@ -65,6 +70,7 @@ import com.example.service.BroadcastEngineState
 import com.example.service.BroadcastRecipientResolver
 import com.example.service.BroadcastRequest
 import com.example.service.PollingServiceState
+import com.example.service.ScheduledChannelPublishWorker
 import com.example.studio.ContentPolicyGuard
 import com.example.studio.PostTemplate
 import com.example.studio.PostTone
@@ -273,6 +279,12 @@ class CharmYarViewModel(
 
     val channelLogs: StateFlow<List<ChannelExtractionLogEntry>> =
         appContainer.pendingChannelProductStore.extractionLogs
+
+    val channelPublishLogs: StateFlow<List<ChannelPublishLogEntry>> =
+        appContainer.channelPublishStore.publishLogs
+
+    val scheduledChannelPosts: StateFlow<List<ScheduledChannelPost>> =
+        appContainer.channelPublishStore.scheduledPosts
 
     val cachedImageModels: StateFlow<List<String>> = preferencesRepository.cachedImageModelsFlow
         .stateIn(
@@ -527,9 +539,108 @@ class CharmYarViewModel(
     // --- Products ---
     fun saveProduct(product: LeatherProduct) {
         viewModelScope.launch {
+            val isNewProduct = product.id.isBlank()
             shopRepository.saveProduct(product)
-                .onSuccess { showNotice("محصول با موفقیت در کاتالوگ ذخیره شد.") }
+                .onSuccess {
+                    val settings = botSettings.value
+                    val template = settings.channelPostTemplateConfig()
+                    if (isNewProduct &&
+                        settings.autoPublishChannelProductsEnabled &&
+                        settings.botToken.isNotBlank() &&
+                        template.defaultTargetChannel.isNotBlank()
+                    ) {
+                        val caption = ChannelPostTemplateConfig.buildDefaultPostText(product, settings.shopName)
+                        val outcome = appContainer.channelProductPublisher.publishProductPost(
+                            product = product,
+                            channelTarget = template.defaultTargetChannel,
+                            captionText = caption,
+                            buttons = template.orderedButtons(),
+                            settings = settings,
+                            isScheduledRun = false,
+                            isAutoPublish = true
+                        )
+                        showNotice("محصول ذخیره شد. ${outcome.messageFa}")
+                    } else {
+                        showNotice("محصول با موفقیت در کاتالوگ ذخیره شد.")
+                    }
+                }
                 .onFailure { showNotice("خطا در ذخیره محصول: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
+    fun publishProductToChannel(
+        product: LeatherProduct,
+        channelTarget: String,
+        captionText: String,
+        buttons: List<ChannelPostButtonSpec>
+    ) {
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            try {
+                val outcome = appContainer.channelProductPublisher.publishProductPost(
+                    product = product,
+                    channelTarget = channelTarget,
+                    captionText = captionText,
+                    buttons = buttons,
+                    settings = botSettings.value,
+                    isScheduledRun = false,
+                    isAutoPublish = false
+                )
+                showNotice(outcome.messageFa)
+            } finally {
+                _isBusyAction.value = false
+            }
+        }
+    }
+
+    fun scheduleProductToChannel(
+        product: LeatherProduct,
+        channelTarget: String,
+        captionText: String,
+        buttons: List<ChannelPostButtonSpec>,
+        scheduledForEpochMs: Long
+    ) {
+        viewModelScope.launch {
+            val cleanChannel = ChannelProductAiExtractor.normalizeChannelIdentifierForApi(channelTarget)
+            if (cleanChannel.isBlank()) {
+                showNotice("ابتدا آیدی یا شناسه کانال مقصد را وارد کنید.")
+                return@launch
+            }
+            val nowMs = System.currentTimeMillis()
+            val targetMs = scheduledForEpochMs.coerceAtLeast(nowMs + 60_000L)
+            val buttonsJson = ChannelPostTemplateConfig(buttons = buttons).toButtonsJson()
+            val entry = appContainer.channelPublishStore.enqueueScheduledPost(
+                ScheduledChannelPost(
+                    productId = product.id,
+                    productTitle = product.title,
+                    priceToman = product.priceToman,
+                    imageUrl = product.imageUrl,
+                    channelTarget = cleanChannel,
+                    captionText = captionText.trim(),
+                    buttonsJson = buttonsJson,
+                    scheduledForEpochMs = targetMs
+                )
+            )
+            ScheduledChannelPublishWorker.schedule(
+                context = appContext,
+                postId = entry.id,
+                delayMs = (targetMs - nowMs).coerceAtLeast(10_000L)
+            )
+            showNotice("ارسال «${product.title}» به کانال $cleanChannel زمان‌بندی شد.")
+        }
+    }
+
+    fun cancelScheduledChannelPost(postId: String) {
+        appContainer.channelPublishStore.cancelScheduledPost(postId)
+        ScheduledChannelPublishWorker.cancel(appContext, postId)
+        showNotice("ارسال زمان‌بندی‌شده لغو شد.")
+    }
+
+    fun saveChannelPostTemplateConfig(config: ChannelPostTemplateConfig) {
+        viewModelScope.launch {
+            preferencesRepository.saveChannelPostTemplateConfig(config)
+            val autoLabel = if (config.autoPublishNewProductsEnabled) "روشن" else "خاموش"
+            showNotice("تنظیمات انتشار کانال و دکمه‌های شیشه‌ای ذخیره شد (ارسال خودکار: $autoLabel).")
         }
     }
 

@@ -331,6 +331,8 @@ private fun AuthenticatedBotWorkspace(
     val knowledgeLastStatus by viewModel.knowledgeLastStatus.collectAsStateWithLifecycle()
     val channelStatuses by viewModel.channelStatuses.collectAsStateWithLifecycle()
     val channelLogs by viewModel.channelLogs.collectAsStateWithLifecycle()
+    val channelPublishLogs by viewModel.channelPublishLogs.collectAsStateWithLifecycle()
+    val scheduledChannelPosts by viewModel.scheduledChannelPosts.collectAsStateWithLifecycle()
     val cachedImageModels by viewModel.cachedImageModels.collectAsStateWithLifecycle()
     val isLoadingImageModels by viewModel.isLoadingImageModels.collectAsStateWithLifecycle()
     val imageModelsError by viewModel.imageModelsError.collectAsStateWithLifecycle()
@@ -631,7 +633,20 @@ private fun AuthenticatedBotWorkspace(
                                     onApproveAllPendingProducts = { viewModel.approveAllPendingChannelProducts() },
                                     onRejectPendingProduct = { viewModel.rejectPendingChannelProduct(it) },
                                     channelStatuses = channelStatuses,
-                                    channelLogs = channelLogs
+                                    channelLogs = channelLogs,
+                                    shopName = botSettings.shopName,
+                                    channelPostTemplateConfig = botSettings.channelPostTemplateConfig(),
+                                    channelPublishLogs = channelPublishLogs,
+                                    scheduledChannelPosts = scheduledChannelPosts,
+                                    onPublishProductToChannel = { prod, channel, caption, btns ->
+                                        viewModel.publishProductToChannel(prod, channel, caption, btns)
+                                    },
+                                    onScheduleProductToChannel = { prod, channel, caption, btns, schedMs ->
+                                        viewModel.scheduleProductToChannel(prod, channel, caption, btns, schedMs)
+                                    },
+                                    onCancelScheduledChannelPost = { postId ->
+                                        viewModel.cancelScheduledChannelPost(postId)
+                                    }
                                 )
                             }
                         }
@@ -942,7 +957,10 @@ private fun AuthenticatedBotWorkspace(
                 exportedHtml = viewModel.buildHtmlReport()
                 showHtmlDialog = true
             },
-            onTriggerCloudSync = { viewModel.triggerCloudSync() }
+            onTriggerCloudSync = { viewModel.triggerCloudSync() },
+            onSaveChannelPostTemplateConfig = { cfg ->
+                viewModel.saveChannelPostTemplateConfig(cfg)
+            }
         )
     }
 

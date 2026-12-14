@@ -11,6 +11,7 @@ import com.example.ai.VoiceDispatchLogEntry
 import com.example.crm.BirthdayReminderEngine
 import com.example.crm.FollowUpEngine
 import com.example.data.local.BotPreferencesRepository
+import com.example.data.local.ChannelPublishStore
 import com.example.data.local.ChatOrderStateStore
 import com.example.data.local.ChatVoicePreferenceStore
 import com.example.data.local.CrmStore
@@ -36,6 +37,7 @@ import com.example.data.repository.OfflineFirstShopRepository
 import com.example.data.repository.ShopDataSource
 import com.example.data.repository.ShopRepository
 import com.example.service.BaleAutoResponderEngine
+import com.example.service.ChannelProductPublisher
 import com.example.util.BackupManager
 import com.example.util.SecretMasker
 import com.google.firebase.FirebaseApp
@@ -90,6 +92,19 @@ class AppContainer(context: Context) {
 
     val pendingChannelProductStore: PendingChannelProductStore by lazy {
         PendingChannelProductStore(appContext)
+    }
+
+    val channelPublishStore: ChannelPublishStore by lazy {
+        ChannelPublishStore(appContext)
+    }
+
+    val channelProductPublisher: ChannelProductPublisher by lazy {
+        ChannelProductPublisher(
+            appContext = appContext,
+            baleService = baleService,
+            outboundGuard = outboundGuard,
+            publishStore = channelPublishStore
+        )
     }
 
     val channelProductAiExtractor: ChannelProductAiExtractor by lazy {

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
@@ -73,6 +74,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.local.ChannelPublishLogEntry
+import com.example.data.local.ScheduledChannelPost
 import com.example.data.model.BotContact
 import com.example.data.model.LeatherProduct
 import com.example.data.model.LeatherType
@@ -81,6 +84,8 @@ import com.example.data.model.ChannelExtractionLogEntry
 import com.example.data.model.ChannelMonitorStatus
 import com.example.data.model.ProductCategory
 import com.example.data.model.formatToman
+import com.example.data.remote.ChannelPostButtonSpec
+import com.example.data.remote.ChannelPostTemplateConfig
 import com.example.ui.components.leatherStitchBorder
 
 private enum class ProductSort(val label: String) {
@@ -119,7 +124,14 @@ fun CatalogScreen(
     onApproveAllPendingProducts: () -> Unit = {},
     onRejectPendingProduct: (String) -> Unit = {},
     channelStatuses: List<ChannelMonitorStatus> = emptyList(),
-    channelLogs: List<ChannelExtractionLogEntry> = emptyList()
+    channelLogs: List<ChannelExtractionLogEntry> = emptyList(),
+    shopName: String = "",
+    channelPostTemplateConfig: ChannelPostTemplateConfig = ChannelPostTemplateConfig(),
+    channelPublishLogs: List<ChannelPublishLogEntry> = emptyList(),
+    scheduledChannelPosts: List<ScheduledChannelPost> = emptyList(),
+    onPublishProductToChannel: (LeatherProduct, String, String, List<ChannelPostButtonSpec>) -> Unit = { _, _, _, _ -> },
+    onScheduleProductToChannel: (LeatherProduct, String, String, List<ChannelPostButtonSpec>, Long) -> Unit = { _, _, _, _, _ -> },
+    onCancelScheduledChannelPost: (String) -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<ProductCategory?>(null) }
@@ -133,6 +145,7 @@ fun CatalogScreen(
     var showChannelConfigDialog by remember { mutableStateOf(false) }
     var showManualChannelPostDialog by remember { mutableStateOf(false) }
     var productToSend by remember { mutableStateOf<LeatherProduct?>(null) }
+    var productToPublishChannel by remember { mutableStateOf<LeatherProduct?>(null) }
     var photoTargetProduct by remember { mutableStateOf<LeatherProduct?>(null) }
 
     // Zero-permission Android Photo Picker for per-product gallery photo attachment
@@ -188,6 +201,17 @@ fun CatalogScreen(
                     onRefreshAdminStatus = onRefreshChannelAdminStatuses,
                     channelStatuses = channelStatuses,
                     channelLogs = channelLogs
+                )
+            }
+
+            // Controlled Channel Publish Logs & Scheduled Queue Panel
+            item {
+                ChannelPublishLogsCard(
+                    autoPublishEnabled = channelPostTemplateConfig.autoPublishNewProductsEnabled,
+                    defaultTargetChannel = channelPostTemplateConfig.defaultTargetChannel,
+                    publishLogs = channelPublishLogs,
+                    scheduledPosts = scheduledChannelPosts,
+                    onCancelScheduledPost = onCancelScheduledChannelPost
                 )
             }
 
@@ -417,6 +441,7 @@ fun CatalogScreen(
                         onDelete = { onDeleteProduct(product.id) },
                         onGenerateCaption = { onGenerateCaption(product) },
                         onSendToBale = { productToSend = product },
+                        onPublishToChannel = { productToPublishChannel = product },
                         onPickPhoto = {
                             photoTargetProduct = product
                             photoPickerLauncher.launch(
@@ -509,6 +534,24 @@ fun CatalogScreen(
         )
     }
 
+    productToPublishChannel?.let { prod ->
+        ChannelPublishPreviewDialog(
+            product = prod,
+            shopName = shopName,
+            templateConfig = channelPostTemplateConfig,
+            configuredChannels = configuredSourceChannels,
+            discoveredChannels = channelStatuses,
+            isBusy = isBusy,
+            onDismiss = { productToPublishChannel = null },
+            onPublishNow = { channelTarget, caption, buttons ->
+                onPublishProductToChannel(prod, channelTarget, caption, buttons)
+            },
+            onSchedulePublish = { channelTarget, caption, buttons, scheduledMs ->
+                onScheduleProductToChannel(prod, channelTarget, caption, buttons, scheduledMs)
+            }
+        )
+    }
+
     if (generatedCaption != null) {
         AlertDialog(
             onDismissRequest = onClearCaption,
@@ -541,6 +584,7 @@ private fun ProductCard(
     onDelete: () -> Unit,
     onGenerateCaption: () -> Unit,
     onSendToBale: () -> Unit,
+    onPublishToChannel: () -> Unit,
     onPickPhoto: () -> Unit
 ) {
     val isShoe = product.categoryEnum() == ProductCategory.SHOES_FORMAL ||
@@ -654,11 +698,26 @@ private fun ProductCard(
                 Text("افزودن عکس محصول از گالری")
             }
 
+            // Controlled channel publishing button (ALWAYS opens preview dialog first)
+            Button(
+                onClick = onPublishToChannel,
+                enabled = !isBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("publish_to_channel_${product.id}"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("پیش‌نمایش و انتشار در کانال بله")
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                FilledTonalButton(
                     onClick = onSendToBale,
                     modifier = Modifier
                         .weight(1f)
@@ -667,7 +726,7 @@ private fun ProductCard(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("ارسال در بله")
+                    Text("ارسال به مشتری")
                 }
                 FilledTonalButton(
                     onClick = onGenerateCaption,

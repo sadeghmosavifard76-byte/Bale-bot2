@@ -322,7 +322,10 @@ data class BotSettings(
     val birthdayReminderDaysBefore: Int = com.example.crm.FollowUpSettings.DEFAULT_BIRTHDAY_DAYS_BEFORE,
     val persistentKeyboardJson: String = "",
     val miniAppUrl: String = "",
-    val broadcastRateLimitMs: Long = 500L
+    val broadcastRateLimitMs: Long = 500L,
+    val channelPostButtonsJson: String = "",
+    val autoPublishChannelProductsEnabled: Boolean = false,
+    val publishTargetChannel: String = ""
 ) {
     val isConfigured: Boolean
         get() = botToken.isNotBlank()
@@ -344,6 +347,9 @@ data class BotSettings(
 
     fun persistentKeyboardConfig(): com.example.data.remote.PersistentKeyboardConfig =
         com.example.data.remote.PersistentKeyboardConfig.fromSettings(this)
+
+    fun channelPostTemplateConfig(): com.example.data.remote.ChannelPostTemplateConfig =
+        com.example.data.remote.ChannelPostTemplateConfig.fromSettings(this)
 
     fun activeAiModelLabel(): String = when (aiProviderEnum()) {
         AiProvider.FIREBASE_GEMINI -> aiPrimaryModel.ifBlank { AiProvider.FIREBASE_GEMINI.defaultModel }

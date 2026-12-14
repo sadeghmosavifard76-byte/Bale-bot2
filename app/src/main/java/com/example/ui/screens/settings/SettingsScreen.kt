@@ -56,6 +56,7 @@ import com.example.data.model.BaleWebhookStatus
 import com.example.data.model.BotSettings
 import com.example.data.model.ChannelMonitorStatus
 import com.example.data.model.PaymentLink
+import com.example.data.remote.ChannelPostTemplateConfig
 import com.example.service.PollingServiceState
 
 private data class SettingsCardMeta(
@@ -65,6 +66,7 @@ private data class SettingsCardMeta(
 
 private val ALL_SETTINGS_CARDS = listOf(
     SettingsCardMeta("bale_connection", "اتصال ربات بله توکن وبهوک webhook polling کانال ادمین منو دستورات کیبورد پایین دکمه ثابت reply keyboard bot token"),
+    SettingsCardMeta("channel_publish", "انتشار کانال دکمه شیشه ای سفارش کاتالوگ پرسش ربات خودکار زمان بندی قالب پست channel publish"),
     SettingsCardMeta("ai_persona", "هوش مصنوعی شخصیت فروشنده مدل متن gemini gapgpt openai claude فروشگاه پیام خوش آمد"),
     SettingsCardMeta("voice", "صدا ویس گوینده tts صوتی سرعت لحن پیش نمایش voice"),
     SettingsCardMeta("image_generation", "تصویرسازی مدل تصویر listmodels استودیو عکس پوستر image"),
@@ -122,7 +124,8 @@ fun SettingsScreen(
     onExportJsonBackup: () -> Unit,
     onRestoreJsonBackup: () -> Unit,
     onOpenHtmlExport: () -> Unit,
-    onTriggerCloudSync: () -> Unit
+    onTriggerCloudSync: () -> Unit,
+    onSaveChannelPostTemplateConfig: (ChannelPostTemplateConfig) -> Unit = {}
 ) {
     BackHandler(onBack = onClose)
 
@@ -163,7 +166,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "۹ بخش ماژولار با وضعیت زنده، تست و ذخیره مستقل",
+                            text = "۱۰ بخش ماژولار با وضعیت زنده، تست و ذخیره مستقل",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -278,6 +281,21 @@ fun SettingsScreen(
                             onRegisterCommands = onRegisterCommands,
                             onRefreshWebhook = onRefreshWebhook,
                             onUpdateWebhook = onUpdateWebhook,
+                            onVerifyChannel = onVerifyChannel
+                        )
+                    }
+                }
+
+                if ("channel_publish" in visibleCardIds) {
+                    item(key = "channel_publish") {
+                        ChannelPublishSettingsCard(
+                            settings = settings,
+                            expanded = expandedState["channel_publish"] == true,
+                            onToggleExpand = {
+                                expandedState["channel_publish"] = !(expandedState["channel_publish"] == true)
+                            },
+                            isBusy = isBusy,
+                            onSaveChannelPostTemplateConfig = onSaveChannelPostTemplateConfig,
                             onVerifyChannel = onVerifyChannel
                         )
                     }

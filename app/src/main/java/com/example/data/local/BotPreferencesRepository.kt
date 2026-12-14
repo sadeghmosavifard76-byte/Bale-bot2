@@ -105,6 +105,9 @@ class BotPreferencesRepository(
         val BIRTHDAY_REMINDER_DAYS_BEFORE = intPreferencesKey("birthday_reminder_days_before")
         val PERSISTENT_KEYBOARD_JSON = stringPreferencesKey("persistent_keyboard_json")
         val MINI_APP_URL = stringPreferencesKey("mini_app_url")
+        val CHANNEL_POST_BUTTONS_JSON = stringPreferencesKey("channel_post_buttons_json")
+        val AUTO_PUBLISH_CHANNEL_PRODUCTS = booleanPreferencesKey("auto_publish_channel_products")
+        val PUBLISH_TARGET_CHANNEL = stringPreferencesKey("publish_target_channel")
     }
 
     init {
@@ -295,7 +298,10 @@ class BotPreferencesRepository(
                 .coerceIn(FollowUpSettings.MIN_BIRTHDAY_DAYS_BEFORE, FollowUpSettings.MAX_BIRTHDAY_DAYS_BEFORE),
             persistentKeyboardJson = prefs[Keys.PERSISTENT_KEYBOARD_JSON].orEmpty(),
             miniAppUrl = prefs[Keys.MINI_APP_URL].orEmpty(),
-            broadcastRateLimitMs = prefs[Keys.BROADCAST_RATE_LIMIT_MS] ?: DEFAULT_BROADCAST_RATE_LIMIT_MS
+            broadcastRateLimitMs = prefs[Keys.BROADCAST_RATE_LIMIT_MS] ?: DEFAULT_BROADCAST_RATE_LIMIT_MS,
+            channelPostButtonsJson = prefs[Keys.CHANNEL_POST_BUTTONS_JSON].orEmpty(),
+            autoPublishChannelProductsEnabled = prefs[Keys.AUTO_PUBLISH_CHANNEL_PRODUCTS] ?: false,
+            publishTargetChannel = prefs[Keys.PUBLISH_TARGET_CHANNEL].orEmpty()
         )
     }
 
@@ -397,6 +403,18 @@ class BotPreferencesRepository(
                 prefs[Keys.MINI_APP_URL] = settings.miniAppUrl.trim()
             }
             prefs[Keys.BROADCAST_RATE_LIMIT_MS] = settings.broadcastRateLimitMs.coerceIn(150L, 5_000L)
+            prefs[Keys.CHANNEL_POST_BUTTONS_JSON] = settings.channelPostButtonsJson.trim()
+            prefs[Keys.AUTO_PUBLISH_CHANNEL_PRODUCTS] = settings.autoPublishChannelProductsEnabled
+            prefs[Keys.PUBLISH_TARGET_CHANNEL] = settings.publishTargetChannel.trim()
+        }
+    }
+
+    /** Saves ONLY the channel post button template, target channel, and explicit auto-publish switch. */
+    suspend fun saveChannelPostTemplateConfig(config: com.example.data.remote.ChannelPostTemplateConfig) {
+        context.applicationContext.botSettingsDataStore.edit { prefs ->
+            prefs[Keys.CHANNEL_POST_BUTTONS_JSON] = config.toButtonsJson()
+            prefs[Keys.AUTO_PUBLISH_CHANNEL_PRODUCTS] = config.autoPublishNewProductsEnabled
+            prefs[Keys.PUBLISH_TARGET_CHANNEL] = config.defaultTargetChannel.trim()
         }
     }
 
