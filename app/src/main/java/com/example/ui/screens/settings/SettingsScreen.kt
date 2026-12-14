@@ -50,6 +50,10 @@ import com.example.ai.TtsConfig
 import com.example.ai.VoiceDispatchLogEntry
 import com.example.crm.FollowUpSettings
 import com.example.data.local.FolderedKnowledgeEntry
+import com.example.data.local.GroupAdminEntry
+import com.example.data.local.GroupBotConfig
+import com.example.data.local.GroupBotMode
+import com.example.data.local.PendingGroupLearning
 import com.example.data.local.database.entities.KnowledgeFolderEntity
 import com.example.data.model.AiProvider
 import com.example.data.model.BaleWebhookStatus
@@ -67,6 +71,7 @@ private data class SettingsCardMeta(
 private val ALL_SETTINGS_CARDS = listOf(
     SettingsCardMeta("bale_connection", "اتصال ربات بله توکن وبهوک webhook polling کانال ادمین منو دستورات کیبورد پایین دکمه ثابت reply keyboard bot token"),
     SettingsCardMeta("channel_publish", "انتشار کانال دکمه شیشه ای سفارش کاتالوگ پرسش ربات خودکار زمان بندی قالب پست channel publish"),
+    SettingsCardMeta("group_assistant", "گروه دستیار تیم فروشنده ادمین مجاز آمار فروش یادگیری مکالمه حریم خصوصی group team assistant my_chat_member"),
     SettingsCardMeta("ai_persona", "هوش مصنوعی شخصیت فروشنده مدل متن gemini gapgpt openai claude فروشگاه پیام خوش آمد"),
     SettingsCardMeta("voice", "صدا ویس گوینده tts صوتی سرعت لحن پیش نمایش voice"),
     SettingsCardMeta("image_generation", "تصویرسازی مدل تصویر listmodels استودیو عکس پوستر image"),
@@ -125,7 +130,18 @@ fun SettingsScreen(
     onRestoreJsonBackup: () -> Unit,
     onOpenHtmlExport: () -> Unit,
     onTriggerCloudSync: () -> Unit,
-    onSaveChannelPostTemplateConfig: (ChannelPostTemplateConfig) -> Unit = {}
+    onSaveChannelPostTemplateConfig: (ChannelPostTemplateConfig) -> Unit = {},
+    managedGroups: List<GroupBotConfig> = emptyList(),
+    definedGroupAdmins: List<GroupAdminEntry> = emptyList(),
+    pendingGroupLearnings: List<PendingGroupLearning> = emptyList(),
+    onAddOrUpdateManagedGroup: (String, String, GroupBotMode, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSetManagedGroupMode: (String, GroupBotMode, Boolean) -> Unit = { _, _, _ -> },
+    onSetManagedGroupLearning: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveManagedGroup: (String) -> Unit = {},
+    onAddGroupAdmin: (String, String) -> Unit = { _, _ -> },
+    onRemoveGroupAdmin: (String) -> Unit = {},
+    onApproveGroupLearning: (String) -> Unit = {},
+    onRejectGroupLearning: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onClose)
 
@@ -166,7 +182,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "۱۰ بخش ماژولار با وضعیت زنده، تست و ذخیره مستقل",
+                            text = "۱۱ بخش ماژولار با وضعیت زنده، تست و ذخیره مستقل",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -297,6 +313,29 @@ fun SettingsScreen(
                             isBusy = isBusy,
                             onSaveChannelPostTemplateConfig = onSaveChannelPostTemplateConfig,
                             onVerifyChannel = onVerifyChannel
+                        )
+                    }
+                }
+
+                if ("group_assistant" in visibleCardIds) {
+                    item(key = "group_assistant") {
+                        GroupAssistantSettingsCard(
+                            managedGroups = managedGroups,
+                            definedAdmins = definedGroupAdmins,
+                            pendingLearnings = pendingGroupLearnings,
+                            expanded = expandedState["group_assistant"] == true,
+                            onToggleExpand = {
+                                expandedState["group_assistant"] = !(expandedState["group_assistant"] == true)
+                            },
+                            isBusy = isBusy,
+                            onAddOrUpdateGroup = onAddOrUpdateManagedGroup,
+                            onSetGroupMode = onSetManagedGroupMode,
+                            onSetGroupLearning = onSetManagedGroupLearning,
+                            onRemoveGroup = onRemoveManagedGroup,
+                            onAddAdmin = onAddGroupAdmin,
+                            onRemoveAdmin = onRemoveGroupAdmin,
+                            onApproveLearning = onApproveGroupLearning,
+                            onRejectLearning = onRejectGroupLearning
                         )
                     }
                 }

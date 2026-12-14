@@ -21,7 +21,11 @@ import com.example.data.local.ChannelPublishStore
 import com.example.data.local.CrmStore
 import com.example.data.local.CustomerRecord
 import com.example.data.local.FolderedKnowledgeEntry
+import com.example.data.local.GroupAdminEntry
+import com.example.data.local.GroupBotConfig
+import com.example.data.local.GroupBotMode
 import com.example.data.local.OrderRecord
+import com.example.data.local.PendingGroupLearning
 import com.example.data.local.ScheduledChannelPost
 import com.example.data.local.VoiceAudioHelper
 import com.example.data.local.database.entities.CrmCustomerMetaEntity
@@ -285,6 +289,15 @@ class CharmYarViewModel(
 
     val scheduledChannelPosts: StateFlow<List<ScheduledChannelPost>> =
         appContainer.channelPublishStore.scheduledPosts
+
+    val managedGroups: StateFlow<List<GroupBotConfig>> =
+        appContainer.groupManagementStore.groups
+
+    val definedGroupAdmins: StateFlow<List<GroupAdminEntry>> =
+        appContainer.groupManagementStore.admins
+
+    val pendingGroupLearnings: StateFlow<List<PendingGroupLearning>> =
+        appContainer.groupManagementStore.pendingLearnings
 
     val cachedImageModels: StateFlow<List<String>> = preferencesRepository.cachedImageModelsFlow
         .stateIn(
@@ -642,6 +655,94 @@ class CharmYarViewModel(
             val autoLabel = if (config.autoPublishNewProductsEnabled) "روشن" else "خاموش"
             showNotice("تنظیمات انتشار کانال و دکمه‌های شیشه‌ای ذخیره شد (ارسال خودکار: $autoLabel).")
         }
+    }
+
+    // --- Group Bot Mode, Allowlist, Admins & Learning Approval ---
+    fun addOrUpdateManagedGroup(
+        chatId: String,
+        chatTitle: String,
+        mode: GroupBotMode,
+        isAuthorizedTeamGroup: Boolean,
+        conversationLearningEnabled: Boolean
+    ) {
+        val cleanId = chatId.trim()
+        if (cleanId.isBlank()) {
+            showNotice("شناسه عددی گروه را وارد کنید.")
+            return
+        }
+        val saved = appContainer.groupManagementStore.addOrUpdateGroupConfig(
+            chatId = cleanId,
+            chatTitle = chatTitle,
+            mode = mode,
+            isAuthorizedTeamGroup = isAuthorizedTeamGroup,
+            conversationLearningEnabled = conversationLearningEnabled
+        )
+        showNotice("تنظیمات گروه «${saved.chatTitle}» ذخیره شد (حالت: ${saved.mode.faLabel}).")
+    }
+
+    fun setManagedGroupMode(chatId: String, mode: GroupBotMode, isAuthorizedTeamGroup: Boolean) {
+        appContainer.groupManagementStore.setGroupModeAndAuthorization(
+            chatId = chatId,
+            mode = mode,
+            isAuthorizedTeamGroup = isAuthorizedTeamGroup
+        )
+        val label = if (isAuthorizedTeamGroup && mode == GroupBotMode.TEAM_ASSISTANT) {
+            "دستیار تیم (مجاز)"
+        } else {
+            "فروشنده (پیش‌فرض)"
+        }
+        showNotice("حالت گروه به «$label» تغییر کرد.")
+    }
+
+    fun setManagedGroupLearningEnabled(chatId: String, enabled: Boolean) {
+        appContainer.groupManagementStore.setGroupConversationLearning(chatId, enabled)
+        showNotice(
+            if (enabled) "یادگیری از مکالمه گروه (با پاک‌سازی اطلاعات شخصی و تأیید مدیر) روشن شد."
+            else "یادگیری از مکالمه گروه خاموش شد."
+        )
+    }
+
+    fun removeManagedGroup(chatId: String) {
+        appContainer.groupManagementStore.removeGroup(chatId)
+        showNotice("گروه از فهرست حذف شد.")
+    }
+
+    fun addDefinedGroupAdmin(identifier: String, displayName: String) {
+        val added = appContainer.groupManagementStore.addAdmin(identifier, displayName)
+        if (added != null) {
+            showNotice("ادمین «${added.displayName}» با مجوز دستور و آموزش به ربات اضافه شد.")
+        } else {
+            showNotice("شناسه کاربری یا @آیدی ادمین را وارد کنید.")
+        }
+    }
+
+    fun removeDefinedGroupAdmin(adminId: String) {
+        appContainer.groupManagementStore.removeAdmin(adminId)
+        showNotice("ادمین از فهرست مجاز حذف شد.")
+    }
+
+    fun approvePendingGroupLearning(
+        learningId: String,
+        editedTitle: String? = null,
+        editedContent: String? = null
+    ) {
+        viewModelScope.launch {
+            val saved = appContainer.groupAssistantEngine.approvePendingLearning(
+                learningId = learningId,
+                editedTitle = editedTitle,
+                editedContent = editedContent
+            )
+            if (saved != null) {
+                showNotice("دانش گروه «${saved.title}» با تاریخ و منبع در پایگاه دانش ثبت شد.")
+            } else {
+                showNotice("ثبت دانش گروه انجام نشد.")
+            }
+        }
+    }
+
+    fun rejectPendingGroupLearning(learningId: String) {
+        appContainer.groupAssistantEngine.rejectPendingLearning(learningId)
+        showNotice("پیشنهاد یادگیری گروه رد شد.")
     }
 
     fun deleteProduct(productId: String) {

@@ -33,5 +33,7 @@ data class KnowledgeItemEntity(
         const val SOURCE_TEXT = "TEXT"
         const val SOURCE_VOICE = "VOICE"
         const val SOURCE_MIGRATED = "MIGRATED"
+        const val SOURCE_GROUP_ADMIN_TEACH = "GROUP_ADMIN_TEACH"
+        const val SOURCE_GROUP_LEARNED = "GROUP_LEARNED"
     }
 }

@@ -29,8 +29,17 @@ data class IncomingBaleMessage(
     val matchedRuleTitle: String? = null,
     val autoReplied: Boolean = false,
     val fromSeller: Boolean = false,
-    val replySource: String = "" // "", "AUTO_RULE", "AI_AUTO", "SELLER_MANUAL", "VOICE"
-)
+    val replySource: String = "", // "", "AUTO_RULE", "AI_AUTO", "SELLER_MANUAL", "VOICE", "GROUP_TEAM_ASSISTANT"
+    val chatType: String = "private", // "private", "group", "supergroup", "channel"
+    val chatTitle: String = "",
+    val senderUserId: String = "",
+    val mentions: List<String> = emptyList(),
+    val isReplyToBot: Boolean = false
+) {
+    fun isGroupChat(): Boolean =
+        chatType.equals("group", ignoreCase = true) ||
+            chatType.equals("supergroup", ignoreCase = true)
+}
 
 enum class CrmTopic(val faLabel: String) {
     BAGS("خرید کیف چرم"),
@@ -214,10 +223,28 @@ data class PendingChannelProduct(
     )
 }
 
+data class BaleMyChatMemberUpdate(
+    val updateId: Long,
+    val chatId: String,
+    val chatType: String = "",
+    val chatTitle: String = "",
+    val chatUsername: String = "",
+    val actorUserId: String = "",
+    val actorName: String = "",
+    val oldStatus: String = "",
+    val newStatus: String = "",
+    val dateEpochSeconds: Long = 0L
+) {
+    fun isGroupChat(): Boolean =
+        chatType.equals("group", ignoreCase = true) ||
+            chatType.equals("supergroup", ignoreCase = true)
+}
+
 data class BaleUpdatesBatch(
     val messages: List<IncomingBaleMessage>,
     val callbackQueries: List<BaleCallbackQuery>,
     val channelPosts: List<BaleChannelPost> = emptyList(),
+    val myChatMemberUpdates: List<BaleMyChatMemberUpdate> = emptyList(),
     val nextOffset: Long?
 )
 

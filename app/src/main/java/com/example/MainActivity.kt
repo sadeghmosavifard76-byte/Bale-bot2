@@ -333,6 +333,9 @@ private fun AuthenticatedBotWorkspace(
     val channelLogs by viewModel.channelLogs.collectAsStateWithLifecycle()
     val channelPublishLogs by viewModel.channelPublishLogs.collectAsStateWithLifecycle()
     val scheduledChannelPosts by viewModel.scheduledChannelPosts.collectAsStateWithLifecycle()
+    val managedGroups by viewModel.managedGroups.collectAsStateWithLifecycle()
+    val definedGroupAdmins by viewModel.definedGroupAdmins.collectAsStateWithLifecycle()
+    val pendingGroupLearnings by viewModel.pendingGroupLearnings.collectAsStateWithLifecycle()
     val cachedImageModels by viewModel.cachedImageModels.collectAsStateWithLifecycle()
     val isLoadingImageModels by viewModel.isLoadingImageModels.collectAsStateWithLifecycle()
     val imageModelsError by viewModel.imageModelsError.collectAsStateWithLifecycle()
@@ -960,6 +963,33 @@ private fun AuthenticatedBotWorkspace(
             onTriggerCloudSync = { viewModel.triggerCloudSync() },
             onSaveChannelPostTemplateConfig = { cfg ->
                 viewModel.saveChannelPostTemplateConfig(cfg)
+            },
+            managedGroups = managedGroups,
+            definedGroupAdmins = definedGroupAdmins,
+            pendingGroupLearnings = pendingGroupLearnings,
+            onAddOrUpdateManagedGroup = { id, title, mode, auth, learning ->
+                viewModel.addOrUpdateManagedGroup(id, title, mode, auth, learning)
+            },
+            onSetManagedGroupMode = { id, mode, auth ->
+                viewModel.setManagedGroupMode(id, mode, auth)
+            },
+            onSetManagedGroupLearning = { id, enabled ->
+                viewModel.setManagedGroupLearningEnabled(id, enabled)
+            },
+            onRemoveManagedGroup = { id ->
+                viewModel.removeManagedGroup(id)
+            },
+            onAddGroupAdmin = { ident, name ->
+                viewModel.addDefinedGroupAdmin(ident, name)
+            },
+            onRemoveGroupAdmin = { adminId ->
+                viewModel.removeDefinedGroupAdmin(adminId)
+            },
+            onApproveGroupLearning = { learningId ->
+                viewModel.approvePendingGroupLearning(learningId)
+            },
+            onRejectGroupLearning = { learningId ->
+                viewModel.rejectPendingGroupLearning(learningId)
             }
         )
     }

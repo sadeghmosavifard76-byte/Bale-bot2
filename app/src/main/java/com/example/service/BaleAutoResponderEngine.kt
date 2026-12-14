@@ -82,6 +82,7 @@ class BaleAutoResponderEngine(
     private val financeCrmFollowUpStore: FinanceCrmFollowUpStore? = null,
     private val followUpEngine: FollowUpEngine? = null,
     private val knowledgeBaseStore: KnowledgeBaseStore? = null,
+    private val groupAssistantEngine: BaleGroupAssistantEngine? = null,
     private val onReceiptSubmitted: (FinancialEventEntity) -> Unit = { event ->
         appContext?.let { ManagerReceiptNotifier.notifyReceiptSubmitted(it, event) }
     }
@@ -984,6 +985,23 @@ class BaleAutoResponderEngine(
         if (!autoRespondEnabled || token.isBlank()) {
             val matchedRule = rules.firstOrNull { it.matchesInput(incoming.text) }
             return AutoRespondOutcome(incoming.copy(matchedRuleTitle = matchedRule?.title))
+        }
+
+        // Bale Group / Supergroup routing: per-group SELLER vs authorized TEAM_ASSISTANT mode,
+        // strict internal-data guard in unauthorized groups, admin-only KnowledgeItem teaching,
+        // and opt-in PII-scrubbed group learning.
+        if (incoming.isGroupChat() && groupAssistantEngine != null) {
+            when (
+                val decision = groupAssistantEngine.handleGroupMessage(
+                    incoming = incoming,
+                    settings = settings,
+                    products = products,
+                    paymentLinks = paymentLinks
+                )
+            ) {
+                is GroupMessageDecision.Handled -> return decision.outcome
+                GroupMessageDecision.ContinueAsSellerMode -> { /* Fall through to default SELLER flow */ }
+            }
         }
 
         // Stage 7 & 8: Ensure customer has a readable EC-XXXX code and immediately stop active follow-ups on reply

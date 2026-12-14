@@ -438,12 +438,41 @@ class BaleBotService(
                     val messages = mutableListOf<IncomingBaleMessage>()
                     val callbacks = mutableListOf<BaleCallbackQuery>()
                     val channelPosts = mutableListOf<BaleChannelPost>()
+                    val myChatMemberUpdates = mutableListOf<com.example.data.model.BaleMyChatMemberUpdate>()
                     var maxUpdateId = 0L
 
                     for (i in 0 until array.length()) {
                         val update = array.optJSONObject(i) ?: continue
                         val updateId = update.optLong("update_id", 0L)
                         if (updateId > maxUpdateId) maxUpdateId = updateId
+
+                        val myMemberObj = update.optJSONObject("my_chat_member")
+                        if (myMemberObj != null) {
+                            val memberChat = myMemberObj.optJSONObject("chat")
+                            val memberChatId = memberChat?.opt("id")?.toString().orEmpty()
+                            if (memberChatId.isNotBlank()) {
+                                val actor = myMemberObj.optJSONObject("from")
+                                val actorName = listOf(
+                                    actor?.optString("first_name", "").orEmpty(),
+                                    actor?.optString("last_name", "").orEmpty()
+                                ).filter { it.isNotBlank() }.joinToString(" ")
+                                myChatMemberUpdates.add(
+                                    com.example.data.model.BaleMyChatMemberUpdate(
+                                        updateId = updateId,
+                                        chatId = memberChatId,
+                                        chatType = memberChat?.optString("type", "").orEmpty(),
+                                        chatTitle = memberChat?.optString("title", "").orEmpty(),
+                                        chatUsername = memberChat?.optString("username", "").orEmpty(),
+                                        actorUserId = actor?.opt("id")?.toString().orEmpty(),
+                                        actorName = actorName,
+                                        oldStatus = myMemberObj.optJSONObject("old_chat_member")?.optString("status", "").orEmpty(),
+                                        newStatus = myMemberObj.optJSONObject("new_chat_member")?.optString("status", "").orEmpty(),
+                                        dateEpochSeconds = myMemberObj.optLong("date", 0L)
+                                    )
+                                )
+                            }
+                            continue
+                        }
 
                         val cbObj = update.optJSONObject("callback_query")
                         if (cbObj != null) {
@@ -666,6 +695,13 @@ class BaleBotService(
                             else -> ""
                         }
 
+                        val extractedMentions = extractMentionEntities(
+                            rawText = text,
+                            entities = msg.optJSONArray("entities") ?: msg.optJSONArray("caption_entities")
+                        )
+                        val replyToFrom = msg.optJSONObject("reply_to_message")?.optJSONObject("from")
+                        val isReplyToBot = replyToFrom?.optBoolean("is_bot", false) == true
+
                         messages.add(
                             IncomingBaleMessage(
                                 updateId = updateId,
@@ -679,7 +715,12 @@ class BaleBotService(
                                 voiceFileId = voiceFileId,
                                 voiceDownloadUrl = resolvedVoicePath,
                                 voiceDurationSec = voiceDuration,
-                                dateEpochSeconds = msg.optLong("date", 0L)
+                                dateEpochSeconds = msg.optLong("date", 0L),
+                                chatType = chatType.ifBlank { "private" },
+                                chatTitle = chat.optString("title", ""),
+                                senderUserId = from?.opt("id")?.toString().orEmpty(),
+                                mentions = extractedMentions,
+                                isReplyToBot = isReplyToBot
                             )
                         )
                     }
@@ -689,6 +730,7 @@ class BaleBotService(
                             messages = messages.sortedByDescending { it.updateId },
                             callbackQueries = callbacks,
                             channelPosts = channelPosts.sortedByDescending { it.updateId },
+                            myChatMemberUpdates = myChatMemberUpdates.sortedByDescending { it.updateId },
                             nextOffset = if (maxUpdateId > 0L) maxUpdateId + 1L else null
                         )
                     )
@@ -1573,7 +1615,10 @@ class BaleBotService(
     suspend fun setWebhook(token: String, url: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val cleanToken = requireValidToken(token)
-            when (val res = postJson(cleanToken, "setWebhook", JSONObject().put("url", url.trim()))) {
+            val body = JSONObject()
+                .put("url", url.trim())
+                .put("allowed_updates", JSONArray(ALLOWED_UPDATES))
+            when (val res = postJson(cleanToken, "setWebhook", body)) {
                 is BaleApiResult.Success -> Result.success(Unit)
                 is BaleApiResult.Error -> res.toKotlinResult()
             }
@@ -1736,8 +1781,38 @@ class BaleBotService(
             "edited_message",
             "channel_post",
             "edited_channel_post",
-            "callback_query"
+            "callback_query",
+            "my_chat_member"
         )
+
+        internal fun extractMentionEntities(rawText: String, entities: JSONArray?): List<String> {
+            val found = LinkedHashSet<String>()
+            if (entities != null && rawText.isNotEmpty()) {
+                for (i in 0 until entities.length()) {
+                    val ent = entities.optJSONObject(i) ?: continue
+                    val type = ent.optString("type", "")
+                    if (type.equals("mention", ignoreCase = true) || type.equals("bot_command", ignoreCase = true)) {
+                        val offset = ent.optInt("offset", -1)
+                        val length = ent.optInt("length", 0)
+                        if (offset >= 0 && length > 0 && offset + length <= rawText.length) {
+                            val slice = rawText.substring(offset, offset + length).trim()
+                            if (slice.startsWith("@")) {
+                                found.add(slice)
+                            } else if (slice.contains("@")) {
+                                val afterAt = "@" + slice.substringAfter("@").trim()
+                                if (afterAt.length > 1) found.add(afterAt)
+                            }
+                        }
+                    }
+                }
+            }
+            if (rawText.contains("@")) {
+                Regex("@[A-Za-z0-9_]{3,64}").findAll(rawText).forEach { m ->
+                    found.add(m.value)
+                }
+            }
+            return found.toList()
+        }
 
         fun resolveLongPollReadTimeoutMs(
             timeoutSeconds: Int,

@@ -18,11 +18,13 @@ import com.example.data.local.CrmStore
 import com.example.data.local.CustomerNeedProfileStore
 import com.example.data.local.CustomerOrderStore
 import com.example.data.local.FinanceCrmFollowUpStore
+import com.example.data.local.GroupManagementStore
 import com.example.data.local.KnowledgeBaseStore
 import com.example.data.local.PendingChannelProductStore
 import com.example.data.local.SecretStore
 import com.example.data.local.VoiceAudioHelper
 import com.example.data.local.database.CharmYarDatabase
+import com.example.service.BaleGroupAssistantEngine
 import com.example.service.BirthdayReminderWorker
 import com.example.util.PiiEncryptor
 import com.example.data.local.database.entities.ProcessedUpdateEntity
@@ -238,6 +240,19 @@ class AppContainer(context: Context) {
         )
     }
 
+    val groupManagementStore: GroupManagementStore by lazy {
+        GroupManagementStore(appContext)
+    }
+
+    val groupAssistantEngine: BaleGroupAssistantEngine by lazy {
+        BaleGroupAssistantEngine(
+            baleService = baleService,
+            groupStore = groupManagementStore,
+            customerOrderStore = customerOrderStore,
+            knowledgeBaseStore = knowledgeBaseStore
+        )
+    }
+
     val autoResponderEngine: BaleAutoResponderEngine by lazy {
         BaleAutoResponderEngine(
             baleService = baleService,
@@ -253,7 +268,8 @@ class AppContainer(context: Context) {
             customerOrderStore = customerOrderStore,
             financeCrmFollowUpStore = financeCrmFollowUpStore,
             followUpEngine = followUpEngine,
-            knowledgeBaseStore = knowledgeBaseStore
+            knowledgeBaseStore = knowledgeBaseStore,
+            groupAssistantEngine = groupAssistantEngine
         )
     }
 
@@ -351,6 +367,7 @@ class AppContainer(context: Context) {
         val updates = batch.messages
         val callbacks = batch.callbackQueries
         val channelPosts = batch.channelPosts
+        val myChatMembers = batch.myChatMemberUpdates
 
         if (batch.nextOffset != null) {
             lastUpdateOffset = batch.nextOffset
@@ -367,6 +384,13 @@ class AppContainer(context: Context) {
         }
         pendingVoiceRetries.entries.removeAll { (_, entry) ->
             nowMs - entry.queuedAtMs > RETRY_EXPIRY_MS
+        }
+
+        if (myChatMembers.isNotEmpty()) {
+            for (memberUpdate in myChatMembers.sortedBy { it.updateId }) {
+                if (!tryClaimUpdate(updateId = memberUpdate.updateId, callbackId = null, nowMs = nowMs)) continue
+                groupManagementStore.recordMyChatMemberUpdate(memberUpdate)
+            }
         }
 
         if (updates.isEmpty() && callbacks.isEmpty() && channelPosts.isEmpty() &&
@@ -546,7 +570,11 @@ class AppContainer(context: Context) {
         for (incoming in updates.sortedBy { it.updateId }) {
             val isFresh = tryClaimUpdate(updateId = incoming.updateId, callbackId = null, nowMs = nowMs)
             if (!isFresh) continue
-            crmStore.upsertMessages(listOf(incoming))
+            val isTeamGroupChat = incoming.isGroupChat() &&
+                groupManagementStore.getGroupConfig(incoming.chatId)?.isEffectiveTeamAssistant() == true
+            if (!isTeamGroupChat) {
+                crmStore.upsertMessages(listOf(incoming))
+            }
             if (autoRespondMatches) {
                 val outcome = autoResponderEngine.handleIncomingMessage(
                     incoming = incoming,
@@ -588,7 +616,9 @@ class AppContainer(context: Context) {
                     }
                 }
                 processed.add(outcome.updatedMessage)
-                crmStore.upsertMessages(listOf(outcome.updatedMessage))
+                if (!isTeamGroupChat) {
+                    crmStore.upsertMessages(listOf(outcome.updatedMessage))
+                }
             } else {
                 processed.add(incoming)
             }
