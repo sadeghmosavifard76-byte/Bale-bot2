@@ -77,10 +77,26 @@ fun BaleChannelImportCard(
     onConfigureChannels: () -> Unit,
     onScanNow: () -> Unit,
     onOpenManualAiImport: () -> Unit,
+    onRefreshAdminStatus: () -> Unit = onScanNow,
     channelStatuses: List<ChannelMonitorStatus> = emptyList(),
     channelLogs: List<ChannelExtractionLogEntry> = emptyList()
 ) {
     val atelier = MaterialTheme.atelierColors
+    var showAllLogs by remember { mutableStateOf(false) }
+
+    val visibleStatuses = remember(configuredChannels, channelStatuses) {
+        if (configuredChannels.isEmpty()) {
+            val adminChannels = channelStatuses.filter { it.isBotAdmin == true }
+            if (adminChannels.isNotEmpty()) {
+                adminChannels + channelStatuses.filter { it.isBotAdmin != true }
+            } else {
+                channelStatuses
+            }
+        } else {
+            channelStatuses
+        }
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -142,12 +158,38 @@ fun BaleChannelImportCard(
                     }
                     Text(
                         text = if (configuredChannels.isNotEmpty()) {
-                            "کانال‌های هدف: ${configuredChannels.joinToString("، ")} • پست‌های جدید با هوش مصنوعی تکمیل و برای تایید آماده می‌شوند."
+                            "کانال‌های هدف: ${configuredChannels.joinToString("، ")} • پست‌های جدید و فورواردشده با هوش مصنوعی به صف تأیید می‌آیند."
                         } else {
-                            "کانال بله خود را تعیین کنید تا ربات پست‌های محصول را خودکار بخواند، با هوش مصنوعی تکمیل کند و فقط با تایید شما به کاتالوگ اضافه شود."
+                            "کانال خاصی محدود نشده است؛ همه‌ی کانال‌هایی که ربات ادمین آن‌هاست نمایش و بررسی می‌شوند."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Forward-to-import callout explaining Bale Bot API limitation & forward_from_chat solution
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("forward_import_guide_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "📥 واردکردن پست‌های قدیمی با فوروارد",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = "ربات فقط پست‌های جدید بعد از ادمین شدن را می‌گیرد. برای پست‌های قدیمی کانال، کافی است هر پست را (با عکس و کپشن) از کانال به پی‌وی ربات فوروارد کنید تا با هوش مصنوعی تحلیل شده و برای تأیید شما در صف پایین قرار بگیرد.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f)
                     )
                 }
             }
@@ -184,33 +226,60 @@ fun BaleChannelImportCard(
                 }
             }
 
-            OutlinedButton(
-                onClick = onOpenManualAiImport,
-                enabled = !isBusy,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("manual_ai_channel_post_btn"),
-                shape = RoundedCornerShape(12.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("تحلیل فوری پست کانال با هوش مصنوعی (کپی متن/عکس)")
+                OutlinedButton(
+                    onClick = onRefreshAdminStatus,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("refresh_channel_admin_btn"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("بررسی ادمین")
+                }
+                OutlinedButton(
+                    onClick = onOpenManualAiImport,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .height(48.dp)
+                        .testTag("manual_ai_channel_post_btn"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("تحلیل دستی پست")
+                }
             }
 
-            // Stage 9: Per-channel bot admin status & last received post monitor
-            if (channelStatuses.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Per-channel bot admin status (getChatMember) & last received post with exact date/time
+            if (visibleStatuses.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("channel_status_list")
+                ) {
+                    val headerText = if (configuredChannels.isEmpty()) {
+                        val adminCnt = visibleStatuses.count { it.isBotAdmin == true }
+                        "کانال‌های کشف‌شده ($adminCnt کانال با دسترسی ادمین):"
+                    } else {
+                        "وضعیت کانال‌های متصل (بررسی getChatMember و آخرین پست):"
+                    }
                     Text(
-                        text = "وضعیت کانال‌های متصل (ادمین و آخرین پست):",
+                        text = headerText,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    channelStatuses.take(4).forEach { st ->
+                    visibleStatuses.take(6).forEach { st ->
                         val adminText = when (st.isBotAdmin) {
-                            true -> "ادمین تأییدشده"
-                            false -> "ادمین نیست"
+                            true -> "ادمین کانال ✓"
+                            false -> "ادمین نیست ✕"
                             null -> "بررسی‌نشده"
                         }
                         val adminTint = when (st.isBotAdmin) {
@@ -232,11 +301,27 @@ fun BaleChannelImportCard(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = st.channelTitle.ifBlank { st.channelUsername.ifBlank { st.channelKey } },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = st.channelTitle.ifBlank {
+                                                st.channelUsername.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                                    ?: st.channelKey
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        val subId = listOfNotNull(
+                                            st.channelUsername.takeIf { it.isNotBlank() }?.let { "@$it" },
+                                            st.resolvedChatId.takeIf { it.isNotBlank() }?.let { "ID: $it" }
+                                        ).joinToString(" • ")
+                                        if (subId.isNotBlank()) {
+                                            Text(
+                                                text = subId,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
                                     Surface(
                                         color = adminTint.copy(alpha = 0.16f),
                                         shape = RoundedCornerShape(99.dp)
@@ -250,24 +335,44 @@ fun BaleChannelImportCard(
                                         )
                                     }
                                 }
-                                if (st.lastPostEpochMs > 0L) {
-                                    val dateStr = JalaliCalendarUtil.epochMsToJalali(st.lastPostEpochMs).format()
-                                    val editedTag = if (st.lastPostWasEdited) " (ویرایش‌شده)" else ""
+                                if (st.adminDetailFa.isNotBlank()) {
+                                    val checkTime = if (st.lastAdminCheckEpochMs > 0L) {
+                                        " (${formatChannelDateTimeFa(st.lastAdminCheckEpochMs)})"
+                                    } else {
+                                        ""
+                                    }
                                     Text(
-                                        text = "آخرین پست$editedTag • $dateStr: ${st.lastPostPreview.ifBlank { "(بدون کپشن)" }}",
+                                        text = "${st.adminDetailFa}$checkTime",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (st.isBotAdmin == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (st.lastPostEpochMs > 0L) {
+                                    val dateTimeStr = formatChannelDateTimeFa(st.lastPostEpochMs)
+                                    val editedTag = if (st.lastPostWasEdited) " (ویرایش‌شده)" else ""
+                                    val photoTag = if (st.lastPostHadPhoto) " • دارای عکس" else ""
+                                    val countTag = if (st.receivedPostCount > 0) " • مجموع دریافتی: ${st.receivedPostCount}" else ""
+                                    Text(
+                                        text = "آخرین پست$editedTag (#${st.lastPostMessageId}) • $dateTimeStr$photoTag$countTag",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = st.lastPostPreview.ifBlank { "(رسانه بدون کپشن)" },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 } else {
                                     Text(
-                                        text = "هنوز پستی از این کانال دریافت نشده است.",
+                                        text = "هنوز پستی از این کانال دریافت نشده است (پست جدید منتشر کنید یا پست قدیمی را به ربات فوروارد کنید).",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 if (st.lastErrorFa.isNotBlank()) {
                                     Text(
-                                        text = "خطا: ${st.lastErrorFa}",
+                                        text = "آخرین خطا/ردشدن: ${st.lastErrorFa}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.error
                                     )
@@ -276,25 +381,103 @@ fun BaleChannelImportCard(
                         }
                     }
                 }
+            } else {
+                Text(
+                    text = "هنوز هیچ کانالی ثبت یا کشف نشده است. کانال را تنظیم کنید یا یک پست از کانال به ربات فوروارد کنید.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            val latestErrorLog = channelLogs.firstOrNull { it.isError }
-            if (latestErrorLog != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+            // Persian log of every skipped/rejected post and its exact reason (plus recent extraction events)
+            if (channelLogs.isNotEmpty()) {
+                val rejectedCount = channelLogs.count { it.isError }
+                val logsToRender = if (showAllLogs) channelLogs.take(15) else channelLogs.take(4)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.testTag("channel_extraction_logs_section")
                 ) {
-                    Text(
-                        text = "آخرین خطای استخراج (${latestErrorLog.channelLabel}): ${latestErrorLog.messageFa}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(10.dp)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (rejectedCount > 0) {
+                                "لاگ رویدادها و پست‌های ردشده ($rejectedCount مورد رد/خطا):"
+                            } else {
+                                "لاگ آخرین رویدادهای کانال (${channelLogs.size}):"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (channelLogs.size > 4) {
+                            TextButton(
+                                onClick = { showAllLogs = !showAllLogs },
+                                modifier = Modifier.testTag("toggle_channel_logs_btn")
+                            ) {
+                                Text(if (showAllLogs) "جمع‌کردن" else "مشاهده همه (${channelLogs.size})")
+                            }
+                        }
+                    }
+                    logsToRender.forEach { log ->
+                        Surface(
+                            color = if (log.isError) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (log.isError) "⚠️ ${log.channelLabel}" else "✅ ${log.channelLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (log.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (log.timestampEpochMs > 0L) {
+                                        Text(
+                                            text = formatChannelDateTimeFa(log.timestampEpochMs),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (log.isError) {
+                                                MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = log.messageFa,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (log.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun formatChannelDateTimeFa(epochMs: Long): String {
+    if (epochMs <= 0L) return "-"
+    val jalali = JalaliCalendarUtil.epochMsToJalali(epochMs).format()
+    val cal = java.util.Calendar.getInstance().apply { timeInMillis = epochMs }
+    val hh = cal.get(java.util.Calendar.HOUR_OF_DAY).toString().padStart(2, '0')
+    val mm = cal.get(java.util.Calendar.MINUTE).toString().padStart(2, '0')
+    return "$jalali ساعت $hh:$mm"
 }
 
 @Composable

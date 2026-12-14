@@ -28,6 +28,16 @@
     <string name="backup_section_subtitle">خروجی کامل ۹ جدول دیتابیس بدون توکن بله و بدون کلیدهای محرمانه از طریق Storage Access Framework.</string>
     <string name="action_backup_json">خروجی بکاپ JSON</string>
     <string name="action_restore_json">بازیابی از JSON</string>
+    <string name="backup_preview_title">پیش‌نمایش و تأیید بازیابی</string>
+    <string name="backup_preview_shop_section">نام فروشگاه</string>
+    <string name="backup_preview_payment_links_section">لینک‌های پرداخت تنظیمات</string>
+    <string name="backup_preview_table_links_section">لینک‌های پرداخت در رکوردها</string>
+    <string name="backup_preview_records_section">خلاصه داده‌های فایل پشتیبان</string>
+    <string name="backup_preview_warning">پیش از اعمال، نام فروشگاه و لینک‌های پرداخت را بررسی کنید. اطلاعات محرمانه و شماره کارت از فایل بکاپ بازیابی نمی‌شوند.</string>
+    <string name="backup_preview_confirm">تأیید و اعمال بازیابی</string>
+    <string name="backup_preview_cancel">انصراف</string>
+    <string name="backup_restore_error_title">بازیابی پشتیبان انجام نشد</string>
+    <string name="action_understood">متوجه شدم</string>
 
     <!-- Auth -->
     <string name="sign_in_google">ورود با حساب گوگل (همگام‌سازی ابری)</string>

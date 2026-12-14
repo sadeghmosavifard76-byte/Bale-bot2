@@ -80,10 +80,10 @@ firebase deploy --only firestore:rules
 ```bash
 keytool -genkeypair -v -storetype PKCS12 \
   -keystore my-upload-key.jks \
-  -alias my-key-alias \
+  -alias upload \
   -keyalg RSA -keysize 2048 -validity 10000
 ```
-*(هرگز فایل `.jks` یا `.keystore` و رمزهای آن را در Git کامیت نکنید؛ این فایل‌ها در `.gitignore` مسدود شده‌اند.)*
+*(نام مستعار `upload` باید دقیقاً با `keyAlias = "upload"` در `app/build.gradle.kts` یکسان باشد. هرگز فایل `.jks` یا `.keystore` و رمزهای آن را در Git کامیت نکنید؛ این فایل‌ها در `.gitignore` مسدود شده‌اند.)*
 
 ### ب) تنظیم متغیرهای محیطی و ساخت AAB / APK
 ```bash

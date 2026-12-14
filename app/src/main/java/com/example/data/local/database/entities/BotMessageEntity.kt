@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.data.model.IncomingBaleMessage
+import com.example.data.remote.BaleFileReference
 
 @Entity(
     tableName = "bot_messages",
@@ -40,9 +41,9 @@ data class BotMessageEntity(
         senderUsername = senderUsername,
         text = text,
         photoFileId = photoFileId,
-        photoDownloadUrl = photoDownloadUrl,
+        photoDownloadUrl = BaleFileReference.stripTokenToFilePath(photoDownloadUrl),
         voiceFileId = voiceFileId,
-        voiceDownloadUrl = voiceDownloadUrl,
+        voiceDownloadUrl = BaleFileReference.stripTokenToFilePath(voiceDownloadUrl),
         voiceDurationSec = voiceDurationSec,
         dateEpochSeconds = dateEpochSeconds,
         matchedRuleTitle = matchedRuleTitle,
@@ -65,9 +66,9 @@ data class BotMessageEntity(
             senderUsername = msg.senderUsername,
             text = msg.text,
             photoFileId = msg.photoFileId,
-            photoDownloadUrl = msg.photoDownloadUrl,
+            photoDownloadUrl = BaleFileReference.stripTokenToFilePath(msg.photoDownloadUrl),
             voiceFileId = msg.voiceFileId,
-            voiceDownloadUrl = msg.voiceDownloadUrl,
+            voiceDownloadUrl = BaleFileReference.stripTokenToFilePath(msg.voiceDownloadUrl),
             voiceDurationSec = msg.voiceDurationSec,
             dateEpochSeconds = msg.dateEpochSeconds,
             matchedRuleTitle = msg.matchedRuleTitle,

@@ -6,6 +6,7 @@ import com.example.data.local.database.dao.FollowUpScheduleDao
 import com.example.data.local.database.entities.CrmCustomerMetaEntity
 import com.example.data.local.database.entities.FinancialEventEntity
 import com.example.data.local.database.entities.FollowUpScheduleEntity
+import com.example.data.remote.BaleFileReference
 import com.example.util.SecretMasker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -67,7 +68,7 @@ class FinanceCrmFollowUpStore(
             trackingCode = safeTracking,
             eventType = eventType,
             financeStatus = financeStatus,
-            receiptPhotoUrl = receiptPhotoUrl?.takeIf { it.isNotBlank() },
+            receiptPhotoUrl = BaleFileReference.stripTokenToFilePath(receiptPhotoUrl),
             receiptFileId = receiptFileId?.takeIf { it.isNotBlank() },
             receiptApproved = receiptApproved,
             note = safeNote,
@@ -132,6 +133,30 @@ class FinanceCrmFollowUpStore(
             forceStage = true
         )
         return succeededEvent
+    }
+
+    /**
+     * Rejects a submitted receipt with a manager-provided reason, updating its status to RECEIPT_REJECTED
+     * and keeping the customer in AWAITING_PAYMENT so they can resubmit a valid receipt.
+     */
+    suspend fun rejectReceipt(eventId: String, reason: String): FinancialEventEntity? {
+        val existing = financialEventDao.getById(eventId) ?: return null
+        val cleanReason = SecretMasker.sanitizeForLog(reason.trim()).ifBlank { "رسید ارسالی تأیید نشد" }.take(280)
+        val noteWithReason = "دلیل رد رسید: $cleanReason"
+        val now = System.currentTimeMillis()
+        financialEventDao.rejectReceipt(eventId, noteWithReason, now)
+        updateFunnelStage(
+            chatId = existing.chatId,
+            stage = CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT,
+            hotnessScore = 80,
+            forceStage = true
+        )
+        return existing.copy(
+            receiptApproved = false,
+            financeStatus = FinancialEventEntity.STATUS_RECEIPT_REJECTED,
+            note = noteWithReason,
+            updatedAtEpochMs = now
+        )
     }
 
     // ── Enriched CRM Customer Meta ────────────────────────────────────────────────────────────

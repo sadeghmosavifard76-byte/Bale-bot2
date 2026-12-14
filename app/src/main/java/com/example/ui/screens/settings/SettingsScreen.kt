@@ -64,7 +64,7 @@ private data class SettingsCardMeta(
 )
 
 private val ALL_SETTINGS_CARDS = listOf(
-    SettingsCardMeta("bale_connection", "اتصال ربات بله توکن وبهوک webhook polling کانال ادمین منو دستورات bot token"),
+    SettingsCardMeta("bale_connection", "اتصال ربات بله توکن وبهوک webhook polling کانال ادمین منو دستورات کیبورد پایین دکمه ثابت reply keyboard bot token"),
     SettingsCardMeta("ai_persona", "هوش مصنوعی شخصیت فروشنده مدل متن gemini gapgpt openai claude فروشگاه پیام خوش آمد"),
     SettingsCardMeta("voice", "صدا ویس گوینده tts صوتی سرعت لحن پیش نمایش voice"),
     SettingsCardMeta("image_generation", "تصویرسازی مدل تصویر listmodels استودیو عکس پوستر image"),

@@ -4,9 +4,14 @@ import com.example.data.local.database.dao.CustomerDao
 import com.example.data.local.database.dao.OrderDao
 import com.example.data.local.database.entities.CustomerEntity
 import com.example.data.local.database.entities.OrderEntity
+import com.example.util.PiiDecryptResult
+import com.example.util.PiiEncryptionException
 import com.example.util.PiiEncryptor
 import com.example.util.SecretMasker
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -117,26 +122,51 @@ data class ShippingAddress(
     }
 }
 
-/** Decrypted domain model for a Customer profile (Stage 7). */
+/** Decrypted domain model for a Customer profile (Stage 7), with explicit unreadable-PII state. */
 data class CustomerRecord(
     val chatId: String,
     val customerCode: String,
     val fullName: String = "",
     val baleUsername: String = "",
     val mobile: String = "",
+    val mobileUnreadable: Boolean = false,
     val landline: String = "",
+    val landlineUnreadable: Boolean = false,
     val primaryAddress: ShippingAddress = ShippingAddress(),
+    val primaryAddressUnreadable: Boolean = false,
     val savedAddresses: List<ShippingAddress> = emptyList(),
+    val savedAddressesUnreadable: Boolean = false,
     val birthDateJalali: String = "",
     val leatherPreference: String = "",
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val updatedAtEpochMs: Long = System.currentTimeMillis()
 ) {
+    val hasUnreadablePii: Boolean
+        get() = mobileUnreadable || landlineUnreadable || primaryAddressUnreadable || savedAddressesUnreadable
+
     fun hasSavedOrderProfile(): Boolean =
-        fullName.isNotBlank() && mobile.length == 11 && primaryAddress.isCompleteForShipping()
+        !hasUnreadablePii && fullName.isNotBlank() && mobile.length == 11 && primaryAddress.isCompleteForShipping()
+
+    fun mobileDisplayFa(): String = when {
+        mobileUnreadable -> PiiEncryptor.UNREADABLE_LABEL_FA
+        mobile.isNotBlank() -> mobile
+        else -> ""
+    }
+
+    fun landlineDisplayFa(): String = when {
+        landlineUnreadable -> PiiEncryptor.UNREADABLE_LABEL_FA
+        landline.isNotBlank() -> landline
+        else -> ""
+    }
+
+    fun primaryAddressDisplayFa(): String = when {
+        primaryAddressUnreadable -> PiiEncryptor.UNREADABLE_LABEL_FA
+        primaryAddress.hasAnyPart() -> primaryAddress.formatFullFa()
+        else -> ""
+    }
 }
 
-/** Decrypted domain model for a structured Order (Stage 7). */
+/** Decrypted domain model for a structured Order (Stage 7), with explicit unreadable-PII state. */
 data class OrderRecord(
     val id: String = UUID.randomUUID().toString(),
     val orderCode: String,
@@ -144,8 +174,11 @@ data class OrderRecord(
     val customerCode: String,
     val customerName: String = "",
     val mobile: String = "",
+    val mobileUnreadable: Boolean = false,
     val landline: String = "",
+    val landlineUnreadable: Boolean = false,
     val shippingAddress: ShippingAddress = ShippingAddress(),
+    val shippingAddressUnreadable: Boolean = false,
     val productId: String = "",
     val productTitle: String = "",
     val selectedColor: String = "",
@@ -159,11 +192,39 @@ data class OrderRecord(
     val deliveryNote: String = "",
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val updatedAtEpochMs: Long = System.currentTimeMillis()
-)
+) {
+    val hasUnreadablePii: Boolean
+        get() = mobileUnreadable || landlineUnreadable || shippingAddressUnreadable
+
+    fun mobileDisplayFa(): String = when {
+        mobileUnreadable -> PiiEncryptor.UNREADABLE_LABEL_FA
+        mobile.isNotBlank() -> mobile
+        else -> ""
+    }
+
+    fun landlineDisplayFa(): String = when {
+        landlineUnreadable -> PiiEncryptor.UNREADABLE_LABEL_FA
+        landline.isNotBlank() -> landline
+        else -> ""
+    }
+
+    fun shippingAddressDisplayFa(): String = when {
+        shippingAddressUnreadable -> PiiEncryptor.UNREADABLE_LABEL_FA
+        shippingAddress.hasAnyPart() -> shippingAddress.formatFullFa()
+        else -> ""
+    }
+}
 
 /**
  * Room-backed store for Stage 7 Customers & Orders with AES-256-GCM PII encryption
  * and unique readable Customer Codes (`EC-1001`, `EC-1002`, ...).
+ *
+ * Security invariants:
+ * - On encryption failure (e.g. Android Keystore unavailable), existing persisted rows are NEVER
+ *   cleared or overwritten with plaintext; a manager-facing Persian notice («ذخیره‌ی امن ممکن نشد»)
+ *   is emitted on [securityNoticeEvents] and [PiiEncryptionException] is thrown.
+ * - On decryption failure, fields are explicitly marked unreadable («غیرقابل خواندن») instead of
+ *   silently returning empty strings.
  */
 class CustomerOrderStore(
     private val customerDao: CustomerDao? = null,
@@ -173,6 +234,9 @@ class CustomerOrderStore(
     private val codeGenMutex = Mutex()
     private val memoryCustomers = ConcurrentHashMap<String, CustomerEntity>()
     private val memoryOrders = ConcurrentHashMap<String, OrderEntity>()
+
+    private val _securityNoticeEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val securityNoticeEvents: SharedFlow<String> = _securityNoticeEvents.asSharedFlow()
 
     fun observeCustomersMap(): Flow<Map<String, CustomerRecord>> =
         customerDao?.observeAll()?.map { list -> list.map(::decryptCustomer).associateBy { it.chatId } }
@@ -202,20 +266,23 @@ class CustomerOrderStore(
 
         val existingEntity = customerDao?.getByChatId(cleanChatId) ?: memoryCustomers[cleanChatId]
         if (existingEntity != null) {
-            val decrypted = decryptCustomer(existingEntity)
             val cleanName = displayName.trim().takeIf { isMeaningfulCustomerName(it) }.orEmpty()
             val cleanUser = username.trim()
-            val needsUpdate = (decrypted.fullName.isBlank() && cleanName.isNotBlank()) ||
-                (decrypted.baleUsername.isBlank() && cleanUser.isNotBlank())
+            val needsUpdate = (existingEntity.fullName.isBlank() && cleanName.isNotBlank()) ||
+                (existingEntity.baleUsername.isBlank() && cleanUser.isNotBlank())
             return@withLock if (needsUpdate) {
-                val updated = decrypted.copy(
-                    fullName = decrypted.fullName.ifBlank { cleanName },
-                    baleUsername = decrypted.baleUsername.ifBlank { cleanUser },
+                // Update ONLY non-PII metadata directly on the existing entity so encrypted PII columns
+                // are NEVER cleared or re-encrypted unnecessarily (even if Keystore is temporarily unavailable).
+                val updatedEntity = existingEntity.copy(
+                    fullName = existingEntity.fullName.ifBlank { cleanName },
+                    baleUsername = existingEntity.baleUsername.ifBlank { cleanUser },
                     updatedAtEpochMs = nowMs
                 )
-                saveCustomerInternal(updated)
+                memoryCustomers[cleanChatId] = updatedEntity
+                customerDao?.upsert(updatedEntity)
+                decryptCustomer(updatedEntity)
             } else {
-                decrypted
+                decryptCustomer(existingEntity)
             }
         }
 
@@ -246,22 +313,41 @@ class CustomerOrderStore(
         return entities.map(::decryptCustomer)
     }
 
+    /**
+     * Encrypts and saves [record].
+     * If encryption fails, the existing stored record is left completely untouched,
+     * [PiiEncryptor.MANAGER_ERROR_MESSAGE_FA] is emitted on [securityNoticeEvents],
+     * and [PiiEncryptionException] is thrown.
+     */
     suspend fun saveCustomer(record: CustomerRecord): CustomerRecord = codeGenMutex.withLock {
         saveCustomerInternal(record)
     }
 
     private suspend fun saveCustomerInternal(record: CustomerRecord): CustomerRecord {
+        val cleanChatId = record.chatId.trim()
+        val existingEntity = customerDao?.getByChatId(cleanChatId) ?: memoryCustomers[cleanChatId]
         val mergedAddresses = buildMergedAddressList(record.primaryAddress, record.savedAddresses)
         val normalized = record.copy(
-            chatId = record.chatId.trim(),
+            chatId = cleanChatId,
             savedAddresses = mergedAddresses
         )
-        val entity = encryptCustomer(normalized)
+        val entity = try {
+            encryptCustomer(normalized, existingEntity)
+        } catch (e: PiiEncryptionException) {
+            _securityNoticeEvents.tryEmit(PiiEncryptor.MANAGER_ERROR_MESSAGE_FA)
+            throw e
+        }
         memoryCustomers[normalized.chatId] = entity
         customerDao?.upsert(entity)
-        return normalized
+        return decryptCustomer(entity)
     }
 
+    /**
+     * Encrypts and inserts a new Order.
+     * If encryption fails, NO order is persisted (neither cleared nor plaintext),
+     * [PiiEncryptor.MANAGER_ERROR_MESSAGE_FA] is emitted on [securityNoticeEvents],
+     * and [PiiEncryptionException] is thrown.
+     */
     suspend fun createOrder(
         chatId: String,
         customer: CustomerRecord,
@@ -306,7 +392,12 @@ class CustomerOrderStore(
             createdAtEpochMs = nowMs,
             updatedAtEpochMs = nowMs
         )
-        val entity = encryptOrder(record)
+        val entity = try {
+            encryptOrder(record)
+        } catch (e: PiiEncryptionException) {
+            _securityNoticeEvents.tryEmit(PiiEncryptor.MANAGER_ERROR_MESSAGE_FA)
+            throw e
+        }
         memoryOrders[entity.id] = entity
         orderDao?.upsert(entity)
         record
@@ -321,45 +412,95 @@ class CustomerOrderStore(
         }
     }
 
+    suspend fun getOrdersForChat(chatId: String): List<OrderRecord> {
+        val clean = chatId.trim()
+        if (clean.isEmpty()) return emptyList()
+        val entities = orderDao?.getByChatIdOnce(clean)
+            ?: memoryOrders.values
+                .filter { it.chatId == clean }
+                .sortedByDescending { it.updatedAtEpochMs }
+        return entities.map(::decryptOrder)
+    }
+
     suspend fun getLatestOrderForChat(chatId: String): OrderRecord? {
         val entity = orderDao?.getLatestForChat(chatId.trim())
             ?: memoryOrders.values.filter { it.chatId == chatId.trim() }.maxByOrNull { it.updatedAtEpochMs }
         return entity?.let(::decryptOrder)
     }
 
-    private fun encryptCustomer(r: CustomerRecord): CustomerEntity = CustomerEntity(
-        chatId = r.chatId,
-        customerCode = r.customerCode,
-        fullName = r.fullName.trim(),
-        baleUsername = r.baleUsername.trim(),
-        mobileEncrypted = encryptor.encrypt(r.mobile),
-        landlineEncrypted = encryptor.encrypt(r.landline),
-        primaryAddressEncrypted = if (r.primaryAddress.hasAnyPart()) {
+    private fun encryptCustomer(r: CustomerRecord, existing: CustomerEntity?): CustomerEntity {
+        val mobileEnc = if (r.mobileUnreadable && r.mobile.isBlank() && existing != null) {
+            existing.mobileEncrypted
+        } else {
+            encryptor.encrypt(r.mobile)
+        }
+        val landlineEnc = if (r.landlineUnreadable && r.landline.isBlank() && existing != null) {
+            existing.landlineEncrypted
+        } else {
+            encryptor.encrypt(r.landline)
+        }
+        val primaryAddressEnc = if (r.primaryAddressUnreadable && !r.primaryAddress.hasAnyPart() && existing != null) {
+            existing.primaryAddressEncrypted
+        } else if (r.primaryAddress.hasAnyPart()) {
             encryptor.encrypt(r.primaryAddress.toJson().toString())
-        } else "",
-        savedAddressesEncrypted = if (r.savedAddresses.isNotEmpty()) {
+        } else {
+            ""
+        }
+        val savedAddressesEnc = if (r.savedAddressesUnreadable && r.savedAddresses.isEmpty() && existing != null) {
+            existing.savedAddressesEncrypted
+        } else if (r.savedAddresses.isNotEmpty()) {
             encryptor.encrypt(ShippingAddress.listToJson(r.savedAddresses))
-        } else "",
-        birthDateJalali = r.birthDateJalali.trim(),
-        leatherPreference = r.leatherPreference.trim(),
-        createdAtEpochMs = r.createdAtEpochMs,
-        updatedAtEpochMs = r.updatedAtEpochMs
-    )
+        } else {
+            ""
+        }
+        return CustomerEntity(
+            chatId = r.chatId,
+            customerCode = r.customerCode,
+            fullName = r.fullName.trim(),
+            baleUsername = r.baleUsername.trim(),
+            mobileEncrypted = mobileEnc,
+            landlineEncrypted = landlineEnc,
+            primaryAddressEncrypted = primaryAddressEnc,
+            savedAddressesEncrypted = savedAddressesEnc,
+            birthDateJalali = r.birthDateJalali.trim(),
+            leatherPreference = r.leatherPreference.trim(),
+            createdAtEpochMs = r.createdAtEpochMs,
+            updatedAtEpochMs = r.updatedAtEpochMs
+        )
+    }
 
-    private fun decryptCustomer(e: CustomerEntity): CustomerRecord = CustomerRecord(
-        chatId = e.chatId,
-        customerCode = e.customerCode,
-        fullName = e.fullName,
-        baleUsername = e.baleUsername,
-        mobile = encryptor.decrypt(e.mobileEncrypted),
-        landline = encryptor.decrypt(e.landlineEncrypted),
-        primaryAddress = ShippingAddress.fromJson(encryptor.decrypt(e.primaryAddressEncrypted)),
-        savedAddresses = ShippingAddress.listFromJson(encryptor.decrypt(e.savedAddressesEncrypted)),
-        birthDateJalali = e.birthDateJalali,
-        leatherPreference = e.leatherPreference,
-        createdAtEpochMs = e.createdAtEpochMs,
-        updatedAtEpochMs = e.updatedAtEpochMs
-    )
+    private fun decryptCustomer(e: CustomerEntity): CustomerRecord {
+        val mobileRes = encryptor.decrypt(e.mobileEncrypted)
+        val landlineRes = encryptor.decrypt(e.landlineEncrypted)
+        val primaryAddrRes = encryptor.decrypt(e.primaryAddressEncrypted)
+        val savedAddrRes = encryptor.decrypt(e.savedAddressesEncrypted)
+        return CustomerRecord(
+            chatId = e.chatId,
+            customerCode = e.customerCode,
+            fullName = e.fullName,
+            baleUsername = e.baleUsername,
+            mobile = mobileRes.valueOrEmpty(),
+            mobileUnreadable = mobileRes is PiiDecryptResult.Unreadable,
+            landline = landlineRes.valueOrEmpty(),
+            landlineUnreadable = landlineRes is PiiDecryptResult.Unreadable,
+            primaryAddress = if (primaryAddrRes is PiiDecryptResult.Success) {
+                ShippingAddress.fromJson(primaryAddrRes.value)
+            } else {
+                ShippingAddress()
+            },
+            primaryAddressUnreadable = primaryAddrRes is PiiDecryptResult.Unreadable,
+            savedAddresses = if (savedAddrRes is PiiDecryptResult.Success) {
+                ShippingAddress.listFromJson(savedAddrRes.value)
+            } else {
+                emptyList()
+            },
+            savedAddressesUnreadable = savedAddrRes is PiiDecryptResult.Unreadable,
+            birthDateJalali = e.birthDateJalali,
+            leatherPreference = e.leatherPreference,
+            createdAtEpochMs = e.createdAtEpochMs,
+            updatedAtEpochMs = e.updatedAtEpochMs
+        )
+    }
 
     private fun encryptOrder(r: OrderRecord): OrderEntity = OrderEntity(
         id = r.id,
@@ -387,29 +528,41 @@ class CustomerOrderStore(
         updatedAtEpochMs = r.updatedAtEpochMs
     )
 
-    private fun decryptOrder(e: OrderEntity): OrderRecord = OrderRecord(
-        id = e.id,
-        orderCode = e.orderCode,
-        chatId = e.chatId,
-        customerCode = e.customerCode,
-        customerName = e.customerName,
-        mobile = encryptor.decrypt(e.mobileEncrypted),
-        landline = encryptor.decrypt(e.landlineEncrypted),
-        shippingAddress = ShippingAddress.fromJson(encryptor.decrypt(e.shippingAddressEncrypted)),
-        productId = e.productId,
-        productTitle = e.productTitle,
-        selectedColor = e.selectedColor,
-        selectedSize = e.selectedSize,
-        quantity = e.quantity,
-        unitPriceToman = e.unitPriceToman,
-        totalPriceToman = e.totalPriceToman,
-        paymentGateway = e.paymentGateway,
-        trackingCode = e.trackingCode,
-        status = e.status,
-        deliveryNote = e.deliveryNote,
-        createdAtEpochMs = e.createdAtEpochMs,
-        updatedAtEpochMs = e.updatedAtEpochMs
-    )
+    private fun decryptOrder(e: OrderEntity): OrderRecord {
+        val mobileRes = encryptor.decrypt(e.mobileEncrypted)
+        val landlineRes = encryptor.decrypt(e.landlineEncrypted)
+        val shippingRes = encryptor.decrypt(e.shippingAddressEncrypted)
+        return OrderRecord(
+            id = e.id,
+            orderCode = e.orderCode,
+            chatId = e.chatId,
+            customerCode = e.customerCode,
+            customerName = e.customerName,
+            mobile = mobileRes.valueOrEmpty(),
+            mobileUnreadable = mobileRes is PiiDecryptResult.Unreadable,
+            landline = landlineRes.valueOrEmpty(),
+            landlineUnreadable = landlineRes is PiiDecryptResult.Unreadable,
+            shippingAddress = if (shippingRes is PiiDecryptResult.Success) {
+                ShippingAddress.fromJson(shippingRes.value)
+            } else {
+                ShippingAddress()
+            },
+            shippingAddressUnreadable = shippingRes is PiiDecryptResult.Unreadable,
+            productId = e.productId,
+            productTitle = e.productTitle,
+            selectedColor = e.selectedColor,
+            selectedSize = e.selectedSize,
+            quantity = e.quantity,
+            unitPriceToman = e.unitPriceToman,
+            totalPriceToman = e.totalPriceToman,
+            paymentGateway = e.paymentGateway,
+            trackingCode = e.trackingCode,
+            status = e.status,
+            deliveryNote = e.deliveryNote,
+            createdAtEpochMs = e.createdAtEpochMs,
+            updatedAtEpochMs = e.updatedAtEpochMs
+        )
+    }
 
     companion object {
         private const val CODE_PREFIX = "EC-"

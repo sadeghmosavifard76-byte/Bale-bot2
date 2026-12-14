@@ -46,6 +46,7 @@ import com.example.data.local.database.entities.OrderEntity
 import com.example.data.local.database.entities.PaymentLinkEntity
 import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.local.database.entities.SavedChatEntity
+import com.example.data.remote.BaleFileReference
 
 @Database(
     entities = [
@@ -70,7 +71,7 @@ import com.example.data.local.database.entities.SavedChatEntity
         KnowledgeFolderEntity::class,
         KnowledgeItemEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class CharmYarDatabase : RoomDatabase() {
@@ -685,6 +686,84 @@ abstract class CharmYarDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless security migration from v9 to v10:
+         * - Scans `bot_messages` (`photoDownloadUrl`, `voiceDownloadUrl`) and strips any full Bale URL
+         *   containing `/bot<token>/` down to ONLY its token-free relative `file_path`.
+         * - Defensively cleans `financial_events.receiptPhotoUrl`, `leather_products.imageUrl`, and
+         *   `auto_reply_rules.photoUrl` with the exact same lossless logic.
+         * - Preserves all rows, all non-Bale URLs, local `file://`/`content://` URIs, and all metadata.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                sanitizeBotMessagesTable(db)
+                sanitizeSingleMediaColumn(db, table = "financial_events", idColumn = "id", urlColumn = "receiptPhotoUrl")
+                sanitizeSingleMediaColumn(db, table = "leather_products", idColumn = "id", urlColumn = "imageUrl")
+                sanitizeSingleMediaColumn(db, table = "auto_reply_rules", idColumn = "id", urlColumn = "photoUrl")
+            }
+
+            private fun tableExists(db: SupportSQLiteDatabase, tableName: String): Boolean {
+                return db.query(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    arrayOf(tableName)
+                ).use { it.moveToFirst() }
+            }
+
+            private fun sanitizeBotMessagesTable(db: SupportSQLiteDatabase) {
+                if (!tableExists(db, "bot_messages")) return
+                val updates = mutableListOf<Triple<String, String?, String?>>()
+                db.query(
+                    "SELECT `messageKey`, `photoDownloadUrl`, `voiceDownloadUrl` FROM `bot_messages` " +
+                        "WHERE `photoDownloadUrl` IS NOT NULL OR `voiceDownloadUrl` IS NOT NULL"
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val key = cursor.getString(0) ?: continue
+                        val rawPhoto = if (cursor.isNull(1)) null else cursor.getString(1)
+                        val rawVoice = if (cursor.isNull(2)) null else cursor.getString(2)
+                        val cleanPhoto = BaleFileReference.stripTokenToFilePath(rawPhoto)
+                        val cleanVoice = BaleFileReference.stripTokenToFilePath(rawVoice)
+                        if (cleanPhoto != rawPhoto || cleanVoice != rawVoice) {
+                            updates.add(Triple(key, cleanPhoto, cleanVoice))
+                        }
+                    }
+                }
+                for ((key, cleanPhoto, cleanVoice) in updates) {
+                    db.execSQL(
+                        "UPDATE `bot_messages` SET `photoDownloadUrl` = ?, `voiceDownloadUrl` = ? WHERE `messageKey` = ?",
+                        arrayOf<Any?>(cleanPhoto, cleanVoice, key)
+                    )
+                }
+            }
+
+            private fun sanitizeSingleMediaColumn(
+                db: SupportSQLiteDatabase,
+                table: String,
+                idColumn: String,
+                urlColumn: String
+            ) {
+                if (!tableExists(db, table)) return
+                val updates = mutableListOf<Pair<String, String?>>()
+                db.query(
+                    "SELECT `$idColumn`, `$urlColumn` FROM `$table` WHERE `$urlColumn` IS NOT NULL"
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(0) ?: continue
+                        val rawUrl = if (cursor.isNull(1)) null else cursor.getString(1)
+                        val cleanUrl = BaleFileReference.stripTokenToFilePath(rawUrl)
+                        if (cleanUrl != rawUrl) {
+                            updates.add(id to cleanUrl)
+                        }
+                    }
+                }
+                for ((id, cleanUrl) in updates) {
+                    db.execSQL(
+                        "UPDATE `$table` SET `$urlColumn` = ? WHERE `$idColumn` = ?",
+                        arrayOf<Any?>(cleanUrl, id)
+                    )
+                }
+            }
+        }
+
         @Volatile
         private var instance: CharmYarDatabase? = null
 
@@ -703,7 +782,8 @@ abstract class CharmYarDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .build()
                     .also { instance = it }

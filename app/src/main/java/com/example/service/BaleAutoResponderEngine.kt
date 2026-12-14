@@ -43,6 +43,8 @@ import com.example.data.local.FinanceCrmFollowUpStore
 import com.example.data.local.KnowledgeBaseStore
 import com.example.data.local.database.entities.CrmCustomerMetaEntity
 import com.example.data.local.database.entities.FinancialEventEntity
+import com.example.data.remote.PersistentKeyboardCommand
+import com.example.data.remote.PersistentKeyboardCommandMatcher
 import com.example.data.repository.ShopDataSource
 import com.example.finance.PaymentExecutionMode
 import com.example.finance.PaymentGatewayCatalog
@@ -79,140 +81,54 @@ class BaleAutoResponderEngine(
     private val customerOrderStore: CustomerOrderStore? = null,
     private val financeCrmFollowUpStore: FinanceCrmFollowUpStore? = null,
     private val followUpEngine: FollowUpEngine? = null,
-    private val knowledgeBaseStore: KnowledgeBaseStore? = null
+    private val knowledgeBaseStore: KnowledgeBaseStore? = null,
+    private val onReceiptSubmitted: (FinancialEventEntity) -> Unit = { event ->
+        appContext?.let { ManagerReceiptNotifier.notifyReceiptSubmitted(it, event) }
+    }
 ) {
-    private data class VoiceDeliveryResult(
-        val sentFilePath: String? = null,
-        val errorNote: String? = null,
-        val retryScript: String? = null
+    private val voiceDispatcher = BaleVoiceReplyDispatcher(
+        baleService = baleService,
+        aiRepository = aiRepository,
+        crmStore = crmStore,
+        voiceAudioHelper = voiceAudioHelper,
+        chatVoicePreferenceStore = chatVoicePreferenceStore,
+        onVoiceLog = onVoiceLog
     )
 
-    private fun logVoiceDispatch(
-        provider: String,
-        model: String,
-        voiceName: String,
-        format: String,
-        success: Boolean,
-        detailFa: String
-    ) {
-        val safeDetail = SecretMasker.sanitizeText(detailFa)
-        if (success) {
-            Log.i("VoiceDispatch", "provider=$provider | model=$model | voiceName=$voiceName | format=$format | status=OK | $safeDetail")
-        } else {
-            Log.w("VoiceDispatch", "provider=$provider | model=$model | voiceName=$voiceName | format=$format | status=ERROR | $safeDetail")
-        }
-        onVoiceLog(
-            VoiceDispatchLogEntry(
-                provider = provider,
-                model = model,
-                voiceName = voiceName,
-                format = format,
-                success = success,
-                detailFa = safeDetail
-            )
-        )
-    }
-
-    private val voiceReplyLock = Any()
-    private val recentVoiceReplies = object : LinkedHashMap<String, String>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 60
-    }
-    private val synthesizedVoiceCache = object : LinkedHashMap<String, VoiceSynthesisFileResult>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VoiceSynthesisFileResult>?): Boolean = size > 60
-    }
-    private val cachedVoiceByReplyKey = object : LinkedHashMap<String, VoiceSynthesisFileResult>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VoiceSynthesisFileResult>?): Boolean = size > 60
-    }
-    private val dispatchedReplyKeys = object : LinkedHashMap<String, Boolean>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 120
-    }
-
-    private fun buildVoiceCacheKey(text: String, ttsCfg: TtsConfig): String {
-        val normalized = PersianTtsTextNormalizer.normalizeForTts(text)
-        return "${ttsCfg.provider.name}|${ttsCfg.effectiveModel()}|${ttsCfg.effectiveVoiceName()}|${ttsCfg.speed}|$normalized"
-    }
-
-    private fun lookupCachedVoice(cacheKey: String, replyKey: String? = null): VoiceSynthesisFileResult? =
-        synchronized(voiceReplyLock) {
-            val byReply = replyKey?.let { cachedVoiceByReplyKey[it] }
-                ?.takeIf { it.file.exists() && it.file.length() > 128L }
-            if (byReply != null) return@synchronized byReply
-            synthesizedVoiceCache[cacheKey]?.takeIf { it.file.exists() && it.file.length() > 128L }
-        }
-
-    private fun cacheVoiceResult(cacheKey: String, replyKey: String?, result: VoiceSynthesisFileResult) {
-        synchronized(voiceReplyLock) {
-            synthesizedVoiceCache[cacheKey] = result
-            if (!replyKey.isNullOrBlank()) {
-                cachedVoiceByReplyKey[replyKey] = result
-            }
-        }
-    }
+    private val paymentOrderDispatcher = BalePaymentOrderDispatcher(
+        baleService = baleService,
+        crmStore = crmStore,
+        chatVoicePreferenceStore = chatVoicePreferenceStore,
+        voiceDispatcher = voiceDispatcher,
+        customerOrderStore = customerOrderStore,
+        financeCrmFollowUpStore = financeCrmFollowUpStore
+    )
 
     private fun isReplyVoiceAlreadyDispatched(chatId: String, replyKey: String): Boolean =
-        synchronized(voiceReplyLock) {
-            dispatchedReplyKeys["${chatId.trim()}|$replyKey"] == true
-        }
+        voiceDispatcher.isReplyVoiceAlreadyDispatched(chatId, replyKey)
 
-    private fun markReplyVoiceDispatched(chatId: String, replyKey: String?) {
-        if (replyKey.isNullOrBlank()) return
-        synchronized(voiceReplyLock) {
-            dispatchedReplyKeys["${chatId.trim()}|$replyKey"] = true
-        }
-    }
-
-    private fun rememberVoiceScript(chatId: String, text: String): String {
-        val clean = text.trim()
-        val suffix = (System.currentTimeMillis() and 0xFFFFFFL).toString(36)
-        val chatHash = (chatId.hashCode() and 0xFFFF).toString(36)
-        val key = "${chatHash}_$suffix".take(18)
-        if (clean.isNotBlank()) {
-            synchronized(voiceReplyLock) {
-                recentVoiceReplies[key] = clean
-            }
-        }
-        return key
-    }
+    private fun rememberVoiceScript(chatId: String, text: String): String =
+        voiceDispatcher.rememberVoiceScript(chatId, text)
 
     private fun lookupVoiceScript(replyKey: String): String? =
-        synchronized(voiceReplyLock) { recentVoiceReplies[replyKey] }
+        voiceDispatcher.lookupVoiceScript(replyKey)
 
     private suspend fun sendVoiceToggleConfirmation(
         token: String,
         chatId: String,
         senderName: String,
         senderUsername: String,
-        newVoiceEnabled: Boolean
-    ): Result<Long> {
-        val confirmText = if (newVoiceEnabled) {
-            "🔊 ارسال پیام صوتی برای شما فعال شد. از این پس پاسخ‌ها به‌صورت متن همراه با پیام صوتی ارسال می‌شوند."
-        } else {
-            "🔇 ارسال پیام صوتی برای شما لغو شد. از این پس پاسخ‌ها فقط به‌صورت متنی ارسال می‌شوند."
-        }
-        val res = baleService.sendMessage(
-            token = token,
-            chatId = chatId,
-            text = confirmText,
-            replyMarkup = BaleInlineKeyboards.voiceToggleReplyKeyboard(newVoiceEnabled),
-            bypassDedupe = true
-        )
-        if (res.isSuccess) {
-            crmStore.appendOutgoing(
-                chatId = chatId,
-                customerName = senderName,
-                customerUsername = senderUsername,
-                text = confirmText,
-                replySource = "AUTO_RULE"
-            )
-        }
-        return res
-    }
+        newVoiceEnabled: Boolean,
+        settings: BotSettings = BotSettings()
+    ): Result<Long> = voiceDispatcher.sendVoiceToggleConfirmation(
+        token = token,
+        chatId = chatId,
+        senderName = senderName,
+        senderUsername = senderUsername,
+        newVoiceEnabled = newVoiceEnabled,
+        settings = settings
+    )
 
-    /**
-     * Synthesizes (reusing cached file when available) and sends EXACTLY ONE voice reply
-     * with the persistent bottom ReplyKeyboard toggle button.
-     * Enforces Stage 3 strict no-fallback rule: on TTS error, returns errorNote without falling back to device TTS.
-     */
     private suspend fun deliverSingleVoiceReply(
         token: String,
         chatId: String,
@@ -222,95 +138,22 @@ class BaleAutoResponderEngine(
         voiceEnabled: Boolean,
         replyKey: String? = null,
         contextLabelFa: String = "ویس خودکار"
-    ): VoiceDeliveryResult {
-        if (!voiceEnabled || voiceScript.isBlank()) return VoiceDeliveryResult()
+    ): VoiceDeliveryResult = voiceDispatcher.deliverSingleVoiceReply(
+        token = token,
+        chatId = chatId,
+        voiceScript = voiceScript,
+        settings = settings,
+        caption = caption,
+        voiceEnabled = voiceEnabled,
+        replyKey = replyKey,
+        contextLabelFa = contextLabelFa
+    )
 
-        val aiConfig = com.example.ai.AiRequestConfig.fromSettings(settings)
-        val ttsCfg = TtsConfig.fromSettings(settings)
-        val cacheKey = buildVoiceCacheKey(voiceScript, ttsCfg)
-        val cached = lookupCachedVoice(cacheKey, replyKey)
+    private fun buildGatewayVoiceSummary(gateway: GatewayType, shopName: String): String =
+        voiceDispatcher.buildGatewayVoiceSummary(gateway, shopName)
 
-        val synthFile: VoiceSynthesisFileResult = if (cached != null) {
-            cached
-        } else {
-            val synthRes = voiceAudioHelper.synthesizePersianSpeechToFile(
-                text = voiceScript,
-                cloudSynthesizer = { cleanText ->
-                    aiRepository.synthesizePersianSpeech(cleanText, aiConfig)
-                },
-                allowDeviceTtsFallback = false
-            )
-            val created = synthRes.getOrNull()
-            if (created == null) {
-                val ttsErr = SecretMasker.safeMessage(synthRes.exceptionOrNull(), "خطا در تبدیل متن به ویس")
-                logVoiceDispatch(
-                    provider = ttsCfg.provider.name,
-                    model = ttsCfg.effectiveModel(),
-                    voiceName = ttsCfg.effectiveVoiceName(),
-                    format = "none",
-                    success = false,
-                    detailFa = "تولید صوت ناموفق بود (فقط متن ارسال شد): $ttsErr"
-                )
-                return VoiceDeliveryResult(
-                    sentFilePath = null,
-                    errorNote = ttsErr,
-                    retryScript = if (settings.ttsAllowFallback) voiceScript else null
-                )
-            }
-            cacheVoiceResult(cacheKey, replyKey, created)
-            created
-        }
-
-        val voiceRes = baleService.sendVoiceFile(
-            token = token,
-            chatId = chatId,
-            audioFile = synthFile.file,
-            caption = caption,
-            replyMarkup = BaleInlineKeyboards.voiceToggleReplyKeyboard(true)
-        )
-        return if (voiceRes.isSuccess) {
-            markReplyVoiceDispatched(chatId, replyKey)
-            val cacheNote = if (cached != null) "از کش، " else ""
-            logVoiceDispatch(
-                provider = synthFile.provider.name,
-                model = synthFile.model,
-                voiceName = synthFile.voiceName,
-                format = synthFile.format,
-                success = true,
-                detailFa = "ارسال موفق $contextLabelFa ($cacheNote${synthFile.chunkCount} بخش)"
-            )
-            VoiceDeliveryResult(sentFilePath = synthFile.file.absolutePath)
-        } else {
-            val sendErr = SecretMasker.safeMessage(voiceRes.exceptionOrNull(), "خطا در ارسال ویس")
-            logVoiceDispatch(
-                provider = synthFile.provider.name,
-                model = synthFile.model,
-                voiceName = synthFile.voiceName,
-                format = synthFile.format,
-                success = false,
-                detailFa = "خطا در ارسال فایل ویس به بله: $sendErr"
-            )
-            VoiceDeliveryResult(
-                sentFilePath = null,
-                errorNote = sendErr,
-                retryScript = voiceScript
-            )
-        }
-    }
-
-    private fun buildGatewayVoiceSummary(gateway: GatewayType, shopName: String): String = when (gateway) {
-        GatewayType.CARD_TO_CARD ->
-            "اطلاعات کارت‌به‌کارت فروشگاه $shopName در پیام بالا ارسال شد. لطفاً پس از واریز، عکس رسید را همین‌جا بفرستید تا سفارشتان ثبت شود."
-        GatewayType.BALE_WALLET ->
-            "اطلاعات پرداخت با کیف پول بله برای فروشگاه $shopName در پیام بالا ارسال شد. برای تکمیل سفارش روی دکمه پرداخت بزنید."
-        else ->
-            "لینک پرداخت ${gateway.faLabel} فروشگاه $shopName در پیام بالا ارسال شد. برای تکمیل خرید روی دکمه پرداخت بزنید."
-    }
-
-    private fun isVoicePlaceholderText(raw: String): Boolean {
-        val trimmed = raw.trim()
-        return trimmed.isEmpty() || trimmed.startsWith("[پیام صوتی مشتری")
-    }
+    private fun isVoicePlaceholderText(raw: String): Boolean =
+        voiceDispatcher.isVoicePlaceholderText(raw)
 
     suspend fun handleCallbackQuery(
         callback: BaleCallbackQuery,
@@ -413,6 +256,9 @@ class BaleAutoResponderEngine(
             is BaleCallbackAction.NeedsAnswer -> "انتخاب شما ثبت شد" to false
             is BaleCallbackAction.NeedsOther -> "لطفاً نظر خود را بنویسید یا ویس بفرستید" to false
             BaleCallbackAction.NeedsBestsellers -> "مدل‌های پرفروش ارسال شد" to false
+            is BaleCallbackAction.PayOrder -> "در حال باز کردن درگاه‌های پرداخت…" to false
+            is BaleCallbackAction.PaidSendReceipt -> "حالت ارسال رسید فعال شد؛ لطفاً عکس رسید را بفرستید" to false
+            is BaleCallbackAction.CancelReceipt -> "ارسال رسید لغو شد" to false
         }
 
         // Always acknowledge the callback query FIRST and ONLY ONCE per callback.
@@ -434,7 +280,8 @@ class BaleAutoResponderEngine(
                     chatId = callback.chatId,
                     senderName = callback.senderName,
                     senderUsername = callback.senderUsername,
-                    newVoiceEnabled = newState
+                    newVoiceEnabled = newState,
+                    settings = settings
                 ).isSuccess
             }
             BaleCallbackAction.OpenMainMenu -> {
@@ -615,10 +462,40 @@ class BaleAutoResponderEngine(
                             trackingCode = "pay",
                             paymentLinks = paymentLinks
                         ),
-                        voiceEnabled
+                        voiceEnabled,
+                        settings.persistentKeyboardConfig()
                     ),
                     menuTag = "PAYMENT_MENU",
                     editMessageId = callbackMessageId
+                ).isSuccess
+            }
+            is BaleCallbackAction.PayOrder -> {
+                val orders = runCatching { customerOrderStore?.getOrdersForChat(callback.chatId).orEmpty() }.getOrDefault(emptyList())
+                val targetOrder = orders.firstOrNull {
+                    it.orderCode.equals(action.orderCode, ignoreCase = true) ||
+                        it.orderCode.replace("-", "").equals(action.orderCode.replace("-", ""), ignoreCase = true)
+                } ?: PersistentKeyboardCommandHelper.findOpenUnpaidOrder(orders)
+                val prod = targetOrder?.productId?.takeIf { it.isNotBlank() }?.let { pid ->
+                    products.firstOrNull { it.id == pid }
+                }
+                val orderLabel = targetOrder?.let {
+                    "سفارش ${it.orderCode} (${it.productTitle.ifBlank { "محصول چرمی" }}) به مبلغ ${formatToman(it.totalPriceToman)}"
+                } ?: "سفارش ${action.orderCode}"
+                baleService.sendMessage(
+                    token = token,
+                    chatId = callback.chatId,
+                    text = "💳 روش پرداخت برای $orderLabel را انتخاب کنید:",
+                    replyMarkup = BaleInlineKeyboards.appendVoiceToggleButton(
+                        BaleInlineKeyboards.multiGatewayPaymentKeyboard(
+                            settings = settings,
+                            trackingCode = targetOrder?.orderCode ?: action.orderCode,
+                            directGatewayUrl = prod?.paymentUrl,
+                            paymentLinks = paymentLinks
+                        ),
+                        voiceEnabled,
+                        settings.persistentKeyboardConfig()
+                    ),
+                    menuTag = "PAYMENT_MENU"
                 ).isSuccess
             }
             is BaleCallbackAction.SelectGateway -> {
@@ -662,7 +539,18 @@ class BaleAutoResponderEngine(
                         buttonUrl = url
                     )
                 }
-                val finalPayMarkup = BaleInlineKeyboards.attachVoiceToggleMarkup(basePayBtn, voiceEnabled)
+                val orderCodeForReceipt = action.trackingCode.trim().ifBlank {
+                    runCatching { customerOrderStore?.getLatestOrderForChat(callback.chatId)?.orderCode }.getOrNull().orEmpty()
+                }.ifBlank { "order" }
+                val payWithReceiptBtns = BaleInlineKeyboards.appendReceiptActionButtons(
+                    existingMarkup = basePayBtn,
+                    orderCode = orderCodeForReceipt
+                )
+                val finalPayMarkup = BaleInlineKeyboards.attachVoiceToggleMarkup(
+                    payWithReceiptBtns,
+                    voiceEnabled,
+                    settings.persistentKeyboardConfig()
+                )
                 val sent = baleService.sendMessage(
                     token = token,
                     chatId = callback.chatId,
@@ -841,6 +729,71 @@ class BaleAutoResponderEngine(
                     products = products,
                     voiceEnabled = voiceEnabled
                 )
+            }
+            is BaleCallbackAction.PaidSendReceipt -> {
+                val latestOrder = runCatching {
+                    val orders = customerOrderStore?.getOrdersForChat(callback.chatId).orEmpty()
+                    orders.firstOrNull {
+                        it.orderCode.equals(action.orderCode, ignoreCase = true) ||
+                            it.orderCode.replace("-", "").equals(action.orderCode.replace("-", ""), ignoreCase = true)
+                    } ?: PersistentKeyboardCommandHelper.findOpenUnpaidOrder(orders)
+                }.getOrNull()
+                val resolvedOrderCode = latestOrder?.orderCode?.takeIf { it.isNotBlank() }
+                    ?: action.orderCode.takeIf { it.isNotBlank() && !it.equals("order", ignoreCase = true) }
+                    ?: "order"
+                chatOrderStateStore.enterAwaitingReceipt(
+                    chatId = callback.chatId,
+                    orderCode = resolvedOrderCode,
+                    gatewayLabel = latestOrder?.paymentGateway.orEmpty()
+                )
+                val orderHint = if (resolvedOrderCode != "order") " برای سفارش $resolvedOrderCode" else ""
+                val promptText = "📸 لطفاً تصویر رسید واریز خود را$orderHint همین‌جا ارسال بفرمایید.\nبه‌محض دریافت عکس رسید، برای بررسی و تأیید به بخش مالی ارسال می‌شود."
+                val cancelMarkup = BaleInlineKeyboards.attachVoiceToggleMarkup(
+                    BaleInlineKeyboards.cancelReceiptOnlyKeyboard(resolvedOrderCode),
+                    voiceEnabled,
+                    settings.persistentKeyboardConfig()
+                )
+                val sent = baleService.sendMessage(
+                    token = token,
+                    chatId = callback.chatId,
+                    text = promptText,
+                    replyMarkup = cancelMarkup,
+                    bypassDedupe = true
+                )
+                if (sent.isSuccess) {
+                    crmStore.appendOutgoing(
+                        chatId = callback.chatId,
+                        customerName = callback.senderName,
+                        customerUsername = callback.senderUsername,
+                        text = promptText,
+                        replySource = "AUTO_RULE"
+                    )
+                }
+                sent.isSuccess
+            }
+            is BaleCallbackAction.CancelReceipt -> {
+                chatOrderStateStore.clearAwaitingReceipt(
+                    chatId = callback.chatId,
+                    nextStage = com.example.data.local.database.entities.ChatOrderStateEntity.STAGE_PAYMENT_READY
+                )
+                val cancelText = "❌ ارسال رسید لغو شد. هر زمان مایل بودید می‌توانید دوباره از بخش پرداخت اقدام کنید یا سؤال خود را بپرسید."
+                val sent = baleService.sendMessage(
+                    token = token,
+                    chatId = callback.chatId,
+                    text = cancelText,
+                    replyMarkup = BaleInlineKeyboards.voiceToggleReplyKeyboard(voiceEnabled, settings.persistentKeyboardConfig()),
+                    bypassDedupe = true
+                )
+                if (sent.isSuccess) {
+                    crmStore.appendOutgoing(
+                        chatId = callback.chatId,
+                        customerName = callback.senderName,
+                        customerUsername = callback.senderUsername,
+                        text = cancelText,
+                        replySource = "AUTO_RULE"
+                    )
+                }
+                sent.isSuccess
             }
         }
     }
@@ -1043,16 +996,16 @@ class BaleAutoResponderEngine(
         }.getOrNull()
         runCatching { followUpEngine?.stopOnCustomerReply(incoming.chatId) }
 
-        // Stage 8: Detect bank transfer receipt photo submission and log RECEIPT_SUBMITTED for Finance review & approval
-        if (!incoming.photoFileId.isNullOrBlank()) {
-            val crmMeta = runCatching { financeCrmFollowUpStore?.getCrmMeta(incoming.chatId) }.getOrNull()
-            val textNorm = incoming.text.lowercase()
-            val looksLikeReceipt = crmMeta?.funnelStage == CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT ||
-                listOf("رسید", "فیش", "واریز", "پرداخت کردم", "کارت به کارت", "کارت‌به‌کارت", "تراکنش", "شماره پیگیری", "انتقال دادم")
-                    .any { it in textNorm }
-            if (looksLikeReceipt) {
-                val localReceiptUri = runCatching {
-                    val dl = baleService.downloadFileBytes(token, incoming.photoFileId)
+        // Deterministic receipt capture: ONLY when this chat explicitly entered AWAITING_RECEIPT
+        // via the «✅ واریز کردم، ارسال رسید» button (stored in ChatOrderState). Never relies on keywords,
+        // never forwarded to AI, and never lost in CRM.
+        val initialOrderState = chatOrderStateStore.getState(incoming.chatId)
+        val hasIncomingPhoto = !incoming.photoFileId.isNullOrBlank() || !incoming.photoDownloadUrl.isNullOrBlank()
+        if (initialOrderState.isAwaitingReceipt() && hasIncomingPhoto) {
+            val localReceiptUri = runCatching {
+                val photoId = incoming.photoFileId
+                if (!photoId.isNullOrBlank()) {
+                    val dl = baleService.downloadFileBytes(token, photoId)
                     if (dl is BaleApiResult.Success && dl.data.isNotEmpty()) {
                         val saved = voiceAudioHelper.saveDownloadedMedia(
                             prefix = "rcpt_${incoming.chatId.take(10)}",
@@ -1061,86 +1014,122 @@ class BaleAutoResponderEngine(
                         )
                         saved?.let { Uri.fromFile(it).toString() }
                     } else null
-                }.getOrNull() ?: incoming.photoDownloadUrl
+                } else null
+            }.getOrNull() ?: com.example.data.remote.BaleFileReference.stripTokenToFilePath(incoming.photoDownloadUrl)
 
-                val latestOrder = runCatching { customerOrderStore?.getLatestOrderForChat(incoming.chatId) }.getOrNull()
-                val recorded = runCatching {
-                    financeCrmFollowUpStore?.recordFinancialEvent(
-                        chatId = incoming.chatId,
-                        customerCode = customerRecord?.customerCode.orEmpty(),
-                        customerName = customerRecord?.fullName?.ifBlank { incoming.senderName } ?: incoming.senderName,
-                        orderCode = latestOrder?.orderCode.orEmpty(),
-                        productTitle = latestOrder?.productTitle.orEmpty(),
-                        amountToman = latestOrder?.totalPriceToman ?: 0L,
-                        gatewayType = "کارت‌به‌کارت / رسید بانکی",
-                        eventType = FinancialEventEntity.EVENT_RECEIPT_SUBMITTED,
-                        financeStatus = FinancialEventEntity.STATUS_NEEDS_FOLLOW_UP,
-                        receiptPhotoUrl = localReceiptUri,
-                        receiptFileId = incoming.photoFileId,
-                        receiptApproved = false,
-                        note = incoming.text.ifBlank { "تصویر رسید واریز ارسال شد" }
+            val pendingCode = initialOrderState.pendingReceiptOrderCode()
+            val chatOrders = runCatching { customerOrderStore?.getOrdersForChat(incoming.chatId).orEmpty() }
+                .getOrDefault(emptyList())
+            val linkedOrder = chatOrders.firstOrNull { ord ->
+                pendingCode.isNotBlank() && (
+                    ord.orderCode.equals(pendingCode, ignoreCase = true) ||
+                        ord.orderCode.replace("-", "").equals(pendingCode.replace("-", ""), ignoreCase = true)
                     )
-                }.getOrNull()
+            } ?: PersistentKeyboardCommandHelper.findOpenUnpaidOrder(chatOrders)
+                ?: chatOrders.firstOrNull()
 
-                val codeLine = customerRecord?.customerCode?.takeIf { it.isNotBlank() }?.let { "\n🔖 کد مشتری: $it" }.orEmpty()
-                val trackLine = recorded?.trackingCode?.takeIf { it.isNotBlank() }?.let { "\n🧾 کد ثبت رسید: $it" }.orEmpty()
-                val ackText = "✅ تصویر رسید شما با موفقیت دریافت و در بخش مالی فروشگاه ${settings.shopName} ثبت شد.$codeLine$trackLine\nهمکاران ما به‌زودی واریزی را بررسی و تأییدیه نهایی ارسال را برای شما می‌فرستند 🌿"
-                val voiceEnabled = chatVoicePreferenceStore.isVoiceEnabled(incoming.chatId)
-                val ackRes = baleService.sendMessage(
-                    token = token,
+            val resolvedOrderCode = linkedOrder?.orderCode?.takeIf { it.isNotBlank() }
+                ?: pendingCode.takeIf { it.isNotBlank() && !it.equals("order", ignoreCase = true) }
+                ?: ""
+            val resolvedProductTitle = linkedOrder?.productTitle?.takeIf { it.isNotBlank() }
+                ?: initialOrderState.selectedProductTitle
+            val resolvedAmount = linkedOrder?.totalPriceToman?.takeIf { it > 0L }
+                ?: initialOrderState.budgetToman
+            val resolvedGateway = linkedOrder?.paymentGateway?.takeIf { it.isNotBlank() }
+                ?: initialOrderState.paymentGateway.ifBlank { "کارت‌به‌کارت / درگاه پرداخت" }
+            val resolvedCustomerCode = customerRecord?.customerCode.orEmpty()
+                .ifBlank { linkedOrder?.customerCode.orEmpty() }
+            val resolvedCustomerName = customerRecord?.fullName?.ifBlank { incoming.senderName }
+                ?: linkedOrder?.customerName?.ifBlank { incoming.senderName }
+                ?: incoming.senderName
+
+            val recorded = runCatching {
+                financeCrmFollowUpStore?.recordFinancialEvent(
                     chatId = incoming.chatId,
-                    text = ackText,
-                    replyMarkup = BaleInlineKeyboards.voiceToggleReplyKeyboard(voiceEnabled)
+                    customerCode = resolvedCustomerCode,
+                    customerName = resolvedCustomerName,
+                    orderCode = resolvedOrderCode,
+                    productTitle = resolvedProductTitle,
+                    amountToman = resolvedAmount,
+                    gatewayType = resolvedGateway,
+                    trackingCode = resolvedOrderCode,
+                    eventType = FinancialEventEntity.EVENT_RECEIPT_SUBMITTED,
+                    financeStatus = FinancialEventEntity.STATUS_AWAITING_RECEIPT_APPROVAL,
+                    receiptPhotoUrl = localReceiptUri,
+                    receiptFileId = incoming.photoFileId,
+                    receiptApproved = false,
+                    note = incoming.text.ifBlank { "تصویر رسید واریز ارسال شد" }
                 )
-                if (ackRes.isSuccess) {
-                    crmStore.appendOutgoing(
-                        chatId = incoming.chatId,
-                        customerName = incoming.senderName,
-                        customerUsername = incoming.senderUsername,
-                        text = ackText,
-                        replySource = "AUTO_RULE"
-                    )
-                    return AutoRespondOutcome(
-                        updatedMessage = incoming.copy(
-                            matchedRuleTitle = "ثبت رسید پرداخت مشتری",
-                            autoReplied = true,
-                            replySource = "AUTO_RULE"
-                        ),
-                        repliedByRule = true,
-                        textSent = true
-                    )
-                }
-            }
-        }
+            }.getOrNull()
 
-        // 0. Handle persistent ReplyKeyboard voice preference toggle button ("🔇 لغو پیام صوتی" / "🔊 فعال‌سازی پیام صوتی")
-        val requestedVoiceState = BaleInlineKeyboards.detectVoiceToggleTextCommand(incoming.text)
-        if (requestedVoiceState != null) {
-            val newState = chatVoicePreferenceStore.setVoiceEnabled(incoming.chatId, requestedVoiceState)
-            val confirmRes = sendVoiceToggleConfirmation(
+            chatOrderStateStore.clearAwaitingReceipt(
+                chatId = incoming.chatId,
+                nextStage = com.example.data.local.database.entities.ChatOrderStateEntity.STAGE_ORDER_CONFIRMED
+            )
+
+            val eventForAlert = recorded ?: FinancialEventEntity(
+                id = "rcpt_${incoming.chatId}_${System.currentTimeMillis()}",
+                timestampEpochMs = System.currentTimeMillis(),
+                chatId = incoming.chatId,
+                customerCode = resolvedCustomerCode,
+                customerName = resolvedCustomerName,
+                orderCode = resolvedOrderCode,
+                productTitle = resolvedProductTitle,
+                amountToman = resolvedAmount,
+                gatewayType = resolvedGateway,
+                trackingCode = resolvedOrderCode,
+                eventType = FinancialEventEntity.EVENT_RECEIPT_SUBMITTED,
+                financeStatus = FinancialEventEntity.STATUS_AWAITING_RECEIPT_APPROVAL,
+                receiptPhotoUrl = localReceiptUri,
+                receiptFileId = incoming.photoFileId,
+                receiptApproved = false
+            )
+            runCatching { onReceiptSubmitted(eventForAlert) }
+
+            val codeLine = resolvedCustomerCode.takeIf { it.isNotBlank() }?.let { "\n🔖 کد مشتری: $it" }.orEmpty()
+            val trackCode = recorded?.trackingCode?.takeIf { it.isNotBlank() } ?: resolvedOrderCode
+            val trackLine = trackCode.takeIf { it.isNotBlank() }?.let { "\n🧾 کد پیگیری: $it" }.orEmpty()
+            val ackText = "✅ رسید دریافت شد و در حال بررسی است.$codeLine$trackLine\nپس از بررسی در بخش مالی فروشگاه ${settings.shopName}، نتیجه تأیید واریزی برای شما ارسال می‌شود 🌿"
+            val voiceEnabled = chatVoicePreferenceStore.isVoiceEnabled(incoming.chatId)
+            val ackRes = baleService.sendMessage(
                 token = token,
                 chatId = incoming.chatId,
-                senderName = incoming.senderName,
-                senderUsername = incoming.senderUsername,
-                newVoiceEnabled = newState
+                text = ackText,
+                replyMarkup = BaleInlineKeyboards.voiceToggleReplyKeyboard(voiceEnabled, settings.persistentKeyboardConfig()),
+                bypassDedupe = true
             )
-            return if (confirmRes.isSuccess) {
-                AutoRespondOutcome(
-                    updatedMessage = incoming.copy(
-                        matchedRuleTitle = if (newState) "فعال‌سازی پیام صوتی" else "لغو پیام صوتی",
-                        autoReplied = true,
-                        replySource = "AUTO_RULE"
-                    ),
-                    repliedByRule = true,
-                    textSent = true
-                )
-            } else {
-                AutoRespondOutcome(
-                    updatedMessage = incoming,
-                    textSent = false,
-                    errorNote = SecretMasker.safeMessage(confirmRes.exceptionOrNull())
+            if (ackRes.isSuccess) {
+                crmStore.appendOutgoing(
+                    chatId = incoming.chatId,
+                    customerName = incoming.senderName,
+                    customerUsername = incoming.senderUsername,
+                    text = ackText,
+                    replySource = "AUTO_RULE"
                 )
             }
+            return AutoRespondOutcome(
+                updatedMessage = incoming.copy(
+                    matchedRuleTitle = "ثبت رسید پرداخت مشتری",
+                    autoReplied = ackRes.isSuccess,
+                    replySource = "AUTO_RULE"
+                ),
+                repliedByRule = true,
+                textSent = ackRes.isSuccess,
+                errorNote = if (ackRes.isFailure) SecretMasker.safeMessage(ackRes.exceptionOrNull()) else null
+            )
+        }
+
+        // 0. Stage 11: Intercept ALL persistent bottom ReplyKeyboard buttons BEFORE AI (never sent to LLM!)
+        val kbConfig = settings.persistentKeyboardConfig()
+        val matchedKbCommand = PersistentKeyboardCommandMatcher.match(incoming.text, kbConfig)
+        if (matchedKbCommand != null) {
+            return handlePersistentKeyboardCommand(
+                command = matchedKbCommand,
+                incoming = incoming,
+                settings = settings,
+                products = products,
+                paymentLinks = paymentLinks
+            )
         }
 
         // 0.5. Stage 4: ALWAYS download & transcribe incoming customer voice messages to Persian text
@@ -1182,19 +1171,21 @@ class BaleAutoResponderEngine(
         val voiceEnabled = chatVoicePreferenceStore.isVoiceEnabled(effectiveIncoming.chatId)
         val matchedRule = rules.firstOrNull { it.matchesInput(effectiveIncoming.text) }
 
-        // 1. Handle /start welcome message with Main Menu InlineKeyboard + persistent voice toggle + default 1 voice
+        // 1. Handle /start welcome message with persistent 4-row bottom ReplyKeyboardMarkup (Stage 11)
         if (matchedRule == null && effectiveIncoming.text.trim().equals("/start", ignoreCase = true)) {
             val welcome = settings.welcomeMessage.ifBlank {
-                "سلام! به فروشگاه ${settings.shopName} خوش آمدید. از دکمه‌های زیر استفاده کنید یا سؤال خود را بنویسید."
+                "سلام! به فروشگاه ${settings.shopName} خوش آمدید. از منوی پایین انتخاب کنید یا سؤال خود را بنویسید."
             }
-            val baseStartMarkup = if (settings.inlineButtonsEnabled) BaleInlineKeyboards.mainMenuKeyboard() else null
-            val startMarkup = BaleInlineKeyboards.attachVoiceToggleMarkup(baseStartMarkup, voiceEnabled)
+            baleService.invalidateReplyKeyboard(effectiveIncoming.chatId)
+            val persistentKb = BaleInlineKeyboards.persistentMainReplyKeyboard(voiceEnabled, kbConfig)
+                ?: BaleInlineKeyboards.voiceToggleReplyKeyboard(voiceEnabled, kbConfig)
             val res = baleService.sendMessage(
                 token = token,
                 chatId = effectiveIncoming.chatId,
                 text = welcome,
-                replyMarkup = startMarkup,
-                menuTag = if (settings.inlineButtonsEnabled) "MAIN_MENU" else null
+                replyMarkup = persistentKb,
+                bypassDedupe = true,
+                forceReplyKeyboard = true
             )
             if (res.isSuccess) {
                 val voiceDelivery = deliverSingleVoiceReply(
@@ -1311,15 +1302,23 @@ class BaleAutoResponderEngine(
                         product = null,
                         paymentLinks = paymentLinks
                     )
+                    val latestOrderCode = runCatching {
+                        customerOrderStore?.getLatestOrderForChat(effectiveIncoming.chatId)?.orderCode
+                    }.getOrNull().orEmpty().ifBlank { "order" }
                     val baseDirectMarkup = if (settings.inlineButtonsEnabled) {
-                        resolution.targetUrl?.let { url ->
+                        val urlBtn = resolution.targetUrl?.let { url ->
                             BaleInlineKeyboards.singleUrlButton(
                                 buttonText = gwStatus.buttonLabelFa,
                                 buttonUrl = url
                             )
                         }
+                        BaleInlineKeyboards.appendReceiptActionButtons(urlBtn, latestOrderCode)
                     } else null
-                    val directMarkup = BaleInlineKeyboards.attachVoiceToggleMarkup(baseDirectMarkup, voiceEnabled)
+                    val directMarkup = BaleInlineKeyboards.attachVoiceToggleMarkup(
+                        baseDirectMarkup,
+                        voiceEnabled,
+                        kbConfig
+                    )
                     val sendRes = baleService.sendMessage(
                         token = token,
                         chatId = effectiveIncoming.chatId,
@@ -1690,12 +1689,19 @@ class BaleAutoResponderEngine(
             }
             val voiceReplyKey = rememberVoiceScript(effectiveIncoming.chatId, voiceScript)
             val baseReplyMarkup = if (settings.inlineButtonsEnabled) {
+                val aiOrderCode = runCatching {
+                    customerOrderStore?.getLatestOrderForChat(effectiveIncoming.chatId)?.orderCode
+                }.getOrNull().orEmpty().ifBlank { "order" }
                 when {
-                    directGatewayResolution?.targetUrl != null && directGatewayStatus != null ->
-                        BaleInlineKeyboards.singleUrlButton(
-                            buttonText = directGatewayStatus.buttonLabelFa,
-                            buttonUrl = directGatewayResolution.targetUrl
-                        )
+                    directGatewayResolution != null -> {
+                        val urlBtn = if (directGatewayResolution.targetUrl != null && directGatewayStatus != null) {
+                            BaleInlineKeyboards.singleUrlButton(
+                                buttonText = directGatewayStatus.buttonLabelFa,
+                                buttonUrl = directGatewayResolution.targetUrl
+                            )
+                        } else null
+                        BaleInlineKeyboards.appendReceiptActionButtons(urlBtn, aiOrderCode)
+                    }
                     followUpNeedQuestion != null ->
                         BaleInlineKeyboards.needsQuestionKeyboard(
                             step = followUpNeedQuestion.step,
@@ -1880,16 +1886,7 @@ class BaleAutoResponderEngine(
     private fun buildActiveGatewaysSummary(
         settings: BotSettings,
         paymentLinks: List<PaymentLink>
-    ): String {
-        val active = PaymentGatewayCatalog.resolveAll(settings, paymentLinks)
-            .filter { it.shownInBot }
-        if (active.isEmpty()) {
-            return "- هنوز درگاه پرداختی فعال نشده است؛ هرگز نام درگاه یا شماره کارت نساز."
-        }
-        return active.joinToString("\n") { st ->
-            "- ${st.gateway.faLabel} (کد: ${st.callbackCode})"
-        }
-    }
+    ): String = paymentOrderDispatcher.buildActiveGatewaysSummary(settings, paymentLinks)
 
     private fun buildVerifiedAiButtonsMarkup(
         buttons: List<SuggestedActionButton>,
@@ -2126,172 +2123,339 @@ class BaleAutoResponderEngine(
         senderUsername: String,
         voiceScript: String,
         settings: BotSettings
-    ): Result<String> {
-        val token = settings.botToken
-        if (token.isBlank()) {
-            return Result.failure(IllegalStateException("توکن ربات بله تنظیم نشده است."))
-        }
-        val cleanScript = voiceScript.trim()
-        if (cleanScript.isBlank()) {
-            return Result.failure(IllegalArgumentException("متن ویس خالی است."))
-        }
-        if (!chatVoicePreferenceStore.isVoiceEnabled(chatId)) {
-            return Result.success("")
-        }
-        val delivery = deliverSingleVoiceReply(
-            token = token,
-            chatId = chatId,
-            voiceScript = cleanScript,
-            settings = settings,
-            caption = "🎙 مشاوره صوتی ${settings.shopName}",
-            voiceEnabled = true,
-            contextLabelFa = "تلاش مجدد ویس"
-        )
-        return if (delivery.sentFilePath != null) {
-            crmStore.appendOutgoing(
-                chatId = chatId,
-                customerName = senderName,
-                customerUsername = senderUsername,
-                text = "🎙 مشاوره صوتی: ${cleanScript.take(160)}",
-                replySource = "VOICE",
-                voiceFilePath = delivery.sentFilePath
-            )
-            Result.success(delivery.sentFilePath)
-        } else {
-            Result.failure(IllegalStateException(delivery.errorNote ?: "خطا در ارسال ویس"))
-        }
-    }
+    ): Result<String> = voiceDispatcher.retryPendingVoiceReply(
+        chatId = chatId,
+        senderName = senderName,
+        senderUsername = senderUsername,
+        voiceScript = voiceScript,
+        settings = settings
+    )
 
     suspend fun dispatchPaymentToBale(
         link: PaymentLink,
         settings: BotSettings
-    ): Result<Long> {
-        val gateway = link.gatewayEnum()
-        val strategy = com.example.finance.PaymentStrategyRegistry.forGateway(gateway)
-        val resolution = strategy.resolve(link, settings)
-        val voiceEnabled = chatVoicePreferenceStore.isVoiceEnabled(link.customerChatId)
-
-        if (resolution.mode == com.example.finance.PaymentExecutionMode.NATIVE_BALE_INVOICE &&
-            settings.paymentProviderToken.isNotBlank()
-        ) {
-            val invoiceRes = baleService.sendInvoice(
-                token = settings.botToken,
-                chatId = link.customerChatId,
-                title = link.title,
-                description = "محصول: ${link.productName.ifBlank { link.title }} | ${gateway.faLabel} | کد: ${link.trackingCode}",
-                payload = link.trackingCode.ifBlank { link.id },
-                providerToken = settings.paymentProviderToken,
-                amountToman = link.amountToman
-            )
-            if (invoiceRes.isSuccess) return invoiceRes
-        }
-
-        val keyboard = BaleInlineKeyboards.attachVoiceToggleMarkup(
-            BaleInlineKeyboards.multiGatewayPaymentKeyboard(
-                settings = settings,
-                trackingCode = link.trackingCode.ifBlank { link.id },
-                directGatewayUrl = resolution.targetUrl
-            ),
-            voiceEnabled = voiceEnabled
-        )
-
-        val res = baleService.sendMessage(
-            token = settings.botToken,
-            chatId = link.customerChatId,
-            text = resolution.customerMessageFa,
-            replyMarkup = keyboard
-        )
-        if (res.isSuccess) {
-            val voiceDelivery = deliverSingleVoiceReply(
-                token = settings.botToken,
-                chatId = link.customerChatId,
-                voiceScript = buildGatewayVoiceSummary(gateway, settings.shopName),
-                settings = settings,
-                caption = "🎙 راهنمای پرداخت ${settings.shopName}",
-                voiceEnabled = voiceEnabled,
-                contextLabelFa = "ویس لینک پرداخت"
-            )
-            // Store strictly sanitized text in CRM so raw bank card digits are never persisted in chat logs
-            crmStore.appendOutgoing(
-                chatId = link.customerChatId,
-                customerName = link.customerName.ifBlank { "مشتری" },
-                customerUsername = "",
-                text = SecretMasker.sanitizeText(resolution.customerMessageFa),
-                replySource = "SELLER_MANUAL",
-                voiceFilePath = voiceDelivery.sentFilePath
-            )
-            runCatching {
-                val cust = customerOrderStore?.getOrCreateCustomer(
-                    chatId = link.customerChatId,
-                    displayName = link.customerName
-                )
-                financeCrmFollowUpStore?.updateFunnelStage(
-                    link.customerChatId,
-                    CrmCustomerMetaEntity.STAGE_AWAITING_PAYMENT,
-                    hotnessScore = 90
-                )
-                financeCrmFollowUpStore?.recordFinancialEvent(
-                    chatId = link.customerChatId,
-                    customerCode = cust?.customerCode.orEmpty(),
-                    customerName = cust?.fullName?.ifBlank { link.customerName } ?: link.customerName,
-                    orderCode = link.trackingCode,
-                    productTitle = link.productName.ifBlank { link.title },
-                    amountToman = link.amountToman,
-                    gatewayType = gateway.faLabel,
-                    trackingCode = link.trackingCode,
-                    eventType = FinancialEventEntity.EVENT_LINK_OR_CARD_SENT,
-                    financeStatus = FinancialEventEntity.STATUS_AWAITING_PAYMENT,
-                    note = "ارسال دستی لینک پرداخت یا شماره کارت از پنل مالی"
-                )
-            }
-        }
-        return res
-    }
+    ): Result<Long> = paymentOrderDispatcher.dispatchPaymentToBale(
+        link = link,
+        settings = settings
+    )
 
     suspend fun dispatchOrderTrackingUpdate(
         order: PaymentLink,
         newStatus: com.example.data.model.PaymentStatus,
         settings: BotSettings,
         postalTrackingCode: String = ""
-    ): Result<Long> {
-        if (settings.botToken.isBlank()) {
-            return Result.failure(IllegalStateException("توکن ربات بله تنظیم نشده است."))
+    ): Result<Long> = paymentOrderDispatcher.dispatchOrderTrackingUpdate(
+        order = order,
+        newStatus = newStatus,
+        settings = settings,
+        postalTrackingCode = postalTrackingCode
+    )
+
+    /**
+     * Stage 11: Handles all 9 persistent bottom ReplyKeyboard buttons deterministically
+     * BEFORE any AI call. Inline buttons under messages remain intact.
+     */
+    private suspend fun handlePersistentKeyboardCommand(
+        command: PersistentKeyboardCommand,
+        incoming: IncomingBaleMessage,
+        settings: BotSettings,
+        products: List<LeatherProduct>,
+        paymentLinks: List<PaymentLink>
+    ): AutoRespondOutcome {
+        val token = settings.botToken
+        val chatId = incoming.chatId
+        val kbConfig = settings.persistentKeyboardConfig()
+        val voiceEnabled = chatVoicePreferenceStore.isVoiceEnabled(chatId)
+        val nowMs = System.currentTimeMillis()
+
+        fun outcome(ruleTitle: String, sentOk: Boolean, err: Throwable? = null): AutoRespondOutcome =
+            if (sentOk) {
+                AutoRespondOutcome(
+                    updatedMessage = incoming.copy(
+                        matchedRuleTitle = ruleTitle,
+                        autoReplied = true,
+                        replySource = "AUTO_RULE"
+                    ),
+                    repliedByRule = true,
+                    textSent = true
+                )
+            } else {
+                AutoRespondOutcome(
+                    updatedMessage = incoming,
+                    textSent = false,
+                    errorNote = SecretMasker.safeMessage(err)
+                )
+            }
+
+        return when (command) {
+            is PersistentKeyboardCommand.VoiceToggle -> {
+                val targetState = command.explicitTarget ?: !voiceEnabled
+                val newState = chatVoicePreferenceStore.setVoiceEnabled(chatId, targetState)
+                val confirmRes = sendVoiceToggleConfirmation(
+                    token = token,
+                    chatId = chatId,
+                    senderName = incoming.senderName,
+                    senderUsername = incoming.senderUsername,
+                    newVoiceEnabled = newState,
+                    settings = settings
+                )
+                outcome(
+                    ruleTitle = if (newState) "فعال‌سازی پیام صوتی" else "لغو پیام صوتی",
+                    sentOk = confirmRes.isSuccess,
+                    err = confirmRes.exceptionOrNull()
+                )
+            }
+
+            PersistentKeyboardCommand.Catalog -> {
+                val replyText: String
+                val markup: org.json.JSONObject?
+                if (products.isEmpty()) {
+                    replyText = "📋 در حال حاضر محصولی در کاتالوگ فروشگاه ${settings.shopName} ثبت نشده است."
+                    markup = null
+                } else {
+                    replyText = "📋 کاتالوگ چرم طبیعی ${settings.shopName} (${products.size} مدل):\nروی هر محصول بزنید تا جزئیات، قیمت دقیق و دکمه ثبت سفارش را ببینید:"
+                    markup = if (settings.inlineButtonsEnabled) {
+                        BaleInlineKeyboards.catalogListKeyboard(products, page = 0)
+                    } else null
+                }
+                val sent = baleService.sendMessage(
+                    token = token,
+                    chatId = chatId,
+                    text = replyText,
+                    replyMarkup = markup,
+                    bypassDedupe = true
+                )
+                if (sent.isSuccess) {
+                    crmStore.appendOutgoing(chatId, incoming.senderName, incoming.senderUsername, replyText, "AUTO_RULE")
+                }
+                outcome("منوی پایین: کاتالوگ", sent.isSuccess, sent.exceptionOrNull())
+            }
+
+            PersistentKeyboardCommand.GiftAndSet -> {
+                val existing = customerNeedProfileStore.get(chatId)
+                val updated = existing.copy(
+                    recipient = "هدیه",
+                    recipientSource = CustomerNeedProfileEntity.SOURCE_CUSTOMER_BUTTON,
+                    recipientUpdatedAt = nowMs,
+                    firstRecommendationSent = false,
+                    questionsAskedCount = 0,
+                    lastAskedStep = "",
+                    awaitingOtherStep = "",
+                    browsingOnly = false,
+                    updatedAtEpochMs = nowMs
+                )
+                customerNeedProfileStore.save(updated)
+                val decision = NeedsDiscoveryEngine.decideNextStep(
+                    profile = updated,
+                    settings = settings.needsDiscoverySettings().copy(enabled = true),
+                    customerMessage = "هدیه و ست",
+                    analysis = CustomerIntentAnalyzer.analyze("هدیه و ست"),
+                    catalogProducts = products,
+                    triggeredByDiscoveryButton = true
+                )
+                val giftDecision = if (decision is NeedsDiscoveryDecision.AskSingleQuestion) {
+                    decision.copy(
+                        acknowledgmentPrefixFa = "🎁 عالیه! برای انتخاب یک هدیه و ست چرم طبیعی شیک و ماندگار همراهتان هستم."
+                    )
+                } else {
+                    decision
+                }
+                val ok = if (products.isEmpty()) {
+                    val fallback = "🎁 برای خرید هدیه چرم طبیعی، بفرمایید هدیه برای آقا است یا خانم و چه محصولی مدنظرتان است؟"
+                    baleService.sendMessage(token, chatId, fallback, bypassDedupe = true).isSuccess
+                } else {
+                    dispatchNeedsDiscoveryCallbackResult(
+                        token = token,
+                        chatId = chatId,
+                        senderName = incoming.senderName,
+                        senderUsername = incoming.senderUsername,
+                        profile = updated,
+                        decision = giftDecision,
+                        settings = settings,
+                        products = products,
+                        voiceEnabled = voiceEnabled
+                    )
+                }
+                outcome("منوی پایین: هدیه و ست", ok)
+            }
+
+            PersistentKeyboardCommand.CategoryBags,
+            PersistentKeyboardCommand.CategoryShoes,
+            PersistentKeyboardCommand.CategoryBelts -> {
+                val meta = PersistentKeyboardCommandHelper.categoryMeta(command)!!
+                val (productTypeFa, headerTitle, shortLabel) = meta
+                val filtered = PersistentKeyboardCommandHelper.filterCatalogForCategoryCommand(command, products)
+
+                // 1) Show matching category catalog with inline product buttons
+                val catalogText = if (filtered.isEmpty()) {
+                    "$headerTitle:\nفعلاً مدلی در این دسته در کاتالوگ ثبت نشده، اما می‌توانید نیازتان را بفرمایید تا بهترین گزینه را معرفی کنم."
+                } else {
+                    buildString {
+                        append("$headerTitle (${filtered.size} مدل موجود):\n")
+                        filtered.take(6).forEachIndexed { idx, p ->
+                            append("${idx + 1}. ${p.title}")
+                            if (p.priceToman > 0L) append(" — ${com.example.data.model.formatToman(p.priceToman)}")
+                            append("\n")
+                        }
+                        append("\nبرای دیدن جزئیات و ثبت سفارش روی هر مدل بزنید:")
+                    }.trim()
+                }
+                val catalogMarkup = if (filtered.isNotEmpty() && settings.inlineButtonsEnabled) {
+                    BaleInlineKeyboards.catalogListKeyboard(filtered, page = 0)
+                } else null
+                val catalogSent = baleService.sendMessage(
+                    token = token,
+                    chatId = chatId,
+                    text = catalogText,
+                    replyMarkup = catalogMarkup,
+                    bypassDedupe = true
+                )
+                if (catalogSent.isSuccess) {
+                    crmStore.appendOutgoing(chatId, incoming.senderName, incoming.senderUsername, catalogText, "AUTO_RULE")
+                }
+
+                // 2) Pre-fill productType and launch Stage 6 Needs Discovery WITHOUT asking product type again
+                val existing = customerNeedProfileStore.get(chatId)
+                val updated = existing.copy(
+                    productType = productTypeFa,
+                    productTypeSource = CustomerNeedProfileEntity.SOURCE_CUSTOMER_BUTTON,
+                    productTypeUpdatedAt = nowMs,
+                    firstRecommendationSent = false,
+                    questionsAskedCount = 0,
+                    lastAskedStep = "",
+                    awaitingOtherStep = "",
+                    browsingOnly = false,
+                    updatedAtEpochMs = nowMs
+                )
+                customerNeedProfileStore.save(updated)
+
+                val poolForNeeds = filtered.ifEmpty { products }
+                var needsOk = catalogSent.isSuccess
+                if (poolForNeeds.isNotEmpty()) {
+                    val decision = NeedsDiscoveryEngine.decideNextStep(
+                        profile = updated,
+                        settings = settings.needsDiscoverySettings().copy(enabled = true),
+                        customerMessage = productTypeFa,
+                        analysis = CustomerIntentAnalyzer.analyze(productTypeFa),
+                        catalogProducts = poolForNeeds,
+                        triggeredByDiscoveryButton = true
+                    )
+                    val dispatched = dispatchNeedsDiscoveryCallbackResult(
+                        token = token,
+                        chatId = chatId,
+                        senderName = incoming.senderName,
+                        senderUsername = incoming.senderUsername,
+                        profile = updated,
+                        decision = decision,
+                        settings = settings,
+                        products = poolForNeeds,
+                        voiceEnabled = voiceEnabled
+                    )
+                    needsOk = catalogSent.isSuccess || dispatched
+                }
+                outcome("منوی پایین: دسته $shortLabel", needsOk, catalogSent.exceptionOrNull())
+            }
+
+            PersistentKeyboardCommand.MyOrders -> {
+                val orders = runCatching { customerOrderStore?.getOrdersForChat(chatId).orEmpty() }
+                    .getOrDefault(emptyList())
+                val summaryText = PersistentKeyboardCommandHelper.formatMyOrdersSummary(orders, settings.shopName)
+                val unpaid = orders.filter { PersistentKeyboardCommandHelper.isUnpaidOrder(it) }
+                val inlineMarkup = when {
+                    !settings.inlineButtonsEnabled -> null
+                    unpaid.isNotEmpty() -> BaleInlineKeyboards.unpaidOrdersPaymentKeyboard(unpaid)
+                    orders.isEmpty() -> BaleInlineKeyboards.openCatalogQuickKeyboard()
+                    else -> null
+                }
+                val sent = baleService.sendMessage(
+                    token = token,
+                    chatId = chatId,
+                    text = summaryText,
+                    replyMarkup = inlineMarkup,
+                    bypassDedupe = true
+                )
+                if (sent.isSuccess) {
+                    crmStore.appendOutgoing(chatId, incoming.senderName, incoming.senderUsername, summaryText, "AUTO_RULE")
+                }
+                outcome("منوی پایین: سفارش‌های من", sent.isSuccess, sent.exceptionOrNull())
+            }
+
+            PersistentKeyboardCommand.Payment -> {
+                val orders = runCatching { customerOrderStore?.getOrdersForChat(chatId).orEmpty() }
+                    .getOrDefault(emptyList())
+                val openOrder = PersistentKeyboardCommandHelper.findOpenUnpaidOrder(orders)
+                if (openOrder != null) {
+                    val prod = openOrder.productId.takeIf { it.isNotBlank() }?.let { pid ->
+                        products.firstOrNull { it.id == pid }
+                    }
+                    val amountPart = if (openOrder.totalPriceToman > 0L) {
+                        "\nمبلغ قابل پرداخت: ${formatToman(openOrder.totalPriceToman)}"
+                    } else ""
+                    val payText = "💳 پرداخت سفارش باز شما:\nکد سفارش: ${openOrder.orderCode}" +
+                        (openOrder.productTitle.takeIf { it.isNotBlank() }?.let { "\nمحصول: $it" }.orEmpty()) +
+                        amountPart +
+                        "\n\nلطفاً روش پرداخت مورد نظرتان را انتخاب کنید:"
+                    val payMarkup = if (settings.inlineButtonsEnabled) {
+                        BaleInlineKeyboards.multiGatewayPaymentKeyboard(
+                            settings = settings,
+                            trackingCode = openOrder.orderCode,
+                            directGatewayUrl = prod?.paymentUrl,
+                            paymentLinks = paymentLinks
+                        )
+                    } else null
+                    val sent = baleService.sendMessage(
+                        token = token,
+                        chatId = chatId,
+                        text = payText,
+                        replyMarkup = payMarkup,
+                        bypassDedupe = true
+                    )
+                    if (sent.isSuccess) {
+                        crmStore.appendOutgoing(chatId, incoming.senderName, incoming.senderUsername, payText, "AUTO_RULE")
+                    }
+                    outcome("منوی پایین: پرداخت سفارش باز", sent.isSuccess, sent.exceptionOrNull())
+                } else {
+                    val noOrderText = "💳 در حال حاضر سفارش بازی در انتظار پرداخت ندارید.\nلطفاً ابتدا محصول مورد نظرتان را از کاتالوگ انتخاب و ثبت سفارش کنید تا درگاه پرداخت برای شما فعال شود."
+                    val markup = if (settings.inlineButtonsEnabled) {
+                        BaleInlineKeyboards.openCatalogQuickKeyboard()
+                    } else null
+                    val sent = baleService.sendMessage(
+                        token = token,
+                        chatId = chatId,
+                        text = noOrderText,
+                        replyMarkup = markup,
+                        bypassDedupe = true
+                    )
+                    if (sent.isSuccess) {
+                        crmStore.appendOutgoing(chatId, incoming.senderName, incoming.senderUsername, noOrderText, "AUTO_RULE")
+                    }
+                    outcome("منوی پایین: پرداخت (بدون سفارش باز)", sent.isSuccess, sent.exceptionOrNull())
+                }
+            }
+
+            PersistentKeyboardCommand.MainMenu -> {
+                val menuText = settings.welcomeMessage.ifBlank {
+                    "🏠 منوی اصلی فروشگاه ${settings.shopName}:\nاز دکمه‌های زیر یا کیبورد پایین بخش مورد نظرتان را انتخاب کنید."
+                }
+                val persistentKb = BaleInlineKeyboards.persistentMainReplyKeyboard(voiceEnabled, kbConfig)
+                val needsKeyboardRefresh = baleService.shouldAttachReplyKeyboard(chatId, persistentKb)
+                val markup = when {
+                    needsKeyboardRefresh && persistentKb != null -> persistentKb
+                    settings.inlineButtonsEnabled -> BaleInlineKeyboards.mainMenuKeyboard()
+                    else -> null
+                }
+                val sent = baleService.sendMessage(
+                    token = token,
+                    chatId = chatId,
+                    text = menuText,
+                    replyMarkup = markup,
+                    bypassDedupe = true
+                )
+                if (sent.isSuccess) {
+                    crmStore.appendOutgoing(chatId, incoming.senderName, incoming.senderUsername, menuText, "AUTO_RULE")
+                }
+                outcome("منوی پایین: منوی اصلی", sent.isSuccess, sent.exceptionOrNull())
+            }
         }
-        if (order.customerChatId.isBlank()) {
-            return Result.failure(IllegalStateException("شناسه چت بله مشتری برای ارسال خودکار کد رهگیری ثبت نشده است."))
-        }
-        val voiceEnabled = chatVoicePreferenceStore.isVoiceEnabled(order.customerChatId)
-        val notice = com.example.finance.OrderLifecycleManager.buildCustomerTrackingNotice(
-            order = order,
-            newStatus = newStatus,
-            shopName = settings.shopName,
-            postalTrackingCode = postalTrackingCode
-        )
-        val res = baleService.sendMessage(
-            token = settings.botToken,
-            chatId = order.customerChatId,
-            text = notice,
-            replyMarkup = BaleInlineKeyboards.voiceToggleReplyKeyboard(voiceEnabled)
-        )
-        if (res.isSuccess) {
-            val voiceDelivery = deliverSingleVoiceReply(
-                token = settings.botToken,
-                chatId = order.customerChatId,
-                voiceScript = notice,
-                settings = settings,
-                caption = "🎙 وضعیت سفارش ${settings.shopName}",
-                voiceEnabled = voiceEnabled,
-                contextLabelFa = "ویس وضعیت سفارش"
-            )
-            crmStore.appendOutgoing(
-                chatId = order.customerChatId,
-                customerName = order.customerName.ifBlank { "مشتری" },
-                customerUsername = "",
-                text = notice,
-                replySource = "SELLER_MANUAL",
-                voiceFilePath = voiceDelivery.sentFilePath
-            )
-        }
-        return res
     }
 }

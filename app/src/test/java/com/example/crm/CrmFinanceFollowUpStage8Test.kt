@@ -73,7 +73,7 @@ class CrmFinanceFollowUpStage8Test {
         customerOrderStore = CustomerOrderStore(
             customerDao = db.customerDao(),
             orderDao = db.orderDao(),
-            encryptor = PiiEncryptor()
+            encryptor = PiiEncryptor.forJvmTest()
         )
     }
 

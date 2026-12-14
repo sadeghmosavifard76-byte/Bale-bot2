@@ -82,6 +82,8 @@ import com.example.ui.components.AtelierErrorState
 import com.example.ui.components.AtelierLoadingState
 import com.example.ui.navigation.AppRoute
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.BackupRestoreErrorDialog
+import com.example.ui.screens.BackupRestorePreviewDialog
 import com.example.ui.screens.BroadcastMediaScreen
 import com.example.ui.screens.CatalogScreen
 import com.example.ui.screens.DashboardScreen
@@ -155,9 +157,10 @@ private fun CharmYarAppRoot() {
         }
     }
 
+    val activeUser = currentUser
     when {
-        currentUser != null -> {
-            val uid = currentUser!!.uid
+        activeUser != null -> {
+            val uid = activeUser.uid
             key(uid) {
                 AuthenticatedBotWorkspace(
                     currentUserId = uid,
@@ -284,7 +287,7 @@ private fun AuthenticatedBotWorkspace(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.restoreBackupFromUri(uri)
+            viewModel.prepareBackupRestorePreviewFromUri(uri)
         }
     }
 
@@ -304,6 +307,7 @@ private fun AuthenticatedBotWorkspace(
     val customerAnalysisMap by viewModel.customerAnalysisMap.collectAsStateWithLifecycle()
     val customerNeedProfiles by viewModel.customerNeedProfiles.collectAsStateWithLifecycle()
     val customersMap by viewModel.customersMap.collectAsStateWithLifecycle()
+    val ordersList by viewModel.ordersList.collectAsStateWithLifecycle()
     val financialEvents by viewModel.financialEvents.collectAsStateWithLifecycle()
     val crmMetaMap by viewModel.crmMetaMap.collectAsStateWithLifecycle()
     val followUpSchedulesMap by viewModel.followUpSchedulesMap.collectAsStateWithLifecycle()
@@ -331,6 +335,8 @@ private fun AuthenticatedBotWorkspace(
     val isLoadingImageModels by viewModel.isLoadingImageModels.collectAsStateWithLifecycle()
     val imageModelsError by viewModel.imageModelsError.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusyAction.collectAsStateWithLifecycle()
+    val pendingBackupRestorePreview by viewModel.pendingBackupRestorePreview.collectAsStateWithLifecycle()
+    val backupRestoreError by viewModel.backupRestoreError.collectAsStateWithLifecycle()
 
     val products = (productsState as? DataState.Success)?.data.orEmpty()
     val autoReplies = (autoRepliesState as? DataState.Success)?.data.orEmpty()
@@ -384,7 +390,12 @@ private fun AuthenticatedBotWorkspace(
             AppRoute.Catalog -> pendingChannelProducts.size.takeIf { it > 0 } ?: products.size
             AppRoute.Messaging -> crmThreads.count { it.isUnread }.takeIf { it > 0 } ?: crmThreads.size
             AppRoute.Intelligence -> autoReplies.count { it.active }
-            AppRoute.FinanceSettings -> paymentLinks.count { it.statusEnum() == PaymentStatus.PENDING }
+            AppRoute.FinanceSettings -> {
+                val pendingReceipts = financialEvents.count {
+                    it.financeStatus == FinancialEventEntity.STATUS_AWAITING_RECEIPT_APPROVAL
+                }
+                if (pendingReceipts > 0) pendingReceipts else paymentLinks.count { it.statusEnum() == PaymentStatus.PENDING }
+            }
         }
     }
 
@@ -610,6 +621,7 @@ private fun AuthenticatedBotWorkspace(
                                         viewModel.verifyBaleChannelAccess(ch, cb)
                                     },
                                     onScanBaleChannelsNow = { viewModel.scanBaleChannelsForProducts() },
+                                    onRefreshChannelAdminStatuses = { viewModel.refreshChannelAdminStatuses() },
                                     onExtractFromChannelPost = { ch, text, uri ->
                                         viewModel.extractProductFromPastedChannelPost(ch, text, uri)
                                     },
@@ -839,11 +851,16 @@ private fun AuthenticatedBotWorkspace(
                                     viewModel.saveNeedsDiscoverySettings(cfg)
                                 },
                                 financialEvents = financialEvents,
+                                orders = ordersList,
+                                customersMap = customersMap,
                                 onChangeFinancialEventStatus = { eventId, newStatus ->
                                     viewModel.updateFinancialEventStatus(eventId, newStatus)
                                 },
                                 onApproveReceipt = { ev ->
                                     viewModel.approveReceiptAndMarkPaid(ev)
+                                },
+                                onRejectReceipt = { ev, reason ->
+                                    viewModel.rejectReceipt(ev, reason)
                                 },
                                 onSaveFollowUpSettings = { cfg ->
                                     viewModel.saveFollowUpSettings(cfg)
@@ -936,6 +953,22 @@ private fun AuthenticatedBotWorkspace(
             onCopied = {
                 showHtmlDialog = false
             }
+        )
+    }
+
+    pendingBackupRestorePreview?.let { preview ->
+        BackupRestorePreviewDialog(
+            preview = preview,
+            isBusy = isBusy,
+            onConfirm = { viewModel.confirmPendingBackupRestore() },
+            onDismiss = { viewModel.dismissPendingBackupRestore() }
+        )
+    }
+
+    backupRestoreError?.let { errorMessage ->
+        BackupRestoreErrorDialog(
+            errorMessage = errorMessage,
+            onDismiss = { viewModel.clearBackupRestoreError() }
         )
     }
 }

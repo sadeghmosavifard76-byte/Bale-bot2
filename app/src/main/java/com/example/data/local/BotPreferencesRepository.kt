@@ -103,6 +103,8 @@ class BotPreferencesRepository(
         val FOLLOW_UP_INTERVALS_CSV = stringPreferencesKey("follow_up_intervals_csv")
         val BIRTHDAY_REMINDER_ENABLED = booleanPreferencesKey("birthday_reminder_enabled")
         val BIRTHDAY_REMINDER_DAYS_BEFORE = intPreferencesKey("birthday_reminder_days_before")
+        val PERSISTENT_KEYBOARD_JSON = stringPreferencesKey("persistent_keyboard_json")
+        val MINI_APP_URL = stringPreferencesKey("mini_app_url")
     }
 
     init {
@@ -291,6 +293,8 @@ class BotPreferencesRepository(
             birthdayReminderDaysBefore = (prefs[Keys.BIRTHDAY_REMINDER_DAYS_BEFORE]
                 ?: FollowUpSettings.DEFAULT_BIRTHDAY_DAYS_BEFORE)
                 .coerceIn(FollowUpSettings.MIN_BIRTHDAY_DAYS_BEFORE, FollowUpSettings.MAX_BIRTHDAY_DAYS_BEFORE),
+            persistentKeyboardJson = prefs[Keys.PERSISTENT_KEYBOARD_JSON].orEmpty(),
+            miniAppUrl = prefs[Keys.MINI_APP_URL].orEmpty(),
             broadcastRateLimitMs = prefs[Keys.BROADCAST_RATE_LIMIT_MS] ?: DEFAULT_BROADCAST_RATE_LIMIT_MS
         )
     }
@@ -388,6 +392,10 @@ class BotPreferencesRepository(
                 FollowUpSettings.MIN_BIRTHDAY_DAYS_BEFORE,
                 FollowUpSettings.MAX_BIRTHDAY_DAYS_BEFORE
             )
+            prefs[Keys.PERSISTENT_KEYBOARD_JSON] = settings.persistentKeyboardJson.trim()
+            if (com.example.util.FeatureFlags.MINI_APP_ENABLED) {
+                prefs[Keys.MINI_APP_URL] = settings.miniAppUrl.trim()
+            }
             prefs[Keys.BROADCAST_RATE_LIMIT_MS] = settings.broadcastRateLimitMs.coerceIn(150L, 5_000L)
         }
     }
@@ -437,13 +445,29 @@ class BotPreferencesRepository(
         aiAutoAssist: Boolean,
         autoVoiceReply: Boolean
     ) {
+        val validDefaultGateway = com.example.util.BackupPaymentUrlValidator.requireValidOptional(
+            defaultGateway,
+            "لینک درگاه پیش‌فرض"
+        )
+        val validSnappPayUrl = com.example.util.BackupPaymentUrlValidator.requireValidOptional(
+            snappPayUrl,
+            "لینک پرداخت اسنپ‌پی"
+        )
+        val validTorobPayUrl = com.example.util.BackupPaymentUrlValidator.requireValidOptional(
+            torobPayUrl,
+            "لینک پرداخت ترب‌پی"
+        )
+        val validDigiPayUrl = com.example.util.BackupPaymentUrlValidator.requireValidOptional(
+            digiPayUrl,
+            "لینک پرداخت دیجی‌پی"
+        )
         context.applicationContext.botSettingsDataStore.edit { prefs ->
             if (shopName.isNotBlank()) prefs[Keys.SHOP_NAME] = shopName.trim()
             if (welcomeMessage.isNotBlank()) prefs[Keys.WELCOME_MESSAGE] = welcomeMessage.trim()
-            prefs[Keys.DEFAULT_CARD_OR_GATEWAY] = defaultGateway.trim()
-            prefs[Keys.SNAPP_PAY_URL] = snappPayUrl.trim()
-            prefs[Keys.TOROB_PAY_URL] = torobPayUrl.trim()
-            prefs[Keys.DIGI_PAY_URL] = digiPayUrl.trim()
+            prefs[Keys.DEFAULT_CARD_OR_GATEWAY] = validDefaultGateway
+            prefs[Keys.SNAPP_PAY_URL] = validSnappPayUrl
+            prefs[Keys.TOROB_PAY_URL] = validTorobPayUrl
+            prefs[Keys.DIGI_PAY_URL] = validDigiPayUrl
             prefs[Keys.AI_AUTO_ASSIST] = aiAutoAssist
             prefs[Keys.AUTO_VOICE_REPLY] = autoVoiceReply
         }

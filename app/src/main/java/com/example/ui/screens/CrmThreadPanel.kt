@@ -75,6 +75,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.example.data.local.CustomerRecord
 import com.example.data.local.database.entities.CrmCustomerMetaEntity
 import com.example.data.local.database.entities.CustomerNeedProfileEntity
 import com.example.data.local.database.entities.FollowUpScheduleEntity
@@ -82,6 +83,7 @@ import com.example.data.model.CrmCustomerThread
 import com.example.data.model.IncomingBaleMessage
 import com.example.data.model.LeatherProduct
 import com.example.data.model.formatToman
+import com.example.data.remote.BaleFileReference
 import com.example.ui.components.CrmFunnelAndFollowUpCard
 import com.example.ui.components.CustomerNeedProfileCard
 
@@ -122,6 +124,7 @@ fun CrmThreadDetailDialog(
         neededBy: String
     ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
     customerCode: String = "",
+    customerRecord: CustomerRecord? = null,
     crmMeta: CrmCustomerMetaEntity? = null,
     followUpSchedule: FollowUpScheduleEntity? = null,
     onSaveCrmMeta: (funnelStage: String, hotnessScore: Int, managerNotes: String, birthdayOptIn: Boolean) -> Unit = { _, _, _, _ -> },
@@ -289,6 +292,84 @@ fun CrmThreadDetailDialog(
                             onSaveCrmMeta = onSaveCrmMeta,
                             onStopFollowUp = onStopFollowUp
                         )
+                    }
+                    if (customerRecord != null &&
+                        (customerRecord.hasUnreadablePii ||
+                            customerRecord.mobile.isNotBlank() ||
+                            customerRecord.landline.isNotBlank() ||
+                            customerRecord.primaryAddress.hasAnyPart())
+                    ) {
+                        item {
+                            val mobileText = customerRecord.mobileDisplayFa()
+                            val landlineText = customerRecord.landlineDisplayFa()
+                            val addressText = customerRecord.primaryAddressDisplayFa()
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (customerRecord.hasUnreadablePii) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("crm_customer_pii_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = if (customerRecord.hasUnreadablePii) {
+                                            "اطلاعات تماس و ارسال مشتری (غیرقابل خواندن)"
+                                        } else {
+                                            "اطلاعات تماس و ارسال ذخیره‌شده"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (customerRecord.hasUnreadablePii) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                    if (mobileText.isNotBlank()) {
+                                        Text(
+                                            text = "موبایل: $mobileText",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (customerRecord.mobileUnreadable) {
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
+                                    if (landlineText.isNotBlank()) {
+                                        Text(
+                                            text = "تلفن ثابت: $landlineText",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (customerRecord.landlineUnreadable) {
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
+                                    if (addressText.isNotBlank()) {
+                                        Text(
+                                            text = "نشانی: $addressText",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (customerRecord.primaryAddressUnreadable) {
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     item {
                         Card(
@@ -759,9 +840,11 @@ private fun CrmMessageBubble(
                     )
                 }
 
-                if (!msg.photoDownloadUrl.isNullOrBlank()) {
+                val photoModel = msg.photoDownloadUrl?.takeIf { it.isNotBlank() }
+                    ?: msg.photoFileId?.takeIf { it.isNotBlank() }?.let { BaleFileReference.fileIdUri(it) }
+                if (!photoModel.isNullOrBlank()) {
                     AsyncImage(
-                        model = msg.photoDownloadUrl,
+                        model = photoModel,
                         contentDescription = "تصویر ردوبدل‌شده در گفتگو",
                         modifier = Modifier
                             .fillMaxWidth()
@@ -771,9 +854,11 @@ private fun CrmMessageBubble(
                     )
                 }
 
-                if (!msg.voiceDownloadUrl.isNullOrBlank()) {
+                val voiceSource = msg.voiceDownloadUrl?.takeIf { it.isNotBlank() }
+                    ?: msg.voiceFileId?.takeIf { it.isNotBlank() }?.let { BaleFileReference.fileIdUri(it) }
+                if (!voiceSource.isNullOrBlank()) {
                     FilledTonalButton(
-                        onClick = { onTogglePlayAudio(audioKey, msg.voiceDownloadUrl) },
+                        onClick = { onTogglePlayAudio(audioKey, voiceSource) },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()

@@ -42,6 +42,7 @@ import com.example.data.model.ChannelMonitorStatus
 import com.example.service.PollingServiceState
 import com.example.ui.components.ProtectedSecretField
 import com.example.ui.theme.atelierColors
+import com.example.util.FeatureFlags
 import com.example.util.SecretMasker
 
 /**
@@ -72,6 +73,12 @@ fun BaleConnectionSettingsCard(
     var autoImportChannels by remember(settings.autoImportChannelProductsEnabled) {
         mutableStateOf(settings.autoImportChannelProductsEnabled)
     }
+    var keyboardConfig by remember(settings.persistentKeyboardJson) {
+        mutableStateOf(settings.persistentKeyboardConfig())
+    }
+    var miniAppUrlInput by remember(settings.miniAppUrl) {
+        mutableStateOf(settings.miniAppUrl)
+    }
     var feedback by remember { mutableStateOf<SettingsCardFeedback?>(null) }
 
     val hasToken = settings.botToken.isNotBlank() && !clearToken
@@ -99,7 +106,9 @@ fun BaleConnectionSettingsCard(
             botToken = botTokenInput.trim(),
             liveAutoPollingEnabled = liveAutoPolling,
             productSourceChannels = sourceChannelsInput.trim(),
-            autoImportChannelProductsEnabled = autoImportChannels
+            autoImportChannelProductsEnabled = autoImportChannels,
+            persistentKeyboardJson = keyboardConfig.toJson(),
+            miniAppUrl = if (FeatureFlags.MINI_APP_ENABLED) miniAppUrlInput.trim() else settings.miniAppUrl
         )
         onSaveSettings(updated, verifyToken, cleared)
     }
@@ -367,6 +376,26 @@ fun BaleConnectionSettingsCard(
                     }
                 }
             }
+        }
+
+        // Stage 11: Persistent bottom ReplyKeyboard editor + live preview
+        PersistentKeyboardEditorSection(
+            config = keyboardConfig,
+            onConfigChange = { keyboardConfig = it }
+        )
+
+        // Stage 11: Mini App URL setting kept intact behind MINI_APP_ENABLED = false
+        if (FeatureFlags.MINI_APP_ENABLED) {
+            OutlinedTextField(
+                value = miniAppUrlInput,
+                onValueChange = { miniAppUrlInput = it },
+                label = { Text("آدرس مینی‌اپ بله (Mini App URL)") },
+                placeholder = { Text("https://example.ir/miniapp") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_mini_app_url_input")
+            )
         }
     }
 }

@@ -8,6 +8,7 @@ import com.example.data.model.ChannelAdminCheckResult
 import com.example.data.model.ChannelExtractionLogEntry
 import com.example.data.model.ChannelMonitorStatus
 import com.example.data.model.PendingChannelProduct
+import com.example.data.remote.BaleFileReference
 import com.example.util.SecretMasker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,12 +62,18 @@ class PendingChannelProductStore(
 
     fun upsertPending(draft: PendingChannelProduct): Boolean {
         synchronized(lock) {
+            val sanitizedDraft = draft.copy(
+                rawPostText = SecretMasker.sanitizeText(draft.rawPostText),
+                description = SecretMasker.sanitizeText(draft.description),
+                imageUrl = BaleFileReference.stripTokenToFilePath(draft.imageUrl),
+                paymentUrl = draft.paymentUrl?.takeIf { it.isNotBlank() && !BaleFileReference.containsBotToken(it) }
+            )
             val existing = _pendingProducts.value
-            val isNew = existing.none { it.id == draft.id }
-            val updated = listOf(draft) + existing.filterNot { it.id == draft.id }
+            val isNew = existing.none { it.id == sanitizedDraft.id }
+            val updated = listOf(sanitizedDraft) + existing.filterNot { it.id == sanitizedDraft.id }
             _pendingProducts.value = updated.sortedByDescending { it.capturedAtEpochMs }
-            if (draft.sourceChannelId.isNotBlank() && draft.sourceMessageId > 0L) {
-                seenPostKeys.add(postKey(draft.sourceChannelId, draft.sourceMessageId))
+            if (sanitizedDraft.sourceChannelId.isNotBlank() && sanitizedDraft.sourceMessageId > 0L) {
+                seenPostKeys.add(postKey(sanitizedDraft.sourceChannelId, sanitizedDraft.sourceMessageId))
                 trimSeenKeys()
             }
             persistLocked()
@@ -130,6 +137,9 @@ class PendingChannelProductStore(
             }
             val nowMs = System.currentTimeMillis()
             val base = if (idx >= 0) current[idx] else ChannelMonitorStatus(channelKey = key)
+            val isDuplicateUpdate = extractedProductTitle != null &&
+                base.lastPostMessageId == post.messageId &&
+                base.receivedPostCount > 0
             val updated = base.copy(
                 channelKey = key,
                 resolvedChatId = post.chatId.ifBlank { base.resolvedChatId },
@@ -140,21 +150,70 @@ class PendingChannelProductStore(
                 lastPostPreview = SecretMasker.sanitizeText(post.text).take(80),
                 lastPostWasEdited = post.isEdited,
                 lastPostHadPhoto = !post.photoFileId.isNullOrBlank(),
-                receivedPostCount = base.receivedPostCount + 1,
+                receivedPostCount = if (isDuplicateUpdate) base.receivedPostCount else base.receivedPostCount + 1,
                 lastErrorFa = ""
             )
             if (idx >= 0) current[idx] = updated else current.add(0, updated)
             _channelStatuses.value = current
-            val kindLabel = if (post.isEdited) "پست ویرایش‌شده" else "پست جدید"
+            val kindLabel = when {
+                post.isForwarded -> "پست فورواردشده"
+                post.isEdited -> "پست ویرایش‌شده"
+                else -> "پست جدید"
+            }
             val msg = if (!extractedProductTitle.isNullOrBlank()) {
-                "$kindLabel #${post.messageId} دریافت و محصول «$extractedProductTitle» استخراج شد."
+                "$kindLabel #${post.messageId} دریافت و محصول «$extractedProductTitle» به صف تأیید اضافه شد."
             } else {
-                "$kindLabel #${post.messageId} از کانال دریافت شد."
+                "$kindLabel #${post.messageId} از کانال دریافت و برای تحلیل ارسال شد."
             }
             appendLogLocked(
                 channelLabel = updated.channelTitle.ifBlank { updated.channelKey },
                 isError = false,
                 messageFa = msg
+            )
+            persistLocked()
+        }
+    }
+
+    /**
+     * Records a Persian rejection/skip log entry with its exact cause and updates channel monitor metadata
+     * so managers can see why any channel post or forwarded post was skipped.
+     */
+    fun recordPostRejected(post: BaleChannelPost, reasonFa: String) {
+        synchronized(lock) {
+            val cleanReason = SecretMasker.sanitizeText(reasonFa).trim().take(200)
+            val key = normalizeChannelKey(post.channelUsername.ifBlank { post.chatId })
+            val current = _channelStatuses.value.toMutableList()
+            val idx = current.indexOfFirst {
+                it.channelKey == key || (post.chatId.isNotBlank() && it.resolvedChatId == post.chatId)
+            }
+            val nowMs = System.currentTimeMillis()
+            val base = if (idx >= 0) current[idx] else ChannelMonitorStatus(channelKey = key)
+            val updated = base.copy(
+                channelKey = key,
+                resolvedChatId = post.chatId.ifBlank { base.resolvedChatId },
+                channelTitle = post.channelTitle.ifBlank { base.channelTitle },
+                channelUsername = post.channelUsername.ifBlank { base.channelUsername },
+                lastPostEpochMs = if (post.dateEpochSeconds > 0L) post.dateEpochSeconds * 1000L else base.lastPostEpochMs.takeIf { it > 0L } ?: nowMs,
+                lastPostMessageId = if (post.messageId > 0L) post.messageId else base.lastPostMessageId,
+                lastPostPreview = SecretMasker.sanitizeText(post.text).take(80).ifBlank { base.lastPostPreview },
+                lastPostWasEdited = post.isEdited,
+                lastPostHadPhoto = !post.photoFileId.isNullOrBlank(),
+                lastErrorFa = cleanReason,
+                lastErrorEpochMs = nowMs
+            )
+            if (idx >= 0) current[idx] = updated else current.add(0, updated)
+            _channelStatuses.value = current
+
+            val kindLabel = when {
+                post.isForwarded -> "پست فورواردشده"
+                post.isEdited -> "پست ویرایش‌شده"
+                else -> "پست"
+            }
+            val idTag = if (post.messageId > 0L) " #${post.messageId}" else ""
+            appendLogLocked(
+                channelLabel = updated.channelTitle.ifBlank { updated.channelKey },
+                isError = true,
+                messageFa = "$kindLabel$idTag رد شد: $cleanReason"
             )
             persistLocked()
         }
@@ -228,8 +287,8 @@ class PendingChannelProductStore(
                             sizes = obj.optString("sizes", ""),
                             colors = obj.optString("colors", ""),
                             description = obj.optString("description", ""),
-                            imageUrl = obj.optString("imageUrl", "").ifBlank { null },
-                            paymentUrl = obj.optString("paymentUrl", "").ifBlank { null },
+                            imageUrl = BaleFileReference.stripTokenToFilePath(obj.optString("imageUrl", "")),
+                            paymentUrl = obj.optString("paymentUrl", "").ifBlank { null }?.takeIf { !BaleFileReference.containsBotToken(it) },
                             aiCompleted = obj.optBoolean("aiCompleted", false),
                             aiConfidence = obj.optInt("aiConfidence", 70),
                             aiNote = obj.optString("aiNote", ""),
@@ -307,17 +366,17 @@ class PendingChannelProductStore(
                         .put("sourceChannelUsername", d.sourceChannelUsername)
                         .put("sourceChannelTitle", d.sourceChannelTitle)
                         .put("sourceMessageId", d.sourceMessageId)
-                        .put("rawPostText", d.rawPostText)
-                        .put("title", d.title)
+                        .put("rawPostText", SecretMasker.sanitizeText(d.rawPostText))
+                        .put("title", SecretMasker.sanitizeText(d.title))
                         .put("category", d.category)
                         .put("leatherType", d.leatherType)
                         .put("priceToman", d.priceToman)
                         .put("stockCount", d.stockCount)
                         .put("sizes", d.sizes)
                         .put("colors", d.colors)
-                        .put("description", d.description)
-                        .put("imageUrl", d.imageUrl.orEmpty())
-                        .put("paymentUrl", d.paymentUrl.orEmpty())
+                        .put("description", SecretMasker.sanitizeText(d.description))
+                        .put("imageUrl", BaleFileReference.stripTokenToFilePath(d.imageUrl).orEmpty())
+                        .put("paymentUrl", d.paymentUrl?.takeIf { !BaleFileReference.containsBotToken(it) }.orEmpty())
                         .put("aiCompleted", d.aiCompleted)
                         .put("aiConfidence", d.aiConfidence)
                         .put("aiNote", d.aiNote)

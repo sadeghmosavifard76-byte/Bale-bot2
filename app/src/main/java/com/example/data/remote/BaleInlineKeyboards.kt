@@ -4,19 +4,23 @@ import com.example.ai.ComplementaryLeatherItem
 import com.example.ai.NeedsDiscoverySettings
 import com.example.ai.NeedsDiscoveryStep
 import com.example.ai.RecommendedLeatherItem
+import com.example.data.local.OrderRecord
 import com.example.data.model.BotSettings
 import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
 import com.example.data.model.formatToman
 import com.example.finance.PaymentGatewayCatalog
 import com.example.finance.PaymentUrlNormalizer
+import com.example.util.FeatureFlags
 import org.json.JSONArray
 import org.json.JSONObject
 
 data class BaleInlineButton(
     val text: String,
     val url: String? = null,
-    val callbackData: String? = null
+    val callbackData: String? = null,
+    /** Gated strictly behind [FeatureFlags.MINI_APP_ENABLED]; NEVER serialized when false. */
+    val webAppUrl: String? = null
 )
 
 sealed interface BaleCallbackAction {
@@ -26,6 +30,7 @@ sealed interface BaleCallbackAction {
     data class OrderProduct(val productShortId: String) : BaleCallbackAction
     data class ProductSizeGuide(val productShortId: String) : BaleCallbackAction
     data class SelectGateway(val gatewayCode: String, val trackingCode: String) : BaleCallbackAction
+    data class PayOrder(val orderCode: String) : BaleCallbackAction
     data object OpenSizeGuide : BaleCallbackAction
     data object OpenShippingWarranty : BaleCallbackAction
     data object OpenConsultant : BaleCallbackAction
@@ -35,6 +40,8 @@ sealed interface BaleCallbackAction {
     data class NeedsAnswer(val stepCode: String, val optionIndex: Int) : BaleCallbackAction
     data class NeedsOther(val stepCode: String) : BaleCallbackAction
     data object NeedsBestsellers : BaleCallbackAction
+    data class PaidSendReceipt(val orderCode: String) : BaleCallbackAction
+    data class CancelReceipt(val orderCode: String) : BaleCallbackAction
     data class Invalid(val reason: String) : BaleCallbackAction
 }
 
@@ -56,33 +63,27 @@ object BaleInlineKeyboards {
     private const val MAX_CALLBACK_BYTES = 64
 
     const val BTN_DISABLE_VOICE = "🔇 لغو پیام صوتی"
-    const val BTN_ENABLE_VOICE = "🔊 فعال‌سازی پیام صوتی"
+    const val BTN_ENABLE_VOICE = "🔊 فعال‌سازی صوتی"
+    const val BTN_ENABLE_VOICE_LEGACY = "🔊 فعال‌سازی پیام صوتی"
     const val CALLBACK_TOGGLE_VOICE = "vpref:toggle"
+    const val BTN_PAID_SEND_RECEIPT = "✅ واریز کردم، ارسال رسید"
+    const val BTN_CANCEL_RECEIPT = "❌ انصراف"
 
-    fun voiceToggleLabel(voiceEnabled: Boolean): String =
-        if (voiceEnabled) BTN_DISABLE_VOICE else BTN_ENABLE_VOICE
+    fun voiceToggleLabel(
+        voiceEnabled: Boolean,
+        config: PersistentKeyboardConfig = PersistentKeyboardConfig()
+    ): String = config.buttonFor(PersistentKeyboardAction.VOICE_TOGGLE).effectiveLabel(voiceEnabled)
 
     /**
      * Detects whether an incoming customer text message is a tap on the persistent
-     * ReplyKeyboard voice preference button.
-     * Returns `false` for mute ("🔇 لغو پیام صوتی"), `true` for unmute ("🔊 فعال‌سازی پیام صوتی"),
-     * or `null` for any regular customer message.
+     * ReplyKeyboard voice preference button (works with/without emoji, spaces, and custom labels).
      */
-    fun detectVoiceToggleTextCommand(rawText: String?): Boolean? {
-        val clean = rawText?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
-        if (clean.isEmpty()) return null
-        val compact = clean.replace('\u200C', ' ').replace(Regex("\\s+"), " ")
-        return when {
-            clean == BTN_DISABLE_VOICE ||
-                "لغو پیام صوتی" in compact ||
-                "غیرفعال سازی پیام صوتی" in compact ||
-                "خاموش کردن پیام صوتی" in compact -> false
-            clean == BTN_ENABLE_VOICE ||
-                "فعال سازی پیام صوتی" in compact ||
-                "فعالسازی پیام صوتی" in compact ||
-                "روشن کردن پیام صوتی" in compact -> true
-            else -> null
-        }
+    fun detectVoiceToggleTextCommand(
+        rawText: String?,
+        config: PersistentKeyboardConfig = PersistentKeyboardConfig()
+    ): Boolean? {
+        val cmd = PersistentKeyboardCommandMatcher.match(rawText, config)
+        return (cmd as? PersistentKeyboardCommand.VoiceToggle)?.explicitTarget
     }
 
     fun buildValidCallbackData(prefix: String, vararg parts: String): String {
@@ -108,10 +109,10 @@ object BaleInlineKeyboards {
     }
 
     fun parseCallbackData(raw: String?): BaleCallbackAction {
-        if (!isValidCallbackData(raw)) {
+        if (raw == null || !isValidCallbackData(raw)) {
             return BaleCallbackAction.Invalid("داده دکمه شیشه‌ای نامعتبر است.")
         }
-        val parts = raw!!.split(":")
+        val parts = raw.split(":")
         return when (parts.firstOrNull()) {
             "menu" -> when (parts.getOrNull(1)) {
                 "home" -> BaleCallbackAction.OpenMainMenu
@@ -146,6 +147,11 @@ object BaleInlineKeyboards {
                 if (gw.isBlank()) BaleCallbackAction.Invalid("کد درگاه نامعتبر است.")
                 else BaleCallbackAction.SelectGateway(gw, trk)
             }
+            "payord" -> {
+                val code = parts.getOrNull(1).orEmpty()
+                if (code.isBlank()) BaleCallbackAction.Invalid("کد سفارش نامعتبر است.")
+                else BaleCallbackAction.PayOrder(code)
+            }
             "voc" -> {
                 val key = parts.getOrNull(1).orEmpty()
                 if (key.isBlank()) BaleCallbackAction.Invalid("شناسه پیام صوتی خالی است.")
@@ -173,6 +179,17 @@ object BaleInlineKeyboards {
                 "best" -> BaleCallbackAction.NeedsBestsellers
                 else -> BaleCallbackAction.Invalid("دستور نیازسنجی ناشناخته است.")
             }
+            "rcpt" -> when (parts.getOrNull(1)) {
+                "paid" -> {
+                    val code = parts.getOrNull(2).orEmpty().ifBlank { "order" }
+                    BaleCallbackAction.PaidSendReceipt(code)
+                }
+                "cancel" -> {
+                    val code = parts.getOrNull(2).orEmpty().ifBlank { "order" }
+                    BaleCallbackAction.CancelReceipt(code)
+                }
+                else -> BaleCallbackAction.Invalid("دستور رسید پرداخت نامعتبر است.")
+            }
             else -> BaleCallbackAction.Invalid("الگوی callback_data پشتیبانی نمی‌شود.")
         }
     }
@@ -187,7 +204,13 @@ object BaleInlineKeyboards {
                 val obj = JSONObject().put("text", label)
                 val cleanUrl = PaymentUrlNormalizer.normalize(btn.url)
                 val cleanCb = btn.callbackData?.trim()?.takeIf { isValidCallbackData(it) }
+                val cleanWebApp = if (FeatureFlags.MINI_APP_ENABLED) {
+                    PaymentUrlNormalizer.normalize(btn.webAppUrl)
+                } else {
+                    null
+                }
                 when {
+                    cleanWebApp != null -> obj.put("web_app", JSONObject().put("url", cleanWebApp))
                     cleanUrl != null -> obj.put("url", cleanUrl)
                     cleanCb != null -> obj.put("callback_data", cleanCb)
                     else -> continue
@@ -203,6 +226,46 @@ object BaleInlineKeyboards {
         } else {
             null
         }
+    }
+
+    private fun toReplyMarkupJsonOrEmpty(rows: List<List<BaleInlineButton>>): JSONObject =
+        toReplyMarkupJson(rows) ?: JSONObject().put("inline_keyboard", JSONArray())
+
+    /**
+     * Stage 11 safety sanitizer: when [FeatureFlags.MINI_APP_ENABLED] is false,
+     * guarantees NO `web_app` button or field can ever be emitted in any outgoing `reply_markup`.
+     */
+    fun sanitizeMarkupForFeatureFlags(markup: JSONObject?): JSONObject? {
+        if (markup == null || FeatureFlags.MINI_APP_ENABLED) return markup
+        val copy = JSONObject(markup.toString())
+        fun stripRows(arrayKey: String) {
+            val rows = copy.optJSONArray(arrayKey) ?: return
+            val cleanRows = JSONArray()
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONArray(i) ?: continue
+                val cleanRow = JSONArray()
+                for (j in 0 until row.length()) {
+                    val btn = row.optJSONObject(j) ?: continue
+                    if (btn.has("web_app")) {
+                        btn.remove("web_app")
+                        // For inline buttons that only had web_app, drop the button completely
+                        if (arrayKey == "inline_keyboard" && !btn.has("url") && !btn.has("callback_data")) {
+                            continue
+                        }
+                    }
+                    cleanRow.put(btn)
+                }
+                if (cleanRow.length() > 0) cleanRows.put(cleanRow)
+            }
+            if (cleanRows.length() > 0) {
+                copy.put(arrayKey, cleanRows)
+            } else {
+                copy.remove(arrayKey)
+            }
+        }
+        stripRows("inline_keyboard")
+        stripRows("keyboard")
+        return if (copy.has("inline_keyboard") || copy.has("keyboard")) copy else null
     }
 
     fun singleUrlButton(buttonText: String?, buttonUrl: String?): JSONObject? {
@@ -240,11 +303,24 @@ object BaleInlineKeyboards {
     }
 
     /**
-     * Persistent bottom ReplyKeyboardMarkup containing the single voice preference toggle button
-     * ("🔇 لغو پیام صوتی" when enabled, or "🔊 فعال‌سازی پیام صوتی" when disabled).
+     * Stage 11: Builds the full 4-row persistent bottom ReplyKeyboardMarkup (without Mini App),
+     * adapting the voice toggle label dynamically to the user's [voiceEnabled] state.
      */
-    fun voiceToggleReplyKeyboard(voiceEnabled: Boolean): JSONObject {
-        val buttonObj = JSONObject().put("text", voiceToggleLabel(voiceEnabled))
+    fun persistentMainReplyKeyboard(
+        voiceEnabled: Boolean,
+        config: PersistentKeyboardConfig = PersistentKeyboardConfig()
+    ): JSONObject? = sanitizeMarkupForFeatureFlags(config.toReplyKeyboardMarkupJson(voiceEnabled))
+
+    /**
+     * Persistent bottom ReplyKeyboardMarkup (Stage 11 full 4-row menu with dynamic voice toggle).
+     * Falls back to a minimal 1-button toggle ONLY if the manager explicitly turned off every button.
+     */
+    fun voiceToggleReplyKeyboard(
+        voiceEnabled: Boolean,
+        config: PersistentKeyboardConfig = PersistentKeyboardConfig()
+    ): JSONObject {
+        persistentMainReplyKeyboard(voiceEnabled, config)?.let { return it }
+        val buttonObj = JSONObject().put("text", voiceToggleLabel(voiceEnabled, config))
         val row = JSONArray().put(buttonObj)
         val keyboard = JSONArray().put(row)
         return JSONObject().apply {
@@ -256,12 +332,16 @@ object BaleInlineKeyboards {
     }
 
     /**
-     * Appends the persistent voice toggle inline button ("🔇 لغو پیام صوتی" / "🔊 فعال‌سازی پیام صوتی")
+     * Appends the persistent voice toggle inline button ("🔇 لغو پیام صوتی" / "🔊 فعال‌سازی صوتی")
      * as the final row of an existing InlineKeyboardMarkup (replacing any previous toggle row).
      */
-    fun appendVoiceToggleButton(existingMarkup: JSONObject?, voiceEnabled: Boolean): JSONObject {
+    fun appendVoiceToggleButton(
+        existingMarkup: JSONObject?,
+        voiceEnabled: Boolean,
+        config: PersistentKeyboardConfig = PersistentKeyboardConfig()
+    ): JSONObject {
         val toggleBtnObj = JSONObject()
-            .put("text", voiceToggleLabel(voiceEnabled))
+            .put("text", voiceToggleLabel(voiceEnabled, config))
             .put("callback_data", CALLBACK_TOGGLE_VOICE)
 
         val rowsArray = JSONArray()
@@ -283,18 +363,101 @@ object BaleInlineKeyboards {
     }
 
     /**
-     * Ensures the voice preference toggle button is ALWAYS accessible:
-     * - If [existingInlineMarkup] already carries inline buttons, appends the toggle button as the last row.
-     * - Otherwise attaches the persistent bottom ReplyKeyboardMarkup.
+     * Preserves inline buttons under messages (order, size/color, payment, needs-discovery).
+     * When no inline keyboard is attached, supplies the persistent bottom ReplyKeyboardMarkup
+     * (which OutboundGuard automatically strips if already delivered unchanged to that chat).
      */
-    fun attachVoiceToggleMarkup(existingInlineMarkup: JSONObject?, voiceEnabled: Boolean): JSONObject {
+    fun attachVoiceToggleMarkup(
+        existingInlineMarkup: JSONObject?,
+        voiceEnabled: Boolean,
+        config: PersistentKeyboardConfig = PersistentKeyboardConfig()
+    ): JSONObject {
         val hasInlineRows = (existingInlineMarkup?.optJSONArray("inline_keyboard")?.length() ?: 0) > 0
         return if (hasInlineRows) {
-            appendVoiceToggleButton(existingInlineMarkup, voiceEnabled)
+            appendVoiceToggleButton(existingInlineMarkup, voiceEnabled, config)
         } else {
-            voiceToggleReplyKeyboard(voiceEnabled)
+            voiceToggleReplyKeyboard(voiceEnabled, config)
         }
     }
+
+    /**
+     * Appends the two mandatory post-payment receipt inline buttons
+     * («✅ واریز کردم، ارسال رسید» and «❌ انصراف») linked to [orderCode].
+     */
+    fun appendReceiptActionButtons(
+        existingMarkup: JSONObject?,
+        orderCode: String
+    ): JSONObject {
+        val cleanCode = orderCode.trim().ifBlank { "order" }.take(20)
+        val paidBtnObj = JSONObject()
+            .put("text", BTN_PAID_SEND_RECEIPT)
+            .put("callback_data", buildValidCallbackData("rcpt", "paid", cleanCode))
+        val cancelBtnObj = JSONObject()
+            .put("text", BTN_CANCEL_RECEIPT)
+            .put("callback_data", buildValidCallbackData("rcpt", "cancel", cleanCode))
+
+        val rowsArray = JSONArray()
+        val existingRows = existingMarkup?.optJSONArray("inline_keyboard")
+        if (existingRows != null) {
+            for (i in 0 until existingRows.length()) {
+                val row = existingRows.optJSONArray(i) ?: continue
+                val clonedRow = JSONArray()
+                for (j in 0 until row.length()) {
+                    val item = row.optJSONObject(j) ?: continue
+                    val cb = item.optString("callback_data")
+                    if (cb.startsWith("rcpt:")) continue
+                    clonedRow.put(JSONObject(item.toString()))
+                }
+                if (clonedRow.length() > 0) rowsArray.put(clonedRow)
+            }
+        }
+        rowsArray.put(JSONArray().put(paidBtnObj))
+        rowsArray.put(JSONArray().put(cancelBtnObj))
+        return JSONObject().put("inline_keyboard", rowsArray)
+    }
+
+    /**
+     * Inline keyboard with only the «❌ انصراف» button while awaiting the receipt photo.
+     */
+    fun cancelReceiptOnlyKeyboard(orderCode: String): JSONObject {
+        val cleanCode = orderCode.trim().ifBlank { "order" }.take(20)
+        return toReplyMarkupJsonOrEmpty(
+            listOf(
+                listOf(
+                    BaleInlineButton(
+                        text = BTN_CANCEL_RECEIPT,
+                        callbackData = buildValidCallbackData("rcpt", "cancel", cleanCode)
+                    )
+                )
+            )
+        )
+    }
+
+    /**
+     * Stage 11: Inline payment buttons for unpaid orders shown inside «🛒 سفارش‌های من».
+     */
+    fun unpaidOrdersPaymentKeyboard(unpaidOrders: List<OrderRecord>): JSONObject? {
+        if (unpaidOrders.isEmpty()) return null
+        val rows = unpaidOrders.take(5).map { order ->
+            val cleanCode = order.orderCode.trim().ifBlank { order.id.take(12) }
+            listOf(
+                BaleInlineButton(
+                    text = "💳 پرداخت سفارش $cleanCode (${formatToman(order.totalPriceToman)})",
+                    callbackData = buildValidCallbackData("payord", cleanCode)
+                )
+            )
+        }
+        return toReplyMarkupJson(rows)
+    }
+
+    /**
+     * Stage 11: Quick inline CTA when customer taps «💳 پرداخت» without an open order yet.
+     */
+    fun openCatalogQuickKeyboard(): JSONObject = toReplyMarkupJsonOrEmpty(
+        listOf(
+            listOf(BaleInlineButton("📋 مشاهده کاتالوگ محصولات", callbackData = buildValidCallbackData("cat", "0")))
+        )
+    )
 
     /** 1) Main store inline menu keyboard */
     fun mainMenuKeyboard(): JSONObject {
@@ -311,7 +474,7 @@ object BaleInlineKeyboards {
                 BaleInlineButton("💳 پرداخت و اقساط", callbackData = buildValidCallbackData("menu", "pay"))
             )
         )
-        return toReplyMarkupJson(rows)!!
+        return toReplyMarkupJsonOrEmpty(rows)
     }
 
     /**
@@ -341,7 +504,7 @@ object BaleInlineKeyboards {
                 BaleInlineButton("👜 کاتالوگ", callbackData = buildValidCallbackData("cat", "0"))
             )
         )
-        return toReplyMarkupJson(rows)!!
+        return toReplyMarkupJsonOrEmpty(rows)
     }
 
     /** 3) Paginated catalog product list keyboard */
@@ -370,7 +533,7 @@ object BaleInlineKeyboards {
         }
         if (navRow.isNotEmpty()) rows.add(navRow)
         rows.add(listOf(BaleInlineButton("🏠 منوی اصلی", callbackData = buildValidCallbackData("menu", "home"))))
-        return toReplyMarkupJson(rows)!!
+        return toReplyMarkupJsonOrEmpty(rows)
     }
 
     /**
@@ -471,7 +634,7 @@ object BaleInlineKeyboards {
                 )
             )
         )
-        return toReplyMarkupJson(rows)!!
+        return toReplyMarkupJsonOrEmpty(rows)
     }
 
     /**
@@ -515,6 +678,6 @@ object BaleInlineKeyboards {
                 BaleInlineButton("💳 روش‌های پرداخت", callbackData = buildValidCallbackData("menu", "pay"))
             )
         )
-        return toReplyMarkupJson(rows)!!
+        return toReplyMarkupJsonOrEmpty(rows)
     }
 }

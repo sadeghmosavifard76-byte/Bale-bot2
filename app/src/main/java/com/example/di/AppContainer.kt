@@ -295,7 +295,8 @@ class AppContainer(context: Context) {
         autoRespondMatches: Boolean,
         settingsOverride: BotSettings? = null,
         rulesOverride: List<AutoReplyRule>? = null,
-        productsOverride: List<LeatherProduct>? = null
+        productsOverride: List<LeatherProduct>? = null,
+        pollTimeoutSeconds: Int = 0
     ): Result<BaleSyncResult> = syncMutex.withLock {
         val settings = settingsOverride
             ?: preferencesRepository.settingsFlow.firstOrNull()
@@ -314,13 +315,21 @@ class AppContainer(context: Context) {
             }
         }
 
-        var batchRes = baleService.getUpdatesBatch(token = token, offset = lastUpdateOffset).toKotlinResult()
+        var batchRes = baleService.getUpdatesBatch(
+            token = token,
+            offset = lastUpdateOffset,
+            timeoutSeconds = pollTimeoutSeconds
+        ).toKotlinResult()
         val initialErrMsg = batchRes.exceptionOrNull()?.message.orEmpty().lowercase()
         if (batchRes.isFailure && ("webhook" in initialErrMsg || "وبهوک" in initialErrMsg || "409" in initialErrMsg)) {
             // Automatically clear stale webhook blocking getUpdates and retry once
             val cleared = baleService.deleteWebhook(token)
             if (cleared.isSuccess) {
-                batchRes = baleService.getUpdatesBatch(token = token, offset = lastUpdateOffset).toKotlinResult()
+                batchRes = baleService.getUpdatesBatch(
+                    token = token,
+                    offset = lastUpdateOffset,
+                    timeoutSeconds = pollTimeoutSeconds
+                ).toKotlinResult()
             }
         }
         val batch = batchRes.getOrElse { return Result.failure(it) }
@@ -386,16 +395,51 @@ class AppContainer(context: Context) {
             }
         }
 
-        if (settings.autoImportChannelProductsEnabled && channelPosts.isNotEmpty()) {
+        if (channelPosts.isNotEmpty()) {
             val configuredChannels = settings.sourceChannelList()
+            val checkedChannelsThisBatch = HashSet<String>()
             for (post in channelPosts.sortedBy { it.updateId }) {
                 if (!tryClaimUpdate(updateId = post.updateId, callbackId = null, nowMs = nowMs)) continue
-                val matches = if (configuredChannels.isEmpty()) {
-                    true
-                } else {
-                    channelProductAiExtractor.matchesConfiguredChannel(post, configuredChannels)
+
+                // Lazily refresh getChatMember admin status for discovered/active channels
+                val chLookup = post.chatId.ifBlank { post.channelUsername }
+                if (chLookup.isNotBlank() && checkedChannelsThisBatch.add(chLookup)) {
+                    val existingSt = pendingChannelProductStore.channelStatuses.value.firstOrNull {
+                        (post.chatId.isNotBlank() && it.resolvedChatId == post.chatId) ||
+                            (post.channelUsername.isNotBlank() && it.channelUsername.equals(post.channelUsername, ignoreCase = true))
+                    }
+                    val needsAdminCheck = existingSt == null ||
+                        existingSt.isBotAdmin == null ||
+                        (nowMs - existingSt.lastAdminCheckEpochMs) > 10 * 60_000L
+                    if (needsAdminCheck) {
+                        runCatching {
+                            baleService.checkBotAdminInChannel(token, chLookup).onSuccess { checkRes ->
+                                pendingChannelProductStore.recordAdminCheck(checkRes)
+                            }
+                        }
+                    }
                 }
-                if (!matches) continue
+
+                // Regular channel_post respects autoImport toggle; manual forward-to-import ALWAYS runs
+                if (!post.isForwarded && !settings.autoImportChannelProductsEnabled) {
+                    pendingChannelProductStore.recordPostRejected(
+                        post = post,
+                        reasonFa = "استخراج خودکار پست‌های کانال خاموش است (برای ورود دستی، پست را فوروارد کنید یا سوئیچ را روشن کنید)."
+                    )
+                    continue
+                }
+
+                val matches = channelProductAiExtractor.matchesConfiguredChannel(post, configuredChannels)
+                if (!matches) {
+                    val label = post.channelTitle.ifBlank {
+                        post.channelUsername.takeIf { it.isNotBlank() }?.let { "@$it" } ?: post.chatId
+                    }
+                    pendingChannelProductStore.recordPostRejected(
+                        post = post,
+                        reasonFa = "کانال «$label» با کانال‌های هدف تنظیم‌شده (${configuredChannels.joinToString("، ")}) مطابقت ندارد."
+                    )
+                    continue
+                }
                 if (ingestSingleChannelPost(post, token, settings)) {
                     importedDrafts++
                 }
@@ -560,12 +604,26 @@ class AppContainer(context: Context) {
         token: String,
         settings: BotSettings
     ): Boolean {
-        val channelLabel = post.channelUsername.ifBlank { post.channelTitle.ifBlank { post.chatId } }
-        pendingChannelProductStore.recordChannelPostReceived(post)
+        val channelLabel = post.channelTitle.ifBlank { post.channelUsername.ifBlank { post.chatId } }
 
-        if (!post.isEdited && pendingChannelProductStore.hasSeenPost(post.chatId, post.messageId)) {
+        if (post.text.isBlank() && post.photoFileId.isNullOrBlank() && post.photoDownloadUrl.isNullOrBlank()) {
+            pendingChannelProductStore.recordPostRejected(
+                post = post,
+                reasonFa = "پست فاقد متن/کپشن و عکس قابل استخراج بود."
+            )
             return false
         }
+
+        if (!post.isEdited && pendingChannelProductStore.hasSeenPost(post.chatId, post.messageId)) {
+            pendingChannelProductStore.recordPostRejected(
+                post = post,
+                reasonFa = "این پست قبلاً بررسی یا در صف تأیید ثبت شده است (تکراری)."
+            )
+            return false
+        }
+
+        pendingChannelProductStore.recordChannelPostReceived(post)
+
         var localPhotoUri: String? = null
         var photoBitmap: android.graphics.Bitmap? = null
         val photoFileId = post.photoFileId
@@ -580,9 +638,7 @@ class AppContainer(context: Context) {
                         bytes = dl
                     )
                 }
-                if (savedFile != null) {
-                    localPhotoUri = Uri.fromFile(savedFile).toString()
-                }
+                localPhotoUri = Uri.fromFile(savedFile).toString()
                 photoBitmap = withContext(Dispatchers.IO) {
                     runCatching {
                         val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
@@ -604,12 +660,12 @@ class AppContainer(context: Context) {
                 aiConfig = AiRequestConfig.fromSettings(settings),
                 localPhotoUri = localPhotoUri,
                 attachedBitmap = photoBitmap,
-                forceIncludeAsProduct = false
+                forceIncludeAsProduct = post.isForwarded
             )
         } catch (e: Exception) {
-            pendingChannelProductStore.recordChannelError(
-                channelLabel = channelLabel,
-                errorMessageFa = "خطا در تحلیل هوش مصنوعی پست #${post.messageId}: ${SecretMasker.safeMessage(e, "خطای پردازش")}"
+            pendingChannelProductStore.recordPostRejected(
+                post = post,
+                reasonFa = "خطا در تحلیل هوش مصنوعی: ${SecretMasker.safeMessage(e, "خطای پردازش")}"
             )
             return false
         }
@@ -619,6 +675,10 @@ class AppContainer(context: Context) {
             pendingChannelProductStore.recordChannelPostReceived(post, extractedProductTitle = draft.title)
             true
         } else {
+            pendingChannelProductStore.recordPostRejected(
+                post = post,
+                reasonFa = "پست به عنوان معرفی محصول تشخیص داده نشد (اطلاعیه یا پیام غیرفروشی)."
+            )
             pendingChannelProductStore.markPostSeen(post.chatId, post.messageId)
             false
         }

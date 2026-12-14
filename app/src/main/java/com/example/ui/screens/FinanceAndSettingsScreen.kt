@@ -53,6 +53,8 @@ import com.example.ai.NeedsDiscoverySettings
 import com.example.ai.TtsConfig
 import com.example.ai.VoiceDispatchLogEntry
 import com.example.crm.FollowUpSettings
+import com.example.data.local.CustomerRecord
+import com.example.data.local.OrderRecord
 import com.example.data.local.database.entities.FinancialEventEntity
 import com.example.data.model.BotContact
 import com.example.data.model.BotSettings
@@ -104,8 +106,11 @@ fun FinanceAndSettingsScreen(
     onSaveDefaultTtsConfig: (TtsConfig) -> Unit = {},
     onSaveNeedsDiscoverySettings: (NeedsDiscoverySettings) -> Unit = {},
     financialEvents: List<FinancialEventEntity> = emptyList(),
+    orders: List<OrderRecord> = emptyList(),
+    customersMap: Map<String, CustomerRecord> = emptyMap(),
     onChangeFinancialEventStatus: (String, String) -> Unit = { _, _ -> },
     onApproveReceipt: (FinancialEventEntity) -> Unit = {},
+    onRejectReceipt: (FinancialEventEntity, String) -> Unit = { _, _ -> },
     onSaveFollowUpSettings: (FollowUpSettings) -> Unit = {}
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
@@ -132,10 +137,27 @@ fun FinanceAndSettingsScreen(
                 )
             }
             item {
+                val pendingReceipts = remember(financialEvents) {
+                    financialEvents.count {
+                        it.financeStatus == FinancialEventEntity.STATUS_AWAITING_RECEIPT_APPROVAL ||
+                            (it.eventType == FinancialEventEntity.EVENT_RECEIPT_SUBMITTED &&
+                                !it.receiptApproved &&
+                                it.financeStatus != FinancialEventEntity.STATUS_PAID &&
+                                it.financeStatus != FinancialEventEntity.STATUS_RECEIPT_REJECTED)
+                    }
+                }
                 FilterChip(
                     selected = selectedSubTab == 3,
                     onClick = { selectedSubTab = 3 },
-                    label = { Text("رویدادها و رسیدها (${financialEvents.size})") },
+                    label = {
+                        Text(
+                            if (pendingReceipts > 0) {
+                                "در انتظار تأیید رسید ($pendingReceipts)"
+                            } else {
+                                "رویدادها و رسیدها (${financialEvents.size})"
+                            }
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.testTag("finance_subtab_ledger")
                 )
@@ -178,9 +200,12 @@ fun FinanceAndSettingsScreen(
                 )
                 3 -> FinancialLedgerSection(
                     events = financialEvents,
+                    orders = orders,
+                    customersMap = customersMap,
                     isBusy = isBusy,
                     onChangeStatus = onChangeFinancialEventStatus,
-                    onApproveReceipt = onApproveReceipt
+                    onApproveReceipt = onApproveReceipt,
+                    onRejectReceipt = onRejectReceipt
                 )
                 2 -> VoiceSettingsPanel(
                     settings = settings,

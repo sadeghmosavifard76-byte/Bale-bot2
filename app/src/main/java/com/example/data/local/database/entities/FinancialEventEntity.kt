@@ -44,17 +44,21 @@ data class FinancialEventEntity(
         const val EVENT_RECEIPT_SUBMITTED = "RECEIPT_SUBMITTED"
         const val EVENT_PAYMENT_SUCCEEDED = "PAYMENT_SUCCEEDED"
 
-        // 4 required Finance list statuses
+        // Finance list statuses
+        const val STATUS_AWAITING_RECEIPT_APPROVAL = "AWAITING_RECEIPT_APPROVAL"
         const val STATUS_AWAITING_PAYMENT = "AWAITING_PAYMENT"
         const val STATUS_INCOMPLETE_INFO = "INCOMPLETE_INFO"
         const val STATUS_NEEDS_FOLLOW_UP = "NEEDS_FOLLOW_UP"
         const val STATUS_PAID = "PAID"
+        const val STATUS_RECEIPT_REJECTED = "RECEIPT_REJECTED"
 
         val ALL_STATUSES = listOf(
+            STATUS_AWAITING_RECEIPT_APPROVAL,
             STATUS_AWAITING_PAYMENT,
             STATUS_INCOMPLETE_INFO,
             STATUS_NEEDS_FOLLOW_UP,
-            STATUS_PAID
+            STATUS_PAID,
+            STATUS_RECEIPT_REJECTED
         )
 
         fun eventTypeLabelFa(type: String): String = when (type) {
@@ -66,10 +70,12 @@ data class FinancialEventEntity(
         }
 
         fun financeStatusLabelFa(status: String): String = when (status) {
+            STATUS_AWAITING_RECEIPT_APPROVAL -> "در انتظار تأیید رسید"
             STATUS_AWAITING_PAYMENT -> "در انتظار پرداخت"
             STATUS_INCOMPLETE_INFO -> "اطلاعات ناقص"
             STATUS_NEEDS_FOLLOW_UP -> "نیاز به پیگیری"
             STATUS_PAID -> "پرداخت‌شده"
+            STATUS_RECEIPT_REJECTED -> "رسید رد شده"
             else -> status
         }
     }

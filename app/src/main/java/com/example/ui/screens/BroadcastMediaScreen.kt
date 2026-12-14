@@ -696,6 +696,7 @@ private fun CrmInboxTab(
                 )
             },
             customerCode = customersMap[thread.chatId]?.customerCode.orEmpty(),
+            customerRecord = customersMap[thread.chatId],
             crmMeta = crmMetaMap[thread.chatId],
             followUpSchedule = followUpSchedulesMap[thread.chatId],
             onSaveCrmMeta = { stage, hotness, notes, birthdayOptIn ->

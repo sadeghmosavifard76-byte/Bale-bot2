@@ -288,8 +288,9 @@ class OutboundGuardTest {
             assertTrue(sentText.contains(testCard))
             assertTrue(sentText.contains("رضا چرمی"))
             val replyMarkup = secondJson.optJSONObject("reply_markup")
-            assertFalse("Must NOT resend multi-gateway inline menu!", replyMarkup?.has("inline_keyboard") == true)
-            assertTrue("Persistent voice toggle ReplyKeyboard should remain accessible", replyMarkup?.has("keyboard") == true)
+            val markupStr = replyMarkup?.toString().orEmpty()
+            assertFalse("Must NOT resend multi-gateway inline menu!", markupStr.contains("pay:card:") || markupStr.contains("pay:bale:"))
+            assertTrue("Must attach post-payment receipt inline buttons", markupStr.contains("rcpt:paid:") && markupStr.contains("rcpt:cancel:"))
 
             // Stored CRM log must mask the raw bank card digits
             val storedText = crmStore.threads.value.firstOrNull { it.chatId == "770011" }?.messages?.lastOrNull()?.text.orEmpty()

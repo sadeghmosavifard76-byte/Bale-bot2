@@ -17,6 +17,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.BuildConfig
+import com.example.util.SecretMasker
 import com.example.ai.PersianTtsTextNormalizer
 import com.example.ai.TtsProvider
 import com.example.ai.TtsSynthesisResult
@@ -255,9 +256,10 @@ class VoiceAudioHelper(private val appContext: Context) {
                 }
                 exoPlayer = player
             } catch (e: Exception) {
-                if (BuildConfig.DEBUG) Log.e(TAG, "Media3 playback init error", e)
+                val safeMsg = SecretMasker.safeMessage(e, "امکان پخش صوت وجود ندارد.")
+                if (BuildConfig.DEBUG) Log.e(TAG, "Media3 playback init error: $safeMsg")
                 stopExoPlayerInternal()
-                onError(e.localizedMessage ?: "امکان پخش صوت وجود ندارد.")
+                onError(safeMsg)
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {

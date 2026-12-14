@@ -55,6 +55,18 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" \
             -Dorg.gradle.workers.max=2
 
+      - name: Run Debug Unit Tests
+        run: |
+          ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" \
+            -Dorg.gradle.workers.max=2
+
+      - name: Run Android Lint
+        run: |
+          ./gradlew :app:lintDebug --no-daemon --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" \
+            -Dorg.gradle.workers.max=2
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:

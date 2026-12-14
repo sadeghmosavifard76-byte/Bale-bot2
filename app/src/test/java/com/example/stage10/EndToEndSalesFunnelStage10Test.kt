@@ -129,7 +129,7 @@ class EndToEndSalesFunnelStage10Test {
         voicePrefStore = ChatVoicePreferenceStore(db.chatPreferenceDao())
         orderStateStore = ChatOrderStateStore(db.chatOrderStateDao())
         needProfileStore = CustomerNeedProfileStore(db.customerNeedProfileDao())
-        customerOrderStore = CustomerOrderStore(db.customerDao(), db.orderDao(), PiiEncryptor())
+        customerOrderStore = CustomerOrderStore(db.customerDao(), db.orderDao(), PiiEncryptor.forJvmTest())
         financeCrmStore = FinanceCrmFollowUpStore(
             financialEventDao = db.financialEventDao(),
             crmMetaDao = db.crmCustomerMetaDao(),

@@ -38,17 +38,30 @@ data class ChatOrderStateEntity(
     val lastFallbackKey: String = "",
     val updatedAtEpochMs: Long = System.currentTimeMillis()
 ) {
+    fun isAwaitingReceipt(): Boolean = stage.equals(STAGE_AWAITING_RECEIPT, ignoreCase = true)
+
+    fun pendingReceiptOrderCode(): String =
+        if (lastIntent.startsWith(AWAITING_RECEIPT_ORDER_PREFIX)) {
+            lastIntent.removePrefix(AWAITING_RECEIPT_ORDER_PREFIX).trim()
+        } else {
+            ""
+        }
+
     companion object {
         const val STAGE_DISCOVERY = "DISCOVERY"
         const val STAGE_PRODUCT_SELECTED = "PRODUCT_SELECTED"
         const val STAGE_COLLECTING_SPECS = "COLLECTING_SPECS"
         const val STAGE_PAYMENT_READY = "PAYMENT_READY"
+        const val STAGE_AWAITING_RECEIPT = "AWAITING_RECEIPT"
         const val STAGE_ORDER_CONFIRMED = "ORDER_CONFIRMED"
+
+        const val AWAITING_RECEIPT_ORDER_PREFIX = "AWAITING_RECEIPT_ORDER:"
 
         fun stageLabelFa(stage: String): String = when (stage.trim().uppercase()) {
             STAGE_PRODUCT_SELECTED -> "انتخاب محصول"
             STAGE_COLLECTING_SPECS -> "تکمیل مشخصات (رنگ/سایز/ارسال)"
             STAGE_PAYMENT_READY -> "آماده پرداخت و نهایی‌سازی"
+            STAGE_AWAITING_RECEIPT -> "در انتظار ارسال رسید"
             STAGE_ORDER_CONFIRMED -> "سفارش تأییدشده"
             else -> "کشف نیاز و مشاوره"
         }

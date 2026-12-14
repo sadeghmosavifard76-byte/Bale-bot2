@@ -19,6 +19,9 @@ interface OrderDao {
     @Query("SELECT * FROM orders WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): OrderEntity?
 
+    @Query("SELECT * FROM orders WHERE chatId = :chatId ORDER BY updatedAtEpochMs DESC")
+    suspend fun getByChatIdOnce(chatId: String): List<OrderEntity>
+
     @Query("SELECT * FROM orders WHERE chatId = :chatId ORDER BY updatedAtEpochMs DESC LIMIT 1")
     suspend fun getLatestForChat(chatId: String): OrderEntity?
 

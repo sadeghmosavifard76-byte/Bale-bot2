@@ -66,6 +66,53 @@ class ChatOrderStateStore(
     }
 
     /**
+     * Explicitly transitions the chat into AWAITING_RECEIPT for a specific order code
+     * so the customer's next photo is captured deterministically as that order's receipt.
+     */
+    suspend fun enterAwaitingReceipt(
+        chatId: String,
+        orderCode: String,
+        gatewayLabel: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): ChatOrderStateEntity {
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isEmpty()) return ChatOrderStateEntity(chatId = "")
+        val existing = getState(cleanChatId)
+        val cleanCode = orderCode.trim().ifBlank { "order" }
+        val updated = existing.copy(
+            stage = ChatOrderStateEntity.STAGE_AWAITING_RECEIPT,
+            paymentGateway = gatewayLabel.trim().ifBlank { existing.paymentGateway },
+            lastIntent = "${ChatOrderStateEntity.AWAITING_RECEIPT_ORDER_PREFIX}$cleanCode",
+            updatedAtEpochMs = nowMs
+        )
+        return saveState(updated)
+    }
+
+    /**
+     * Clears the AWAITING_RECEIPT state (after receipt capture or customer cancellation).
+     */
+    suspend fun clearAwaitingReceipt(
+        chatId: String,
+        nextStage: String = ChatOrderStateEntity.STAGE_PAYMENT_READY,
+        nowMs: Long = System.currentTimeMillis()
+    ): ChatOrderStateEntity {
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isEmpty()) return ChatOrderStateEntity(chatId = "")
+        val existing = getState(cleanChatId)
+        val clearedIntent = if (existing.lastIntent.startsWith(ChatOrderStateEntity.AWAITING_RECEIPT_ORDER_PREFIX)) {
+            ""
+        } else {
+            existing.lastIntent
+        }
+        val updated = existing.copy(
+            stage = nextStage,
+            lastIntent = clearedIntent,
+            updatedAtEpochMs = nowMs
+        )
+        return saveState(updated)
+    }
+
+    /**
      * Merges deterministic extractions + structured AI updates into the durable chat order state
      * without ever erasing previously known values with blanks.
      */
@@ -146,10 +193,12 @@ class ChatOrderStateStore(
             ChatOrderStateEntity.STAGE_PRODUCT_SELECTED,
             ChatOrderStateEntity.STAGE_COLLECTING_SPECS,
             ChatOrderStateEntity.STAGE_PAYMENT_READY,
+            ChatOrderStateEntity.STAGE_AWAITING_RECEIPT,
             ChatOrderStateEntity.STAGE_ORDER_CONFIRMED
         )
         val requestedStage = orderUpdate?.stage?.trim()?.uppercase()?.takeIf { it in validStages }
         val inferredStage = when {
+            existing.isAwaitingReceipt() -> ChatOrderStateEntity.STAGE_AWAITING_RECEIPT
             requestedStage != null -> requestedStage
             resolvedGateway.isNotBlank() && resolvedProductTitle.isNotBlank() -> ChatOrderStateEntity.STAGE_PAYMENT_READY
             resolvedProductTitle.isNotBlank() && (resolvedColor.isNotBlank() || resolvedSize.isNotBlank()) -> ChatOrderStateEntity.STAGE_COLLECTING_SPECS
@@ -157,7 +206,13 @@ class ChatOrderStateStore(
             else -> existing.stage
         }
 
-        val resolvedIntent = lastIntent?.trim()?.takeIf { it.isNotBlank() } ?: existing.lastIntent
+        val resolvedIntent = if (existing.isAwaitingReceipt() &&
+            existing.lastIntent.startsWith(ChatOrderStateEntity.AWAITING_RECEIPT_ORDER_PREFIX)
+        ) {
+            existing.lastIntent
+        } else {
+            lastIntent?.trim()?.takeIf { it.isNotBlank() } ?: existing.lastIntent
+        }
 
         val updated = existing.copy(
             stage = inferredStage,

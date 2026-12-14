@@ -126,7 +126,10 @@ data class BaleChannelPost(
     val photoFileId: String? = null,
     val photoDownloadUrl: String? = null,
     val dateEpochSeconds: Long = 0L,
-    val isEdited: Boolean = false
+    val isEdited: Boolean = false,
+    val isForwarded: Boolean = false,
+    val forwardedByChatId: String = "",
+    val forwardedByName: String = ""
 )
 
 /** Stage 9: Result of verifying whether the bot is an administrator in a Bale channel. */
@@ -317,6 +320,8 @@ data class BotSettings(
     val followUpIntervalsMinutesCsv: String = com.example.crm.FollowUpSettings.DEFAULT_INTERVALS_CSV,
     val birthdayReminderEnabled: Boolean = true,
     val birthdayReminderDaysBefore: Int = com.example.crm.FollowUpSettings.DEFAULT_BIRTHDAY_DAYS_BEFORE,
+    val persistentKeyboardJson: String = "",
+    val miniAppUrl: String = "",
     val broadcastRateLimitMs: Long = 500L
 ) {
     val isConfigured: Boolean
@@ -336,6 +341,9 @@ data class BotSettings(
 
     fun followUpSettings(): com.example.crm.FollowUpSettings =
         com.example.crm.FollowUpSettings.fromSettings(this)
+
+    fun persistentKeyboardConfig(): com.example.data.remote.PersistentKeyboardConfig =
+        com.example.data.remote.PersistentKeyboardConfig.fromSettings(this)
 
     fun activeAiModelLabel(): String = when (aiProviderEnum()) {
         AiProvider.FIREBASE_GEMINI -> aiPrimaryModel.ifBlank { AiProvider.FIREBASE_GEMINI.defaultModel }

@@ -113,6 +113,7 @@ fun CatalogScreen(
     onSaveProductSourceChannels: (String, Boolean) -> Unit = { _, _ -> },
     onVerifyBaleChannel: (String, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
     onScanBaleChannelsNow: () -> Unit = {},
+    onRefreshChannelAdminStatuses: () -> Unit = {},
     onExtractFromChannelPost: (String, String, Uri?) -> Unit = { _, _, _ -> },
     onApprovePendingProduct: (PendingChannelProduct, LeatherProduct?) -> Unit = { _, _ -> },
     onApproveAllPendingProducts: () -> Unit = {},
@@ -184,6 +185,7 @@ fun CatalogScreen(
                     onConfigureChannels = { showChannelConfigDialog = true },
                     onScanNow = onScanBaleChannelsNow,
                     onOpenManualAiImport = { showManualChannelPostDialog = true },
+                    onRefreshAdminStatus = onRefreshChannelAdminStatuses,
                     channelStatuses = channelStatuses,
                     channelLogs = channelLogs
                 )

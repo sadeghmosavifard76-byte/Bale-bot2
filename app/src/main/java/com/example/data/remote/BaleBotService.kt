@@ -19,12 +19,18 @@ import com.example.util.TokenValidationResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -136,17 +142,40 @@ class BaleBotService(
         )
     }
 
+    private suspend fun executeCallCancellable(
+        httpClient: OkHttpClient,
+        request: Request
+    ): Response = suspendCancellableCoroutine { cont ->
+        val call = httpClient.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response)
+                } else {
+                    response.close()
+                }
+            }
+        })
+    }
+
     private suspend fun executeJsonWithRetry(
         allowRetryOnAmbiguousError: Boolean = true,
+        httpClient: OkHttpClient = client,
+        maxRetryAttempts: Int = MAX_RETRY_ATTEMPTS,
         requestFactory: () -> Request
     ): BaleApiResult<JSONObject> {
         var attempt = 0
         var lastError: BaleApiResult.Error? = null
 
-        while (attempt <= MAX_RETRY_ATTEMPTS) {
+        while (attempt <= maxRetryAttempts) {
             var retryAfterOverrideMs: Long? = null
             try {
-                val response = client.newCall(requestFactory()).execute()
+                val response = executeCallCancellable(httpClient, requestFactory())
                 response.use { res ->
                     val raw = res.body?.string().orEmpty()
                     val headerRetryAfter = res.header("Retry-After")
@@ -154,7 +183,7 @@ class BaleBotService(
                         val retrySec = extractRetryAfterSeconds(headerRetryAfter, null)
                         val err = mapHttpError(res.code, "پاسخ خالی از سرور بله", retrySec, fromStructuredRejection = false)
                         val canRetry = err.isRetryable && (allowRetryOnAmbiguousError || err.definitivelyNotSent)
-                        if (!canRetry || attempt == MAX_RETRY_ATTEMPTS) return err
+                        if (!canRetry || attempt == maxRetryAttempts) return err
                         retryAfterOverrideMs = retrySec?.let { it * 1000L }
                         lastError = err
                     } else {
@@ -163,7 +192,7 @@ class BaleBotService(
                             val retrySec = extractRetryAfterSeconds(headerRetryAfter, null)
                             val err = mapHttpError(res.code, "ساختار پاسخ سرور بله نامعتبر است", retrySec, fromStructuredRejection = false)
                             val canRetry = err.isRetryable && (allowRetryOnAmbiguousError || err.definitivelyNotSent)
-                            if (!canRetry || attempt == MAX_RETRY_ATTEMPTS) return err
+                            if (!canRetry || attempt == maxRetryAttempts) return err
                             retryAfterOverrideMs = retrySec?.let { it * 1000L }
                             lastError = err
                         } else if (!json.optBoolean("ok", false)) {
@@ -171,7 +200,7 @@ class BaleBotService(
                             val retrySec = extractRetryAfterSeconds(headerRetryAfter, json)
                             val err = mapHttpError(res.code, desc, retrySec, fromStructuredRejection = true)
                             val canRetry = err.isRetryable && (allowRetryOnAmbiguousError || err.definitivelyNotSent)
-                            if (!canRetry || attempt == MAX_RETRY_ATTEMPTS) return err
+                            if (!canRetry || attempt == maxRetryAttempts) return err
                             retryAfterOverrideMs = retrySec?.let { it * 1000L }
                             lastError = err
                         } else {
@@ -184,7 +213,7 @@ class BaleBotService(
             } catch (e: Exception) {
                 val err = mapException("http", e)
                 val canRetry = err.isRetryable && (allowRetryOnAmbiguousError || err.definitivelyNotSent)
-                if (!canRetry || attempt == MAX_RETRY_ATTEMPTS) return err
+                if (!canRetry || attempt == maxRetryAttempts) return err
                 lastError = err
             }
 
@@ -205,9 +234,15 @@ class BaleBotService(
         cleanToken: String,
         method: String,
         body: JSONObject,
-        allowRetryOnAmbiguousError: Boolean = true
+        allowRetryOnAmbiguousError: Boolean = true,
+        httpClient: OkHttpClient = client,
+        maxRetryAttempts: Int = MAX_RETRY_ATTEMPTS
     ): BaleApiResult<JSONObject> =
-        executeJsonWithRetry(allowRetryOnAmbiguousError = allowRetryOnAmbiguousError) {
+        executeJsonWithRetry(
+            allowRetryOnAmbiguousError = allowRetryOnAmbiguousError,
+            httpClient = httpClient,
+            maxRetryAttempts = maxRetryAttempts
+        ) {
             Request.Builder()
                 .url(apiUrl(cleanToken, method))
                 .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
@@ -248,15 +283,22 @@ class BaleBotService(
 
     suspend fun getMe(token: String): Result<BaleBotProfile> = getMeTyped(token).toKotlinResult()
 
-    // --- 2. getFile & downloadFileBytes ---
-    suspend fun getFileDownloadUrl(token: String, fileId: String): String? = withContext(Dispatchers.IO) {
+    // --- 2. getFile (token-free file_path) & on-demand downloadFileBytes ---
+
+    /**
+     * Resolves a Bale `file_id` into ONLY its relative `file_path` (e.g. `photos/file_12.jpg`),
+     * NEVER returning a full URL containing the bot token.
+     */
+    suspend fun getFilePath(token: String, fileId: String): String? = withContext(Dispatchers.IO) {
         try {
             val cleanToken = requireValidToken(token)
-            val payload = JSONObject().put("file_id", fileId.trim())
+            val cleanFileId = fileId.trim()
+            if (cleanFileId.isBlank()) return@withContext null
+            val payload = JSONObject().put("file_id", cleanFileId)
             when (val res = postJson(cleanToken, "getFile", payload)) {
                 is BaleApiResult.Success -> {
                     val path = res.data.optJSONObject("result")?.optString("file_path", "").orEmpty()
-                    if (path.isNotBlank()) fileUrl(cleanToken, path) else null
+                    BaleFileReference.sanitizeFilePath(path)
                 }
                 is BaleApiResult.Error -> null
             }
@@ -268,23 +310,80 @@ class BaleBotService(
         }
     }
 
+    /**
+     * Kept for source compatibility; returns ONLY the token-free relative `file_path`
+     * (never a full URL containing `/bot<token>/`). Full download URLs are built strictly
+     * on-demand via [buildOnDemandFileUrl] or [resolveOnDemandDownloadUrl] at fetch time.
+     */
+    suspend fun getFileDownloadUrl(token: String, fileId: String): String? =
+        getFilePath(token, fileId)
+
+    /**
+     * Constructs the full Bale file download URL in memory ONLY at the moment of download/display.
+     * Callers MUST NEVER persist the returned URL.
+     */
+    fun buildOnDemandFileUrl(token: String, filePath: String): String? =
+        BaleFileReference.buildDownloadUrl(
+            token = token,
+            filePath = filePath,
+            baseUrl = normalizedBaseUrl
+        )
+
+    /**
+     * Resolves a stored token-free reference (`file_path`, `bale-file://path/...`, `bale-file://id/...`,
+     * or fallback `fileId`) into an ephemeral on-demand download URL right before network fetch.
+     */
+    suspend fun resolveOnDemandDownloadUrl(
+        token: String,
+        storedRef: String?,
+        fallbackFileId: String? = null
+    ): String? {
+        val directPath = BaleFileReference.extractFilePath(storedRef)
+        if (directPath != null) {
+            return buildOnDemandFileUrl(token, directPath)
+        }
+        val fileId = BaleFileReference.extractFileIdFromUri(storedRef)
+            ?: fallbackFileId?.trim()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val fetchedPath = getFilePath(token, fileId) ?: return null
+        return buildOnDemandFileUrl(token, fetchedPath)
+    }
+
+    suspend fun downloadFileByPath(
+        token: String,
+        filePath: String,
+        maxBytes: Int = 12 * 1024 * 1024
+    ): BaleApiResult<ByteArray> = withContext(Dispatchers.IO) {
+        try {
+            val cleanToken = requireValidToken(token)
+            val cleanPath = BaleFileReference.sanitizeFilePath(filePath)
+                ?: return@withContext BaleApiResult.Error(userMessageFa = "مسیر فایل در سرور بله نامعتبر است.")
+            val url = fileUrl(cleanToken, cleanPath)
+            val req = Request.Builder().url(url).get().build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    return@withContext mapHttpError(res.code, "دانلود فایل از سرور بله ناموفق بود")
+                }
+                val bytes = res.body?.bytes()
+                    ?: return@withContext BaleApiResult.Error(userMessageFa = "محتوای فایل دانلودشده خالی است.")
+                if (bytes.size > maxBytes) {
+                    return@withContext BaleApiResult.Error(userMessageFa = "حجم فایل صوتی/رسانه‌ای بیش از حد مجاز است.")
+                }
+                BaleApiResult.Success(bytes)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("downloadFileByPath", e)
+        }
+    }
+
     suspend fun downloadFileBytes(token: String, fileId: String, maxBytes: Int = 12 * 1024 * 1024): BaleApiResult<ByteArray> =
         withContext(Dispatchers.IO) {
             try {
-                val url = getFileDownloadUrl(token, fileId)
+                val filePath = getFilePath(token, fileId)
                     ?: return@withContext BaleApiResult.Error(userMessageFa = "مسیر فایل در سرور بله یافت نشد.")
-                val req = Request.Builder().url(url).get().build()
-                client.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) {
-                        return@withContext mapHttpError(res.code, "دانلود فایل از سرور بله ناموفق بود")
-                    }
-                    val bytes = res.body?.bytes()
-                        ?: return@withContext BaleApiResult.Error(userMessageFa = "محتوای فایل دانلودشده خالی است.")
-                    if (bytes.size > maxBytes) {
-                        return@withContext BaleApiResult.Error(userMessageFa = "حجم فایل صوتی/رسانه‌ای بیش از حد مجاز است.")
-                    }
-                    BaleApiResult.Success(bytes)
-                }
+                downloadFileByPath(token = token, filePath = filePath, maxBytes = maxBytes)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -292,20 +391,47 @@ class BaleBotService(
             }
         }
 
-    // --- 3. getUpdates (supports messages + callback_query + saved offset) ---
+    // --- 3. getUpdates (supports messages + callback_query + saved offset + long-polling timeout) ---
+    internal fun buildLongPollClient(timeoutSeconds: Int): OkHttpClient {
+        val requiredReadTimeoutMs = resolveLongPollReadTimeoutMs(
+            timeoutSeconds = timeoutSeconds,
+            baseReadTimeoutMs = client.readTimeoutMillis.toLong()
+        )
+        return if (requiredReadTimeoutMs > client.readTimeoutMillis.toLong()) {
+            client.newBuilder()
+                .readTimeout(requiredReadTimeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            client
+        }
+    }
+
     suspend fun getUpdatesBatch(
         token: String,
         offset: Long? = null,
-        limit: Int = 25
+        limit: Int = 25,
+        timeoutSeconds: Int = DEFAULT_LONG_POLL_TIMEOUT_SECONDS
     ): BaleApiResult<BaleUpdatesBatch> = withContext(Dispatchers.IO) {
         try {
             val cleanToken = requireValidToken(token)
+            val safeTimeout = timeoutSeconds.coerceIn(0, MAX_LONG_POLL_TIMEOUT_SECONDS)
             val body = JSONObject().apply {
                 if (offset != null && offset > 0L) put("offset", offset)
                 put("limit", limit.coerceIn(1, 100))
+                put("timeout", safeTimeout)
                 put("allowed_updates", JSONArray(ALLOWED_UPDATES))
             }
-            when (val res = postJson(cleanToken, "getUpdates", body)) {
+            val pollClient = buildLongPollClient(safeTimeout)
+            val retries = if (safeTimeout > 0) 0 else MAX_RETRY_ATTEMPTS
+            when (
+                val res = postJson(
+                    cleanToken = cleanToken,
+                    method = "getUpdates",
+                    body = body,
+                    httpClient = pollClient,
+                    maxRetryAttempts = retries
+                )
+            ) {
                 is BaleApiResult.Error -> res
                 is BaleApiResult.Success -> {
                     val array = res.data.optJSONArray("result") ?: JSONArray()
@@ -366,27 +492,25 @@ class BaleBotService(
                                         ?.optString("file_id", "")
                                         ?.takeIf { it.isNotBlank() }
                                 }
-                                val postPhotoUrl = if (postPhotoFileId != null) {
-                                    getFileDownloadUrl(cleanToken, postPhotoFileId)
+                                val postPhotoPath = if (postPhotoFileId != null) {
+                                    getFilePath(cleanToken, postPhotoFileId)
                                 } else {
                                     null
                                 }
-                                if (postText.isNotBlank() || postPhotoFileId != null) {
-                                    channelPosts.add(
-                                        BaleChannelPost(
-                                            updateId = updateId,
-                                            messageId = channelPostObj.optLong("message_id", 0L),
-                                            chatId = postChatId,
-                                            channelUsername = postChat?.optString("username", "").orEmpty(),
-                                            channelTitle = postChat?.optString("title", "").orEmpty(),
-                                            text = postText,
-                                            photoFileId = postPhotoFileId,
-                                            photoDownloadUrl = postPhotoUrl,
-                                            dateEpochSeconds = channelPostObj.optLong("date", 0L),
-                                            isEdited = isEditedPost
-                                        )
+                                channelPosts.add(
+                                    BaleChannelPost(
+                                        updateId = updateId,
+                                        messageId = channelPostObj.optLong("message_id", 0L),
+                                        chatId = postChatId,
+                                        channelUsername = postChat?.optString("username", "").orEmpty(),
+                                        channelTitle = postChat?.optString("title", "").orEmpty(),
+                                        text = postText,
+                                        photoFileId = postPhotoFileId,
+                                        photoDownloadUrl = postPhotoPath,
+                                        dateEpochSeconds = channelPostObj.optLong("date", 0L),
+                                        isEdited = isEditedPost
                                     )
-                                }
+                                )
                             }
                             continue
                         }
@@ -411,31 +535,96 @@ class BaleBotService(
                                     ?.optString("file_id", "")
                                     ?.takeIf { it.isNotBlank() }
                             }
-                            val postPhotoUrl = if (postPhotoFileId != null) {
-                                getFileDownloadUrl(cleanToken, postPhotoFileId)
+                            val postPhotoPath = if (postPhotoFileId != null) {
+                                getFilePath(cleanToken, postPhotoFileId)
                             } else {
                                 null
                             }
-                            if (postText.isNotBlank() || postPhotoFileId != null) {
-                                channelPosts.add(
-                                    BaleChannelPost(
-                                        updateId = updateId,
-                                        messageId = msg.optLong("message_id", 0L),
-                                        chatId = chatId,
-                                        channelUsername = chat.optString("username", ""),
-                                        channelTitle = chat.optString("title", ""),
-                                        text = postText,
-                                        photoFileId = postPhotoFileId,
-                                        photoDownloadUrl = postPhotoUrl,
-                                        dateEpochSeconds = msg.optLong("date", 0L)
-                                    )
+                            channelPosts.add(
+                                BaleChannelPost(
+                                    updateId = updateId,
+                                    messageId = msg.optLong("message_id", 0L),
+                                    chatId = chatId,
+                                    channelUsername = chat.optString("username", ""),
+                                    channelTitle = chat.optString("title", ""),
+                                    text = postText,
+                                    photoFileId = postPhotoFileId,
+                                    photoDownloadUrl = postPhotoPath,
+                                    dateEpochSeconds = msg.optLong("date", 0L)
                                 )
-                            }
+                            )
                             continue
                         }
 
                         // Skip bot-authored messages to avoid self-reply loops
                         if (from?.optBoolean("is_bot", false) == true) continue
+
+                        // Forward-to-import: Manager forwards old/new channel posts to the bot
+                        // (supports both `forward_from_chat` and Bot API 7 `forward_origin` with type="channel").
+                        val forwardOrigin = msg.optJSONObject("forward_origin")
+                        val forwardOriginChat = if (
+                            forwardOrigin != null &&
+                            forwardOrigin.optString("type", "").equals("channel", ignoreCase = true)
+                        ) {
+                            forwardOrigin.optJSONObject("chat")
+                        } else {
+                            null
+                        }
+                        val forwardFromChat = msg.optJSONObject("forward_from_chat") ?: forwardOriginChat
+                        val fwdType = forwardFromChat?.optString("type", "").orEmpty()
+                        val fwdChatId = forwardFromChat?.opt("id")?.toString().orEmpty()
+                        val isForwardedChannel = forwardFromChat != null && fwdChatId.isNotBlank() && (
+                            fwdType.equals("channel", ignoreCase = true) ||
+                                (fwdType.isBlank() && fwdChatId.startsWith("-"))
+                            )
+                        if (isForwardedChannel && forwardFromChat != null) {
+                            val fwdText = msg.optString("text", "")
+                                .ifBlank { msg.optString("caption", "") }
+                            val fwdPhotos = msg.optJSONArray("photo")
+                            var fwdPhotoFileId: String? = null
+                            if (fwdPhotos != null && fwdPhotos.length() > 0) {
+                                fwdPhotoFileId = fwdPhotos.optJSONObject(fwdPhotos.length() - 1)
+                                    ?.optString("file_id", "")
+                                    ?.takeIf { it.isNotBlank() }
+                            }
+                            val fwdPhotoPath = if (fwdPhotoFileId != null) {
+                                getFilePath(cleanToken, fwdPhotoFileId)
+                            } else {
+                                null
+                            }
+                            val origMsgId = msg.optLong("forward_from_message_id", 0L)
+                                .takeIf { it > 0L }
+                                ?: forwardOrigin?.optLong("message_id", 0L)?.takeIf { it > 0L }
+                                ?: msg.optLong("message_id", 0L)
+                            val fwdSenderName = listOf(
+                                from?.optString("first_name", "").orEmpty(),
+                                from?.optString("last_name", "").orEmpty()
+                            ).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "مدیر" }
+                            val postDate = msg.optLong("date", 0L)
+                                .takeIf { it > 0L }
+                                ?: msg.optLong("forward_date", 0L)
+                                    .takeIf { it > 0L }
+                                ?: forwardOrigin?.optLong("date", 0L) ?: 0L
+
+                            channelPosts.add(
+                                BaleChannelPost(
+                                    updateId = updateId,
+                                    messageId = origMsgId,
+                                    chatId = fwdChatId,
+                                    channelUsername = forwardFromChat.optString("username", ""),
+                                    channelTitle = forwardFromChat.optString("title", ""),
+                                    text = fwdText,
+                                    photoFileId = fwdPhotoFileId,
+                                    photoDownloadUrl = fwdPhotoPath,
+                                    dateEpochSeconds = postDate,
+                                    isEdited = false,
+                                    isForwarded = true,
+                                    forwardedByChatId = chatId,
+                                    forwardedByName = fwdSenderName
+                                )
+                            )
+                            continue
+                        }
 
                         val firstName = from?.optString("first_name", "").orEmpty()
                         val lastName = from?.optString("last_name", "").orEmpty()
@@ -455,8 +644,8 @@ class BaleBotService(
                             bestPhotoFileId = lastPhoto?.optString("file_id", "")?.takeIf { it.isNotBlank() }
                         }
 
-                        val resolvedPhotoUrl = if (bestPhotoFileId != null) {
-                            getFileDownloadUrl(cleanToken, bestPhotoFileId)
+                        val resolvedPhotoPath = if (bestPhotoFileId != null) {
+                            getFilePath(cleanToken, bestPhotoFileId)
                         } else {
                             null
                         }
@@ -464,8 +653,8 @@ class BaleBotService(
                         val voiceObj = msg.optJSONObject("voice") ?: msg.optJSONObject("audio")
                         val voiceFileId = voiceObj?.optString("file_id", "")?.takeIf { it.isNotBlank() }
                         val voiceDuration = voiceObj?.optInt("duration", 0) ?: 0
-                        val resolvedVoiceUrl = if (voiceFileId != null) {
-                            getFileDownloadUrl(cleanToken, voiceFileId)
+                        val resolvedVoicePath = if (voiceFileId != null) {
+                            getFilePath(cleanToken, voiceFileId)
                         } else {
                             null
                         }
@@ -486,9 +675,9 @@ class BaleBotService(
                                 senderUsername = username,
                                 text = fallbackText,
                                 photoFileId = bestPhotoFileId,
-                                photoDownloadUrl = resolvedPhotoUrl,
+                                photoDownloadUrl = resolvedPhotoPath,
                                 voiceFileId = voiceFileId,
-                                voiceDownloadUrl = resolvedVoiceUrl,
+                                voiceDownloadUrl = resolvedVoicePath,
                                 voiceDurationSec = voiceDuration,
                                 dateEpochSeconds = msg.optLong("date", 0L)
                             )
@@ -522,6 +711,32 @@ class BaleBotService(
             is BaleApiResult.Error -> batch.toKotlinResult()
         }
 
+    private fun isReplyKeyboardMarkup(markup: JSONObject?): Boolean =
+        markup != null && markup.has("keyboard") && !markup.has("inline_keyboard")
+
+    private fun resolveEffectiveMarkup(
+        chatId: String,
+        rawMarkup: JSONObject?,
+        forceReplyKeyboard: Boolean = false
+    ): Pair<JSONObject?, Boolean> {
+        val sanitized = BaleInlineKeyboards.sanitizeMarkupForFeatureFlags(rawMarkup) ?: return null to false
+        if (isReplyKeyboardMarkup(sanitized)) {
+            val shouldSend = forceReplyKeyboard || outboundGuard.shouldAttachReplyKeyboard(chatId, sanitized.toString())
+            return if (shouldSend) sanitized to true else null to false
+        }
+        return sanitized to false
+    }
+
+    fun shouldAttachReplyKeyboard(chatId: String, markup: JSONObject?): Boolean {
+        val sanitized = BaleInlineKeyboards.sanitizeMarkupForFeatureFlags(markup) ?: return false
+        if (!isReplyKeyboardMarkup(sanitized)) return false
+        return outboundGuard.shouldAttachReplyKeyboard(chatId, sanitized.toString())
+    }
+
+    fun invalidateReplyKeyboard(chatId: String) {
+        outboundGuard.invalidateReplyKeyboard(chatId)
+    }
+
     // --- 4. sendMessage & editMessageText (guarded by OutboundGuard) ---
     suspend fun editMessageText(
         token: String,
@@ -534,11 +749,12 @@ class BaleBotService(
             val cleanToken = requireValidToken(token)
             require(chatId.isNotBlank()) { "شناسه چت (chat_id) خالی است." }
             require(messageId > 0L) { "شناسه پیام (message_id) برای ویرایش معتبر نیست." }
+            val safeMarkup = BaleInlineKeyboards.sanitizeMarkupForFeatureFlags(replyMarkup)
             val body = JSONObject().apply {
                 put("chat_id", chatId.trim())
                 put("message_id", messageId)
                 put("text", text)
-                if (replyMarkup != null) put("reply_markup", replyMarkup)
+                if (safeMarkup != null) put("reply_markup", safeMarkup)
             }
             when (val res = postJson(cleanToken, "editMessageText", body, allowRetryOnAmbiguousError = true)) {
                 is BaleApiResult.Success -> {
@@ -570,17 +786,58 @@ class BaleBotService(
         replyMarkup: JSONObject? = null,
         menuTag: String? = null,
         editMessageId: Long? = null,
-        bypassDedupe: Boolean = false
+        bypassDedupe: Boolean = false,
+        forceReplyKeyboard: Boolean = false
     ): Result<Long> = withContext(Dispatchers.IO) {
-        var guardKey: String? = null
-        var committed = false
         try {
             val cleanToken = requireValidToken(token)
             val cleanChat = chatId.trim()
             require(cleanChat.isNotBlank()) { "شناسه چت (chat_id) خالی است." }
-            val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            val rawMarkup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            val (effectiveMarkup, sendingReplyKeyboard) = resolveEffectiveMarkup(cleanChat, rawMarkup, forceReplyKeyboard)
+            val chunks = BaleMessageSplitter.split(text, MAX_MESSAGE_LENGTH)
+
+            var lastMessageId = 0L
+            for (index in chunks.indices) {
+                val isLastChunk = index == chunks.lastIndex
+                val chunkResult = sendSingleMessageChunk(
+                    cleanToken = cleanToken,
+                    cleanChat = cleanChat,
+                    chunkText = chunks[index],
+                    markup = if (isLastChunk) effectiveMarkup else null,
+                    sendingReplyKeyboard = isLastChunk && sendingReplyKeyboard,
+                    menuTag = if (isLastChunk) menuTag else null,
+                    editMessageId = if (isLastChunk) editMessageId else null,
+                    bypassDedupe = bypassDedupe
+                )
+                if (chunkResult.isFailure) {
+                    return@withContext chunkResult
+                }
+                lastMessageId = chunkResult.getOrDefault(lastMessageId)
+            }
+            Result.success(lastMessageId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("sendMessage", e).toKotlinResult()
+        }
+    }
+
+    private suspend fun sendSingleMessageChunk(
+        cleanToken: String,
+        cleanChat: String,
+        chunkText: String,
+        markup: JSONObject?,
+        sendingReplyKeyboard: Boolean,
+        menuTag: String?,
+        editMessageId: Long?,
+        bypassDedupe: Boolean
+    ): Result<Long> {
+        var guardKey: String? = null
+        var committed = false
+        return try {
             val channel = if (!menuTag.isNullOrBlank()) OutboundChannel.MENU else OutboundChannel.TEXT
-            val fingerprint = "$text|${markup?.toString().orEmpty()}"
+            val fingerprint = "$chunkText|${markup?.toString().orEmpty()}"
 
             if (!bypassDedupe) {
                 when (
@@ -594,7 +851,7 @@ class BaleBotService(
                 ) {
                     is OutboundDecision.SkipDuplicate -> {
                         if (BuildConfig.DEBUG) Log.d(TAG, "OutboundGuard skipped duplicate $channel message")
-                        return@withContext Result.success(decision.existingMessageId)
+                        return Result.success(decision.existingMessageId)
                     }
                     is OutboundDecision.EditExistingMenu -> {
                         guardKey = decision.key
@@ -602,14 +859,14 @@ class BaleBotService(
                             token = cleanToken,
                             chatId = cleanChat,
                             messageId = decision.messageId,
-                            text = text,
+                            text = chunkText,
                             replyMarkup = markup
                         )
                         if (editRes.isSuccess) {
                             val editedId = editRes.getOrDefault(decision.messageId)
                             outboundGuard.commitSuccess(decision.key, cleanChat, editedId, decision.menuTag)
                             committed = true
-                            return@withContext Result.success(editedId)
+                            return Result.success(editedId)
                         }
                         // If existing menu message cannot be edited (e.g. deleted), fall through once to sendMessage
                     }
@@ -621,13 +878,16 @@ class BaleBotService(
 
             val body = JSONObject().apply {
                 put("chat_id", cleanChat)
-                put("text", text)
+                put("text", chunkText)
                 if (markup != null) put("reply_markup", markup)
             }
             when (val res = postJson(cleanToken, "sendMessage", body, allowRetryOnAmbiguousError = false)) {
                 is BaleApiResult.Success -> {
                     val msgId = res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
                     guardKey?.let { outboundGuard.commitSuccess(it, cleanChat, msgId, menuTag) }
+                    if (sendingReplyKeyboard && markup != null) {
+                        outboundGuard.commitReplyKeyboardSent(cleanChat, markup.toString())
+                    }
                     committed = true
                     Result.success(msgId)
                 }
@@ -673,7 +933,9 @@ class BaleBotService(
             val cleanToken = requireValidToken(token)
             val cleanChat = chatId.trim()
             require(cleanChat.isNotBlank()) { "شناسه چت خالی است." }
-            val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            val markup = BaleInlineKeyboards.sanitizeMarkupForFeatureFlags(
+                replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            )
             val fingerprint = "url:${photoUrl.trim()}|${caption.take(1024)}|${markup?.toString().orEmpty()}"
 
             when (val decision = outboundGuard.evaluate(cleanChat, OutboundChannel.PHOTO, fingerprint)) {
@@ -745,7 +1007,9 @@ class BaleBotService(
                 ?: throw IllegalStateException("خطا در خواندن فایل تصویر انتخاب‌شده")
             val mimeType = context.contentResolver.getType(photoUri) ?: "image/jpeg"
             val ext = if (mimeType.contains("png")) "png" else "jpg"
-            val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            val markup = BaleInlineKeyboards.sanitizeMarkupForFeatureFlags(
+                replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            )
             val fingerprint = "bytes:${OutboundGuard.sha256Hex(bytes)}|${caption.take(1024)}|${markup?.toString().orEmpty()}"
 
             when (val decision = outboundGuard.evaluate(cleanChat, OutboundChannel.PHOTO, fingerprint)) {
@@ -822,7 +1086,9 @@ class BaleBotService(
             val bytes = photoFile.readBytes()
             val ext = photoFile.extension.lowercase().ifBlank { "png" }
             val mimeType = if (ext == "jpg" || ext == "jpeg") "image/jpeg" else "image/png"
-            val markup = replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            val markup = BaleInlineKeyboards.sanitizeMarkupForFeatureFlags(
+                replyMarkup ?: BaleInlineKeyboards.singleUrlButton(inlineButtonText, inlineButtonUrl)
+            )
             val fingerprint = "bytes:${OutboundGuard.sha256Hex(bytes)}|${caption.take(1024)}|${markup?.toString().orEmpty()}"
 
             when (val decision = outboundGuard.evaluate(cleanChat, OutboundChannel.PHOTO, fingerprint)) {
@@ -1003,7 +1269,8 @@ class BaleBotService(
                 else -> "audio/mp4"
             }
 
-            val fingerprint = "bytes:${OutboundGuard.sha256Hex(bytes)}|${caption.take(1024)}|${replyMarkup?.toString().orEmpty()}"
+            val (effectiveMarkup, sendingReplyKeyboard) = resolveEffectiveMarkup(cleanChat, replyMarkup)
+            val fingerprint = "bytes:${OutboundGuard.sha256Hex(bytes)}|${caption.take(1024)}|${effectiveMarkup?.toString().orEmpty()}"
             when (val decision = outboundGuard.evaluate(cleanChat, channel, fingerprint)) {
                 is OutboundDecision.SkipDuplicate -> {
                     if (BuildConfig.DEBUG) Log.d(TAG, "OutboundGuard skipped duplicate $method")
@@ -1019,7 +1286,7 @@ class BaleBotService(
                     .addFormDataPart("chat_id", cleanChat)
                     .addFormDataPart(fieldName, "charmyar_voice.$ext", bytes.toRequestBody(mimeType.toMediaType()))
                 if (caption.isNotBlank()) multipart.addFormDataPart("caption", caption.take(1024))
-                if (replyMarkup != null) multipart.addFormDataPart("reply_markup", replyMarkup.toString())
+                if (effectiveMarkup != null) multipart.addFormDataPart("reply_markup", effectiveMarkup.toString())
                 Request.Builder()
                     .url(apiUrl(cleanToken, method))
                     .post(multipart.build())
@@ -1029,6 +1296,9 @@ class BaleBotService(
                 is BaleApiResult.Success -> {
                     val msgId = res.data.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
                     guardKey?.let { outboundGuard.commitSuccess(it, cleanChat, msgId) }
+                    if (sendingReplyKeyboard && effectiveMarkup != null) {
+                        outboundGuard.commitReplyKeyboardSent(cleanChat, effectiveMarkup.toString())
+                    }
                     committed = true
                     BaleApiResult.Success(msgId)
                 }
@@ -1146,6 +1416,43 @@ class BaleBotService(
             throw e
         } catch (e: Exception) {
             mapException("setMyCommands", e).toKotlinResult()
+        }
+    }
+
+    /**
+     * Stage 11: Gated behind [com.example.util.FeatureFlags.MINI_APP_ENABLED].
+     * When false, does NOT call `setChatMenuButton` or attach any Mini App `web_app` menu button.
+     */
+    suspend fun setChatMenuButton(
+        token: String,
+        chatId: String? = null,
+        miniAppText: String = "فروشگاه",
+        miniAppUrl: String = ""
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        if (!com.example.util.FeatureFlags.MINI_APP_ENABLED) {
+            return@withContext Result.success(false)
+        }
+        try {
+            val cleanToken = requireValidToken(token)
+            val cleanUrl = com.example.finance.PaymentUrlNormalizer.normalize(miniAppUrl)
+                ?: return@withContext Result.success(false)
+            val menuButton = JSONObject().apply {
+                put("type", "web_app")
+                put("text", miniAppText.trim().ifBlank { "فروشگاه" }.take(32))
+                put("web_app", JSONObject().put("url", cleanUrl))
+            }
+            val body = JSONObject().apply {
+                if (!chatId.isNullOrBlank()) put("chat_id", chatId.trim())
+                put("menu_button", menuButton)
+            }
+            when (val res = postJson(cleanToken, "setChatMenuButton", body)) {
+                is BaleApiResult.Success -> Result.success(true)
+                is BaleApiResult.Error -> res.toKotlinResult()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mapException("setChatMenuButton", e).toKotlinResult()
         }
     }
 
@@ -1352,7 +1659,7 @@ class BaleBotService(
         token: String,
         channelIdOrUsername: String
     ): Result<ChannelAdminCheckResult> = withContext(Dispatchers.IO) {
-        val cleanQuery = channelIdOrUsername.trim()
+        val cleanQuery = com.example.ai.ChannelProductAiExtractor.normalizeChannelIdentifierForApi(channelIdOrUsername)
         if (cleanQuery.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("شناسه یا آیدی کانال خالی است."))
         }
@@ -1419,6 +1726,11 @@ class BaleBotService(
     }
 
     companion object {
+        const val MAX_MESSAGE_LENGTH: Int = BaleMessageSplitter.MAX_MESSAGE_LENGTH
+        const val DEFAULT_LONG_POLL_TIMEOUT_SECONDS: Int = 20
+        const val MAX_LONG_POLL_TIMEOUT_SECONDS: Int = 50
+        const val LONG_POLL_READ_TIMEOUT_BUFFER_SECONDS: Int = 15
+
         val ALLOWED_UPDATES: List<String> = listOf(
             "message",
             "edited_message",
@@ -1426,6 +1738,15 @@ class BaleBotService(
             "edited_channel_post",
             "callback_query"
         )
+
+        fun resolveLongPollReadTimeoutMs(
+            timeoutSeconds: Int,
+            baseReadTimeoutMs: Long = 30_000L
+        ): Long {
+            val safeTimeout = timeoutSeconds.coerceIn(0, MAX_LONG_POLL_TIMEOUT_SECONDS)
+            val neededMs = (safeTimeout.toLong() + LONG_POLL_READ_TIMEOUT_BUFFER_SECONDS) * 1_000L
+            return maxOf(baseReadTimeoutMs, neededMs)
+        }
 
         fun defaultOkHttpClient(
             loggingInterceptor: MaskedBaleLoggingInterceptor = MaskedBaleLoggingInterceptor()

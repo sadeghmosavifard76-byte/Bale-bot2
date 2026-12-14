@@ -37,7 +37,9 @@ import kotlinx.coroutines.launch
 private const val TAG = "BalePollingService"
 private const val CHANNEL_ID = "charmyar_bale_live_sync"
 private const val NOTIFICATION_ID = 4108
-private const val POLL_INTERVAL_MS = 5_000L
+private const val LONG_POLL_TIMEOUT_SECONDS = com.example.data.remote.BaleBotService.DEFAULT_LONG_POLL_TIMEOUT_SECONDS
+private const val POST_POLL_BREATHER_MS = 250L
+private const val ERROR_BACKOFF_BASE_MS = 2_000L
 
 data class PollingServiceState(
     val running: Boolean = false,
@@ -197,7 +199,7 @@ class BalePollingService : Service() {
             runCatching { container.voiceAudioHelper.cleanupOldMediaFiles() }
 
             while (isActive) {
-                var nextDelayMs = POLL_INTERVAL_MS
+                var nextDelayMs = POST_POLL_BREATHER_MS
                 try {
                     val settings = container.preferencesRepository.settingsFlow.firstOrNull()
                     if (settings == null || !settings.liveAutoPollingEnabled || settings.botToken.isBlank()) {
@@ -210,7 +212,8 @@ class BalePollingService : Service() {
 
                     val result = container.syncBaleUpdates(
                         autoRespondMatches = true,
-                        settingsOverride = settings
+                        settingsOverride = settings,
+                        pollTimeoutSeconds = LONG_POLL_TIMEOUT_SECONDS
                     )
                     result.onSuccess { sync ->
                         consecutiveFailures = 0
@@ -218,6 +221,8 @@ class BalePollingService : Service() {
                         val newlyReplied = sync.aiReplies + sync.ruleReplies
                         val newlyImported = sync.importedChannelDrafts
                         val aiErr = sync.lastAiError.orEmpty()
+                        // If updates arrived, poll immediately again without waiting
+                        nextDelayMs = if (newlyProcessed > 0 || newlyImported > 0) 0L else POST_POLL_BREATHER_MS
 
                         if (newlyProcessed > 0 || newlyReplied > 0 || newlyImported > 0 || aiErr.isNotBlank()) {
                             totalProcessed += newlyProcessed
@@ -254,9 +259,9 @@ class BalePollingService : Service() {
                             statusNoteFa = "اختلال موقت در اتصال به بله: $safeErr (تلاش مجدد خودکار…)"
                         )
                         nextDelayMs = when {
-                            consecutiveFailures >= 3 -> 12_000L
-                            consecutiveFailures == 2 -> 8_000L
-                            else -> POLL_INTERVAL_MS
+                            consecutiveFailures >= 3 -> 10_000L
+                            consecutiveFailures == 2 -> 5_000L
+                            else -> ERROR_BACKOFF_BASE_MS
                         }
                     }
                 } catch (e: CancellationException) {
@@ -270,9 +275,9 @@ class BalePollingService : Service() {
                         lastErrorFa = safeErr,
                         statusNoteFa = "خطا در سرویس پایش: $safeErr (تلاش مجدد خودکار…)"
                     )
-                    nextDelayMs = 8_000L
+                    nextDelayMs = 5_000L
                 }
-                delay(nextDelayMs)
+                if (nextDelayMs > 0L) delay(nextDelayMs)
             }
         }
     }

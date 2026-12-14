@@ -292,7 +292,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
                 CharmYarDatabase.MIGRATION_7_8,
-                CharmYarDatabase.MIGRATION_8_9
+                CharmYarDatabase.MIGRATION_8_9,
+                CharmYarDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()
@@ -392,7 +393,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
                 CharmYarDatabase.MIGRATION_7_8,
-                CharmYarDatabase.MIGRATION_8_9
+                CharmYarDatabase.MIGRATION_8_9,
+                CharmYarDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()
@@ -460,7 +462,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
                 CharmYarDatabase.MIGRATION_7_8,
-                CharmYarDatabase.MIGRATION_8_9
+                CharmYarDatabase.MIGRATION_8_9,
+                CharmYarDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()
@@ -529,7 +532,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
                 CharmYarDatabase.MIGRATION_7_8,
-                CharmYarDatabase.MIGRATION_8_9
+                CharmYarDatabase.MIGRATION_8_9,
+                CharmYarDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()
@@ -615,7 +619,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
                 CharmYarDatabase.MIGRATION_7_8,
-                CharmYarDatabase.MIGRATION_8_9
+                CharmYarDatabase.MIGRATION_8_9,
+                CharmYarDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()
@@ -730,7 +735,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
                 CharmYarDatabase.MIGRATION_7_8,
-                CharmYarDatabase.MIGRATION_8_9
+                CharmYarDatabase.MIGRATION_8_9,
+                CharmYarDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()
@@ -825,7 +831,8 @@ class CharmYarDatabaseTest {
                 CharmYarDatabase.MIGRATION_5_6,
                 CharmYarDatabase.MIGRATION_6_7,
                 CharmYarDatabase.MIGRATION_7_8,
-                CharmYarDatabase.MIGRATION_8_9
+                CharmYarDatabase.MIGRATION_8_9,
+                CharmYarDatabase.MIGRATION_9_10
             )
             .allowMainThreadQueries()
             .build()

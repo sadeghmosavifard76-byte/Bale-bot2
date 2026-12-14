@@ -203,7 +203,9 @@ class VoiceDefaultStage4Test {
             val voiceReq = baleServer.takeRequest()
             assertTrue("Second request must be sendVoice", voiceReq.path!!.endsWith("/sendVoice"))
             val voiceBodyStr = voiceReq.body.readUtf8()
-            assertTrue("Voice message should refresh persistent ReplyKeyboard toggle", voiceBodyStr.contains(BaleInlineKeyboards.BTN_DISABLE_VOICE))
+            // Stage 11: ReplyKeyboard was already sent on the text message with the same voice state,
+            // so OutboundGuard suppresses repeating it under the voice message.
+            assertFalse("Unchanged ReplyKeyboard must NOT be redundantly repeated on voice message", voiceBodyStr.contains("reply_markup"))
 
             assertEquals(1, voiceLogs.size)
             assertTrue(voiceLogs.first().success)
@@ -309,7 +311,9 @@ class VoiceDefaultStage4Test {
             val mutedMsgReq = baleServer.takeRequest()
             assertTrue(mutedMsgReq.path!!.endsWith("/sendMessage"))
             val mutedMsgJson = JSONObject(mutedMsgReq.body.readUtf8())
-            assertTrue(mutedMsgJson.getJSONObject("reply_markup").toString().contains(BaleInlineKeyboards.BTN_ENABLE_VOICE))
+            // Stage 11: Mute confirmation in Step 1 already updated the persistent ReplyKeyboard to BTN_ENABLE_VOICE,
+            // so OutboundGuard suppresses repeating the identical ReplyKeyboard under this message.
+            assertFalse("Unchanged ReplyKeyboard must NOT repeat under subsequent message", mutedMsgJson.has("reply_markup"))
 
             // Step 3: User taps ReplyKeyboard "🔊 فعال‌سازی پیام صوتی"
             val unmuteOutcome = engine.handleIncomingMessage(

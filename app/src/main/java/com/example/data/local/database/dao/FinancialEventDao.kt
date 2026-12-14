@@ -40,6 +40,15 @@ interface FinancialEventDao {
     )
     suspend fun approveReceiptAndMarkPaid(id: String, updatedAt: Long)
 
+    @Query(
+        """
+        UPDATE financial_events
+        SET receiptApproved = 0, financeStatus = 'RECEIPT_REJECTED', note = :reasonNote, updatedAtEpochMs = :updatedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun rejectReceipt(id: String, reasonNote: String, updatedAt: Long)
+
     @Query("DELETE FROM financial_events WHERE id = :id")
     suspend fun deleteById(id: String)
 }

@@ -7,6 +7,7 @@ import com.example.data.model.BaleChannelPost
 import com.example.data.model.LeatherType
 import com.example.data.model.PendingChannelProduct
 import com.example.data.model.ProductCategory
+import com.example.data.remote.BaleFileReference
 import com.example.util.SecretMasker
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -18,21 +19,27 @@ class ChannelProductAiExtractor(
     private val aiRepository: LeatherAiRepository
 ) {
     fun matchesConfiguredChannel(post: BaleChannelPost, configuredChannels: List<String>): Boolean {
-        if (configuredChannels.isEmpty()) return false
-        val postId = post.chatId.trim()
-        val postUser = post.channelUsername.trim().removePrefix("@").lowercase()
-        val postTitle = post.channelTitle.trim().lowercase()
+        val nonBlankConfigured = configuredChannels.map { it.trim() }.filter { it.isNotEmpty() }
+        if (nonBlankConfigured.isEmpty()) return true
 
-        return configuredChannels.any { raw ->
-            val target = raw.trim()
-                .removePrefix("https://ble.ir/")
-                .removePrefix("http://ble.ir/")
-                .removePrefix("ble.ir/")
-                .trimEnd('/')
-            if (target == "*" || target == "همه") return@any true
-            val cleanUser = target.removePrefix("@").lowercase()
-            target == postId ||
-                (postUser.isNotBlank() && cleanUser == postUser) ||
+        val postIdRaw = normalizeDigits(stripInvisibleChars(post.chatId)).trim()
+        val postIdCore = canonicalNumericChannelCore(postIdRaw)
+        val postUser = stripInvisibleChars(post.channelUsername).trim().removePrefix("@").lowercase()
+        val postTitle = stripInvisibleChars(post.channelTitle).trim().lowercase()
+
+        return nonBlankConfigured.any { raw ->
+            val cleaned = normalizeDigits(stripInvisibleChars(raw)).trim()
+            if (cleaned == "*" || cleaned == "همه" || cleaned.equals("all", ignoreCase = true)) {
+                return@any true
+            }
+            val token = extractChannelToken(cleaned) ?: return@any false
+            val targetNumericCore = canonicalNumericChannelCore(token)
+            if (targetNumericCore != null && postIdCore != null) {
+                if (token == postIdRaw || targetNumericCore == postIdCore) return@any true
+            }
+            val cleanUser = token.removePrefix("@").lowercase()
+            if (cleanUser.isBlank()) return@any false
+            (postUser.isNotBlank() && cleanUser == postUser) ||
                 (postTitle.isNotBlank() && cleanUser == postTitle)
         }
     }
@@ -182,7 +189,8 @@ class ChannelProductAiExtractor(
             sizes = sizes,
             colors = colors,
             description = text.take(450),
-            imageUrl = localPhotoUri ?: post.photoDownloadUrl,
+            imageUrl = BaleFileReference.stripTokenToFilePath(localPhotoUri ?: post.photoDownloadUrl)
+                ?: post.photoFileId?.takeIf { it.isNotBlank() }?.let { BaleFileReference.fileIdUri(it) },
             paymentUrl = paymentUrl,
             aiCompleted = false,
             aiConfidence = if (priceToman > 0L) 78 else 62,
@@ -256,12 +264,14 @@ $safePost
 
         fun parsePersianPriceToman(raw: String): Long {
             val norm = normalizeDigits(raw)
-            val millionRegex = Regex("(\\d+(?:[./٫]\\d+)?)\\s*(?:میلیون|ملیون)")
+            val millionRegex = Regex("(\\d+(?:[./٫]\\d+)?)\\s*(?:میلیون|ملیون)(?:\\s*و\\s*(\\d+(?:[./٫]\\d+)?)\\s*هزار)?")
             millionRegex.find(norm)?.let { match ->
                 val num = match.groupValues[1].replace('/', '.').replace('٫', '.').toDoubleOrNull()
                 if (num != null && num > 0.0) {
-                    val isRial = norm.substring(match.range.first).take(30).contains("ریال")
-                    val toman = (num * 1_000_000.0).toLong()
+                    val extraThousand = match.groupValues[2].takeIf { it.isNotBlank() }
+                        ?.replace('/', '.')?.replace('٫', '.')?.toDoubleOrNull() ?: 0.0
+                    val isRial = norm.substring(match.range.first).take(40).contains("ریال")
+                    val toman = (num * 1_000_000.0 + extraThousand * 1_000.0).toLong()
                     return if (isRial) toman / 10L else toman
                 }
             }
@@ -339,6 +349,63 @@ $safePost
             val start = cleaned.indexOf('{')
             val end = cleaned.lastIndexOf('}')
             return if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        }
+
+        internal fun stripInvisibleChars(raw: String): String =
+            raw.replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E\\uFEFF]"), "")
+
+        /**
+         * Extracts the canonical numeric channel core so `-100998877`, `-998877`, `998877`,
+         * and Persian-digit variants like `-۱۰۰۹۹۸۸۷۷` all match reliably without false positives.
+         */
+        internal fun canonicalNumericChannelCore(raw: String): String? {
+            val trimmed = normalizeDigits(stripInvisibleChars(raw)).trim()
+            if (!Regex("^-?\\d+$").matches(trimmed)) return null
+            return when {
+                trimmed.startsWith("-100") && trimmed.length >= 9 -> trimmed.removePrefix("-100")
+                trimmed.startsWith("-") -> trimmed.removePrefix("-")
+                else -> trimmed
+            }
+        }
+
+        /**
+         * Extracts the channel identifier token (numeric ID or username) from `@username`,
+         * bare `username`, numeric ID, or `ble.ir` / `bale.ai` links (including post links like
+         * `https://ble.ir/my_channel/42?utm=...`). Returns `null` for invite hash links (`ble.ir/join/...`).
+         */
+        internal fun extractChannelToken(raw: String): String? {
+            var s = normalizeDigits(stripInvisibleChars(raw)).trim()
+            if (s.isBlank()) return null
+
+            val hostRegex = Regex("^(?:https?://)?(?:www\\.|web\\.)?(?:ble\\.ir|bale\\.ai)/(.*)$", RegexOption.IGNORE_CASE)
+            val hostMatch = hostRegex.matchEntire(s)
+            if (hostMatch != null) {
+                val remainder = hostMatch.groupValues[1]
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .trim('/')
+                if (remainder.isBlank()) return null
+                val firstSegment = remainder.substringBefore('/').trim()
+                if (firstSegment.isBlank() || firstSegment.equals("join", ignoreCase = true) || firstSegment.equals("chat", ignoreCase = true)) {
+                    return null
+                }
+                s = firstSegment
+            } else {
+                s = s.substringBefore('?').substringBefore('#').trimEnd('/')
+            }
+            return s.ifBlank { null }
+        }
+
+        /**
+         * Normalizes a user-entered channel reference (`ble.ir/...`, `@username`, `username`,
+         * or Persian/ASCII numeric chat ID) into the exact `chat_id` expected by Bale Bot API
+         * (`getChat`, `getChatMember`, `getChatAdministrators`).
+         */
+        fun normalizeChannelIdentifierForApi(raw: String): String {
+            val token = extractChannelToken(raw) ?: return ""
+            if (Regex("^-?\\d+$").matches(token)) return token
+            val cleanUser = token.removePrefix("@").trim()
+            return if (cleanUser.isNotBlank()) "@$cleanUser" else ""
         }
     }
 }

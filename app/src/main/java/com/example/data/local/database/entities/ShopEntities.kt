@@ -8,6 +8,8 @@ import com.example.data.model.BotContact
 import com.example.data.model.BroadcastCampaign
 import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
+import com.example.data.remote.BaleFileReference
+import com.example.util.SecretMasker
 import com.google.firebase.Timestamp
 import java.util.Date
 
@@ -113,8 +115,8 @@ data class AutoReplyRuleEntity(
                 matchType = r.matchTypeEnum().name,
                 category = r.categoryEnum().name,
                 replyText = r.replyText.trim(),
-                paymentLink = r.paymentLink?.trim()?.ifBlank { null },
-                photoUrl = r.photoUrl?.trim()?.ifBlank { null },
+                paymentLink = r.paymentLink?.trim()?.ifBlank { null }?.let { if (BaleFileReference.containsBotToken(it)) null else it },
+                photoUrl = BaleFileReference.stripTokenToFilePath(r.photoUrl),
                 active = r.active,
                 triggerCount = r.triggerCount.coerceAtLeast(0L),
                 createdAt = timestampToEpochMs(r.createdAt, nowMs),
@@ -179,8 +181,8 @@ data class LeatherProductEntity(
                 sizes = p.sizes.trim(),
                 colors = p.colors.trim(),
                 description = p.description.trim(),
-                imageUrl = p.imageUrl?.trim()?.ifBlank { null },
-                paymentUrl = p.paymentUrl?.trim()?.ifBlank { null },
+                imageUrl = BaleFileReference.stripTokenToFilePath(p.imageUrl),
+                paymentUrl = p.paymentUrl?.trim()?.ifBlank { null }?.let { if (BaleFileReference.containsBotToken(it)) null else it },
                 featured = p.featured,
                 createdAt = timestampToEpochMs(p.createdAt, nowMs),
                 updatedAt = timestampToEpochMs(p.updatedAt, nowMs)
@@ -239,7 +241,7 @@ data class PaymentLinkEntity(
                 productName = l.productName.trim(),
                 amountToman = l.amountToman.coerceAtLeast(0L),
                 gatewayType = l.gatewayEnum().name,
-                url = l.url.trim(),
+                url = if (BaleFileReference.containsBotToken(l.url)) SecretMasker.sanitizeText(l.url) else l.url.trim(),
                 trackingCode = l.trackingCode.trim(),
                 status = l.statusEnum().name,
                 createdAt = timestampToEpochMs(l.createdAt, nowMs),

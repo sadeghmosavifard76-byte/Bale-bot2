@@ -45,6 +45,7 @@ class OutboundGuard(
     private val lock = Any()
     private val recentSends = LinkedHashMap<String, SentRecord>(128, 0.75f, true)
     private val lastMenuByChat = LinkedHashMap<String, MenuRecord>(64, 0.75f, true)
+    private val lastReplyKeyboardHashByChat = LinkedHashMap<String, String>(128, 0.75f, true)
     private val inFlightKeys = HashSet<String>()
 
     fun buildKey(
@@ -171,10 +172,53 @@ class OutboundGuard(
         }
     }
 
+    /**
+     * Stage 11: Returns true ONLY if [replyKeyboardCanonicalJson] differs from the last
+     * ReplyKeyboardMarkup already delivered to [chatId], preventing repetitive re-sends on every message.
+     */
+    fun shouldAttachReplyKeyboard(chatId: String, replyKeyboardCanonicalJson: String?): Boolean {
+        val cleanChat = chatId.trim()
+        val raw = replyKeyboardCanonicalJson?.trim().orEmpty()
+        if (cleanChat.isEmpty() || raw.isEmpty()) return false
+        val hash = sha256Hex(raw)
+        synchronized(lock) {
+            return lastReplyKeyboardHashByChat[cleanChat] != hash
+        }
+    }
+
+    /**
+     * Records that a ReplyKeyboardMarkup was successfully delivered to [chatId].
+     */
+    fun commitReplyKeyboardSent(chatId: String, replyKeyboardCanonicalJson: String?) {
+        val cleanChat = chatId.trim()
+        val raw = replyKeyboardCanonicalJson?.trim().orEmpty()
+        if (cleanChat.isEmpty() || raw.isEmpty()) return
+        val hash = sha256Hex(raw)
+        synchronized(lock) {
+            lastReplyKeyboardHashByChat[cleanChat] = hash
+            while (lastReplyKeyboardHashByChat.size > maxEntries) {
+                val eldest = lastReplyKeyboardHashByChat.keys.firstOrNull() ?: break
+                lastReplyKeyboardHashByChat.remove(eldest)
+            }
+        }
+    }
+
+    /**
+     * Forces the next eligible message to [chatId] (e.g. after /start) to deliver the persistent keyboard.
+     */
+    fun invalidateReplyKeyboard(chatId: String) {
+        val cleanChat = chatId.trim()
+        if (cleanChat.isEmpty()) return
+        synchronized(lock) {
+            lastReplyKeyboardHashByChat.remove(cleanChat)
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
             recentSends.clear()
             lastMenuByChat.clear()
+            lastReplyKeyboardHashByChat.clear()
             inFlightKeys.clear()
         }
     }

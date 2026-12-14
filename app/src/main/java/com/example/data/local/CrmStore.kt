@@ -8,6 +8,7 @@ import com.example.data.local.database.entities.BotMessageEntity
 import com.example.data.model.CrmCustomerThread
 import com.example.data.model.CrmTopic
 import com.example.data.model.IncomingBaleMessage
+import com.example.data.remote.BaleFileReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -128,8 +129,8 @@ class CrmStore(
             senderName = customerName.ifBlank { "مشتری بله" },
             senderUsername = customerUsername,
             text = text,
-            photoDownloadUrl = photoUrl,
-            voiceDownloadUrl = voiceFilePath,
+            photoDownloadUrl = BaleFileReference.stripTokenToFilePath(photoUrl),
+            voiceDownloadUrl = BaleFileReference.stripTokenToFilePath(voiceFilePath),
             dateEpochSeconds = nowSec,
             autoReplied = replySource == "AUTO_RULE" || replySource == "AI_AUTO",
             fromSeller = true,
@@ -200,9 +201,9 @@ class CrmStore(
                         senderUsername = o.optString("senderUsername"),
                         text = o.optString("text"),
                         photoFileId = o.optString("photoFileId").ifBlank { null },
-                        photoDownloadUrl = o.optString("photoDownloadUrl").ifBlank { null },
+                        photoDownloadUrl = BaleFileReference.stripTokenToFilePath(o.optString("photoDownloadUrl")),
                         voiceFileId = o.optString("voiceFileId").ifBlank { null },
-                        voiceDownloadUrl = o.optString("voiceDownloadUrl").ifBlank { null },
+                        voiceDownloadUrl = BaleFileReference.stripTokenToFilePath(o.optString("voiceDownloadUrl")),
                         voiceDurationSec = o.optInt("voiceDurationSec", 0),
                         dateEpochSeconds = o.optLong("dateEpochSeconds", 0L),
                         matchedRuleTitle = o.optString("matchedRuleTitle").ifBlank { null },

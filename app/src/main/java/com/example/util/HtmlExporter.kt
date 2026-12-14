@@ -6,6 +6,7 @@ import com.example.data.model.BroadcastCampaign
 import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
 import com.example.data.model.formatToman
+import com.example.data.remote.BaleFileReference
 import java.net.URI
 
 object HtmlExporter {
@@ -17,13 +18,17 @@ object HtmlExporter {
         .replace("\"", "&quot;")
         .replace("'", "&#39;")
 
+    private fun safeText(text: String?): String =
+        escapeHtml(SecretMasker.sanitizeText(text))
+
     /**
-     * Strictly permits only valid https:// URLs with a non-blank host.
-     * Blocks javascript:, data:, file:, and cleartext http:// schemes.
+     * Strictly permits only valid https:// URLs with a non-blank host and NO Bale bot token.
+     * Blocks javascript:, data:, file:, cleartext http://, and any /bot<token>/ URLs.
      */
     fun safeHttpsUrl(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isBlank()) return null
+        if (BaleFileReference.containsBotToken(trimmed)) return null
         return runCatching {
             val uri = URI(trimmed)
             if (uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
@@ -44,7 +49,7 @@ object HtmlExporter {
         val totalAutoReplyHits = autoReplies.sumOf { it.triggerCount }
         val activeRulesCount = autoReplies.count { it.active }
         val paidLinksCount = paymentLinks.count { it.status == "PAID" }
-        val shopName = escapeHtml(settings.shopName.ifBlank { "بازویار" })
+        val shopName = safeText(settings.shopName.ifBlank { "بازویار" })
 
         val productCards = products.joinToString("\n") { p ->
             val safePay = safeHttpsUrl(p.paymentUrl)
@@ -52,12 +57,12 @@ object HtmlExporter {
                 """<a class="btn" href="${escapeHtml(safePay)}" target="_blank" rel="noopener noreferrer">لینک پرداخت</a>"""
             } else ""
             """
-            <article class="card product-item" data-cat="${escapeHtml(p.categoryEnum().faLabel)}" data-search="${escapeHtml("${p.title} ${p.categoryEnum().faLabel} ${p.leatherTypeEnum().faLabel} ${p.colors}")}">
-              <div class="badge">${escapeHtml(p.categoryEnum().faLabel)} • ${escapeHtml(p.leatherTypeEnum().faLabel)}</div>
-              <h3>${escapeHtml(p.title)}</h3>
-              <p>${escapeHtml(p.description)}</p>
-              <div class="meta">سایز: ${escapeHtml(p.sizes.ifBlank { "تک‌سایز" })} | رنگ: ${escapeHtml(p.colors.ifBlank { "عسلی" })} | موجودی: ${p.stockCount}</div>
-              <div class="price">${escapeHtml(formatToman(p.priceToman))}</div>
+            <article class="card product-item" data-cat="${safeText(p.categoryEnum().faLabel)}" data-search="${safeText("${p.title} ${p.categoryEnum().faLabel} ${p.leatherTypeEnum().faLabel} ${p.colors}")}">
+              <div class="badge">${safeText(p.categoryEnum().faLabel)} • ${safeText(p.leatherTypeEnum().faLabel)}</div>
+              <h3>${safeText(p.title)}</h3>
+              <p>${safeText(p.description)}</p>
+              <div class="meta">سایز: ${safeText(p.sizes.ifBlank { "تک‌سایز" })} | رنگ: ${safeText(p.colors.ifBlank { "عسلی" })} | موجودی: ${p.stockCount}</div>
+              <div class="price">${safeText(formatToman(p.priceToman))}</div>
               $payBtn
             </article>
             """.trimIndent()
@@ -66,9 +71,9 @@ object HtmlExporter {
         val ruleRows = autoReplies.joinToString("\n") { r ->
             """
             <tr>
-              <td>${escapeHtml(r.title)}</td>
-              <td>${escapeHtml(r.keywords)}</td>
-              <td>${escapeHtml(r.categoryEnum().faLabel)}</td>
+              <td>${safeText(r.title)}</td>
+              <td>${safeText(r.keywords)}</td>
+              <td>${safeText(r.categoryEnum().faLabel)}</td>
               <td>${if (r.active) "فعال" else "غیرفعال"}</td>
               <td><strong>${r.triggerCount}</strong></td>
             </tr>
@@ -78,11 +83,11 @@ object HtmlExporter {
         val paymentRows = paymentLinks.joinToString("\n") { l ->
             """
             <tr>
-              <td>${escapeHtml(l.title)}</td>
-              <td>${escapeHtml(l.customerName.ifBlank { "-" })}</td>
-              <td>${escapeHtml(formatToman(l.amountToman))}</td>
-              <td>${escapeHtml(l.gatewayEnum().faLabel)}</td>
-              <td>${escapeHtml(l.statusEnum().faLabel)}</td>
+              <td>${safeText(l.title)}</td>
+              <td>${safeText(l.customerName.ifBlank { "-" })}</td>
+              <td>${safeText(formatToman(l.amountToman))}</td>
+              <td>${safeText(l.gatewayEnum().faLabel)}</td>
+              <td>${safeText(l.statusEnum().faLabel)}</td>
             </tr>
             """.trimIndent()
         }
@@ -120,7 +125,7 @@ object HtmlExporter {
 <body>
   <header>
     <h1>$shopName — گزارش و کاتالوگ ربات بله</h1>
-    <div>ربات متصل: ${escapeHtml(settings.botUsername.ifBlank { "در انتظار تنظیم توکن" })} | مشاور هوش مصنوعی: ${if (settings.aiAutoAssistEnabled) "فعال" else "غیرفعال"}</div>
+    <div>ربات متصل: ${safeText(settings.botUsername.ifBlank { "در انتظار تنظیم توکن" })} | مشاور هوش مصنوعی: ${if (settings.aiAutoAssistEnabled) "فعال" else "غیرفعال"}</div>
   </header>
 
   <section class="kpis">
