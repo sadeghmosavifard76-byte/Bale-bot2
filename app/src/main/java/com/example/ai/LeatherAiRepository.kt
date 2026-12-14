@@ -128,19 +128,116 @@ class LeatherAiRepository(
         .writeTimeout(30, TimeUnit.SECONDS)
         .build(),
     private val gapGptClient: GapGptClient = GapGptClient(httpClient = httpClient),
-    private val geminiApiBaseUrl: String = "https://generativelanguage.googleapis.com"
+    private val geminiApiBaseUrl: String = com.example.data.model.BotSettings.DEFAULT_GEMINI_BASE_URL,
+    private val enforcePublicHttpsHost: Boolean = true
 ) {
+    internal fun isFirebaseAppReady(): Boolean = runCatching {
+        com.google.firebase.FirebaseApp.getInstance()
+        true
+    }.getOrDefault(false)
+
+    internal fun resolveGeminiBaseUrl(overrideBaseUrl: String? = null): String {
+        val candidate = overrideBaseUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: geminiApiBaseUrl.trim().ifBlank { com.example.data.model.BotSettings.DEFAULT_GEMINI_BASE_URL }
+        return GapGptClient.normalizeAndValidateBaseUrl(candidate, enforcePublicHttpsHost)
+            ?: throw IllegalArgumentException(
+                "آدرس پایه Gemini باید با https:// و دامنه عمومی معتبر شروع شود (آدرس داخلی یا http مجاز نیست)."
+            )
+    }
+
     suspend fun testGapGptConnection(
         baseUrl: String,
         apiKey: String,
         selectedModel: String,
         provider: com.example.data.model.AiProvider = com.example.data.model.AiProvider.GAPGPT
-    ): Result<String> = gapGptClient.testConnection(
-        baseUrl = baseUrl,
-        apiKey = apiKey,
-        selectedModel = selectedModel,
-        provider = provider
-    )
+    ): Result<String> {
+        if (provider == com.example.data.model.AiProvider.FIREBASE_GEMINI) {
+            return testDirectGeminiConnection(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                selectedModel = selectedModel
+            )
+        }
+        return gapGptClient.testConnection(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            selectedModel = selectedModel,
+            provider = provider
+        )
+    }
+
+    suspend fun testDirectGeminiConnection(
+        baseUrl: String,
+        apiKey: String,
+        selectedModel: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
+        if (cleanKey.isBlank()) {
+            return@withContext if (isFirebaseAppReady()) {
+                Result.success("Firebase AI Logic روی دستگاه مقداردهی شده است (در ایران معمولاً نیازمند فیلترشکن است). برای استفاده از رله شخصی، کلید اختصاصی Gemini و آدرس پایه را وارد کنید.")
+            } else {
+                Result.failure(
+                    IllegalStateException("کلید اختصاصی Gemini وارد نشده و Firebase هم فعال نیست. برای استفاده بدون فیلترشکن در ایران از GapGPT یا درگاه ایرانی استفاده کنید.")
+                )
+            }
+        }
+        val safeBase = runCatching { resolveGeminiBaseUrl(baseUrl) }.getOrElse { err ->
+            return@withContext Result.failure(err)
+        }
+        val req = Request.Builder()
+            .url("$safeBase/v1beta/models?pageSize=20")
+            .header("x-goog-api-key", cleanKey)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    val lower = raw.lowercase()
+                    val msg = when {
+                        res.code == 401 || res.code == 400 -> "کلید اختصاصی Gemini نامعتبر است (کد ${res.code})."
+                        res.code == 403 || "location" in lower ->
+                            "دسترسی به Gemini از IP فعلی مسدود است (۴۰۳). آدرس رله اختصاصی (HTTPS) وارد کنید یا از GapGPT استفاده نمایید."
+                        else -> "پاسخ ناموفق از سرور Gemini (کد ${res.code})."
+                    }
+                    throw IllegalStateException(msg)
+                }
+                val count = runCatching { JSONObject(raw).optJSONArray("models")?.length() ?: 0 }.getOrDefault(0)
+                val modelLabel = selectedModel.trim().ifBlank { AiModelCatalog.DEFAULT_PRIMARY }
+                "اتصال به Gemini ($safeBase) با موفقیت برقرار شد • $count مدل در دسترس • مدل انتخابی: $modelLabel"
+            }
+        }.recoverCatching { e ->
+            if (e is CancellationException) throw e
+            if (e is IllegalStateException) throw e
+            throw IllegalStateException("اتصال به سرور Gemini ناموفق بود: ${SecretMasker.safeMessage(e, "خطای شبکه")}", e)
+        }
+    }
+
+    private fun resolveFallbackEffectiveConfig(
+        primaryModelName: String,
+        customApiKey: String,
+        aiConfig: AiRequestConfig?
+    ): AiRequestConfig {
+        if (aiConfig != null) return aiConfig
+        return if (customApiKey.isNotBlank()) {
+            AiRequestConfig(
+                provider = com.example.data.model.AiProvider.FIREBASE_GEMINI,
+                primaryModelName = primaryModelName,
+                customGeminiApiKey = customApiKey
+            )
+        } else {
+            AiRequestConfig(primaryModelName = primaryModelName)
+        }
+    }
+
+    private fun requireFirebaseReadyOrThrow() {
+        if (!isFirebaseAppReady()) {
+            throw IllegalStateException(
+                "سرویس Firebase AI Logic در حالت محلی فعال نیست. از سرویس‌های داخل ایران (مثل GapGPT) یا کلید اختصاصی با آدرس رله استفاده کنید."
+            )
+        }
+    }
     internal val systemPromptText: String = SalesPersonaPrompt.SYSTEM_PROMPT_FA
 
     private val baseSystemInstruction = content {
@@ -294,9 +391,11 @@ class LeatherAiRepository(
         audioBytes: ByteArray? = null,
         audioMimeType: String = "audio/ogg",
         expectJson: Boolean = false,
-        thinkingLevel: AiThinkingLevel = AiThinkingLevel.DEFAULT
+        thinkingLevel: AiThinkingLevel = AiThinkingLevel.DEFAULT,
+        baseUrlOverride: String = ""
     ): String = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim().replace("\\s+".toRegex(), "")
+        val safeBase = resolveGeminiBaseUrl(baseUrlOverride)
         val contentsArray = JSONArray()
 
         history.forEach { msg ->
@@ -363,7 +462,7 @@ class LeatherAiRepository(
         var lastError: String? = null
         for (modelName in candidateModels) {
             currentCoroutineContext().ensureActive()
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
+            val url = "$safeBase/v1beta/models/$modelName:generateContent"
             var includeThinking = true
             var modelAttempts = 0
             while (modelAttempts < 2) {
@@ -452,38 +551,52 @@ class LeatherAiRepository(
         audioMimeType: String = "audio/ogg",
         aiConfig: AiRequestConfig? = null
     ): String {
-        val effectiveConfig = aiConfig ?: AiRequestConfig(
-            primaryModelName = primaryModelName,
-            customGeminiApiKey = customApiKey
-        )
+        val effectiveConfig = resolveFallbackEffectiveConfig(primaryModelName, customApiKey, aiConfig)
         if (effectiveConfig.provider.usesExternalApi) {
-            return withTimeout(FALLBACK_TIMEOUT_MS) {
-                val promptWithAudioNote = if (
-                    audioBytes != null &&
-                    audioBytes.isNotEmpty() &&
-                    !prompt.contains("[متن پیاده‌سازی‌شده ویس مشتری]")
-                ) {
-                    val transcribed = transcribeCustomerVoice(
-                        audioBytes = audioBytes,
-                        mimeType = audioMimeType,
-                        aiConfig = effectiveConfig
-                    ).getOrNull()?.trim().orEmpty()
-                    if (transcribed.isNotBlank()) {
-                        "$prompt\n\n[متن پیاده‌سازی‌شده ویس مشتری]:\n$transcribed"
+            val externalAttempt = runCatching {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    val promptWithAudioNote = if (
+                        audioBytes != null &&
+                        audioBytes.isNotEmpty() &&
+                        !prompt.contains("[متن پیاده‌سازی‌شده ویس مشتری]")
+                    ) {
+                        val transcribed = transcribeCustomerVoice(
+                            audioBytes = audioBytes,
+                            mimeType = audioMimeType,
+                            aiConfig = effectiveConfig
+                        ).getOrNull()?.trim().orEmpty()
+                        if (transcribed.isNotBlank()) {
+                            "$prompt\n\n[متن پیاده‌سازی‌شده ویس مشتری]:\n$transcribed"
+                        } else {
+                            prompt
+                        }
                     } else {
                         prompt
                     }
-                } else {
-                    prompt
+                    gapGptClient.chatCompletion(
+                        config = effectiveConfig,
+                        systemPrompt = systemPromptText,
+                        history = emptyList(),
+                        userPrompt = promptWithAudioNote,
+                        expectJson = true
+                    )
                 }
-                gapGptClient.chatCompletion(
-                    config = effectiveConfig,
-                    systemPrompt = systemPromptText,
-                    history = emptyList(),
-                    userPrompt = promptWithAudioNote,
-                    expectJson = true
-                )
             }
+            if (externalAttempt.isSuccess) return externalAttempt.getOrThrow()
+            val primaryError = externalAttempt.exceptionOrNull()
+            if (primaryError is CancellationException) throw primaryError
+
+            // Optional last-resort failover pool: ONLY runs if explicitly enabled by manager
+            if (effectiveConfig.allowForeignAiFailover) {
+                val failoverResult = runOptionalForeignStructuredFailover(
+                    prompt = prompt,
+                    audioBytes = audioBytes,
+                    audioMimeType = audioMimeType,
+                    effectiveConfig = effectiveConfig
+                )
+                if (failoverResult.isSuccess) return failoverResult.getOrThrow()
+            }
+            throw primaryError ?: IllegalStateException("ارتباط با سرویس هوش مصنوعی ناموفق بود.")
         }
         if (effectiveConfig.customGeminiApiKey.isNotBlank()) {
             return withTimeout(FALLBACK_TIMEOUT_MS) {
@@ -495,11 +608,60 @@ class LeatherAiRepository(
                     audioBytes = audioBytes,
                     audioMimeType = audioMimeType,
                     expectJson = true,
-                    thinkingLevel = effectiveConfig.thinkingLevel
+                    thinkingLevel = effectiveConfig.thinkingLevel,
+                    baseUrlOverride = effectiveConfig.geminiApiBaseUrl
                 )
             }
         }
 
+        return generateStructuredViaFirebase(prompt, audioBytes, audioMimeType, effectiveConfig)
+    }
+
+    private suspend fun runOptionalForeignStructuredFailover(
+        prompt: String,
+        audioBytes: ByteArray?,
+        audioMimeType: String,
+        effectiveConfig: AiRequestConfig
+    ): Result<String> {
+        if (effectiveConfig.customGeminiApiKey.isNotBlank()) {
+            val directRes = runCatching {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    callDirectGeminiApi(
+                        apiKey = effectiveConfig.customGeminiApiKey,
+                        primaryModelName = effectiveConfig.primaryModelName,
+                        history = emptyList(),
+                        userPrompt = prompt,
+                        audioBytes = audioBytes,
+                        audioMimeType = audioMimeType,
+                        expectJson = true,
+                        thinkingLevel = effectiveConfig.thinkingLevel,
+                        baseUrlOverride = effectiveConfig.geminiApiBaseUrl
+                    )
+                }
+            }
+            if (directRes.isSuccess) return directRes
+            val directErr = directRes.exceptionOrNull()
+            if (directErr is CancellationException) throw directErr
+        }
+        if (isFirebaseAppReady()) {
+            val fbRes = runCatching {
+                generateStructuredViaFirebase(prompt, audioBytes, audioMimeType, effectiveConfig)
+            }
+            if (fbRes.isSuccess) return fbRes
+            val fbErr = fbRes.exceptionOrNull()
+            if (fbErr is CancellationException) throw fbErr
+            return fbRes
+        }
+        return Result.failure(IllegalStateException("هیچ سرویس پشتیبان خارجی در دسترس نیست."))
+    }
+
+    private suspend fun generateStructuredViaFirebase(
+        prompt: String,
+        audioBytes: ByteArray?,
+        audioMimeType: String,
+        effectiveConfig: AiRequestConfig
+    ): String {
+        requireFirebaseReadyOrThrow()
         val inputContent = content("user") {
             if (audioBytes != null && audioBytes.isNotEmpty()) {
                 inlineData(audioBytes, audioMimeType)
@@ -585,6 +747,7 @@ class LeatherAiRepository(
 
         // 3) Firebase AI Logic multimodal Gemini
         return runCatching {
+            requireFirebaseReadyOrThrow()
             val inputContent = content("user") {
                 inlineData(audioBytes, detectedMime)
                 text(VOICE_TRANSCRIPTION_PROMPT)
@@ -623,7 +786,8 @@ class LeatherAiRepository(
                 userPrompt = VOICE_TRANSCRIPTION_PROMPT,
                 audioBytes = audioBytes,
                 audioMimeType = mimeType,
-                expectJson = false
+                expectJson = false,
+                baseUrlOverride = aiConfig.geminiApiBaseUrl
             )
         }
         val cleaned = cleanTranscript(raw)
@@ -660,16 +824,50 @@ class LeatherAiRepository(
         attachedBitmap: Bitmap? = null
     ): String {
         if (aiConfig.provider.usesExternalApi) {
-            return withTimeout(FALLBACK_TIMEOUT_MS) {
-                gapGptClient.chatCompletion(
-                    config = aiConfig,
-                    systemPrompt = "You are a precise Persian e-commerce catalog extraction assistant. Always respond with valid JSON only.",
-                    history = emptyList(),
-                    userPrompt = prompt,
-                    attachedBitmap = attachedBitmap,
-                    expectJson = true
-                )
+            val externalRes = runCatching {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    gapGptClient.chatCompletion(
+                        config = aiConfig,
+                        systemPrompt = "You are a precise Persian e-commerce catalog extraction assistant. Always respond with valid JSON only.",
+                        history = emptyList(),
+                        userPrompt = prompt,
+                        attachedBitmap = attachedBitmap,
+                        expectJson = true
+                    )
+                }
             }
+            if (externalRes.isSuccess) return externalRes.getOrThrow()
+            val primaryErr = externalRes.exceptionOrNull()
+            if (primaryErr is CancellationException) throw primaryErr
+            if (aiConfig.allowForeignAiFailover) {
+                if (aiConfig.customGeminiApiKey.isNotBlank()) {
+                    val directRes = runCatching {
+                        withTimeout(FALLBACK_TIMEOUT_MS) {
+                            callDirectGeminiApi(
+                                apiKey = aiConfig.customGeminiApiKey,
+                                primaryModelName = aiConfig.primaryModelName,
+                                history = emptyList(),
+                                userPrompt = prompt,
+                                attachedBitmap = attachedBitmap,
+                                expectJson = true,
+                                baseUrlOverride = aiConfig.geminiApiBaseUrl
+                            )
+                        }
+                    }
+                    if (directRes.isSuccess) return directRes.getOrThrow()
+                    val directErr = directRes.exceptionOrNull()
+                    if (directErr is CancellationException) throw directErr
+                }
+                if (isFirebaseAppReady()) {
+                    val fbRes = runCatching {
+                        generateStructuredJsonViaFirebase(prompt, aiConfig, attachedBitmap)
+                    }
+                    if (fbRes.isSuccess) return fbRes.getOrThrow()
+                    val fbErr = fbRes.exceptionOrNull()
+                    if (fbErr is CancellationException) throw fbErr
+                }
+            }
+            throw primaryErr ?: IllegalStateException("خطا در استخراج ساختاریافته هوش مصنوعی.")
         }
         if (aiConfig.customGeminiApiKey.isNotBlank()) {
             return withTimeout(FALLBACK_TIMEOUT_MS) {
@@ -679,11 +877,20 @@ class LeatherAiRepository(
                     history = emptyList(),
                     userPrompt = prompt,
                     attachedBitmap = attachedBitmap,
-                    expectJson = true
+                    expectJson = true,
+                    baseUrlOverride = aiConfig.geminiApiBaseUrl
                 )
             }
         }
+        return generateStructuredJsonViaFirebase(prompt, aiConfig, attachedBitmap)
+    }
 
+    private suspend fun generateStructuredJsonViaFirebase(
+        prompt: String,
+        aiConfig: AiRequestConfig,
+        attachedBitmap: Bitmap?
+    ): String {
+        requireFirebaseReadyOrThrow()
         val inputContent = content("user") {
             if (attachedBitmap != null) image(attachedBitmap)
             text(prompt)
@@ -751,20 +958,47 @@ class LeatherAiRepository(
         customApiKey: String,
         aiConfig: AiRequestConfig? = null
     ): String {
-        val effectiveConfig = aiConfig ?: AiRequestConfig(
-            primaryModelName = primaryModelName,
-            customGeminiApiKey = customApiKey
-        )
+        val effectiveConfig = resolveFallbackEffectiveConfig(primaryModelName, customApiKey, aiConfig)
         if (effectiveConfig.provider.usesExternalApi) {
-            return withTimeout(FALLBACK_TIMEOUT_MS) {
-                gapGptClient.chatCompletion(
-                    config = effectiveConfig,
-                    systemPrompt = systemPromptText,
-                    history = emptyList(),
-                    userPrompt = prompt,
-                    expectJson = false
-                )
+            val externalRes = runCatching {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    gapGptClient.chatCompletion(
+                        config = effectiveConfig,
+                        systemPrompt = systemPromptText,
+                        history = emptyList(),
+                        userPrompt = prompt,
+                        expectJson = false
+                    )
+                }
             }
+            if (externalRes.isSuccess) return externalRes.getOrThrow()
+            val primaryErr = externalRes.exceptionOrNull()
+            if (primaryErr is CancellationException) throw primaryErr
+            if (effectiveConfig.allowForeignAiFailover) {
+                if (effectiveConfig.customGeminiApiKey.isNotBlank()) {
+                    val directRes = runCatching {
+                        withTimeout(FALLBACK_TIMEOUT_MS) {
+                            callDirectGeminiApi(
+                                apiKey = effectiveConfig.customGeminiApiKey,
+                                primaryModelName = effectiveConfig.primaryModelName,
+                                history = emptyList(),
+                                userPrompt = prompt,
+                                baseUrlOverride = effectiveConfig.geminiApiBaseUrl
+                            )
+                        }
+                    }
+                    if (directRes.isSuccess) return directRes.getOrThrow()
+                    val directErr = directRes.exceptionOrNull()
+                    if (directErr is CancellationException) throw directErr
+                }
+                if (isFirebaseAppReady()) {
+                    val fbRes = runCatching { executeSinglePromptViaFirebase(prompt, effectiveConfig) }
+                    if (fbRes.isSuccess) return fbRes.getOrThrow()
+                    val fbErr = fbRes.exceptionOrNull()
+                    if (fbErr is CancellationException) throw fbErr
+                }
+            }
+            throw primaryErr ?: IllegalStateException("ارتباط با سرویس هوش مصنوعی ناموفق بود.")
         }
         if (effectiveConfig.customGeminiApiKey.isNotBlank()) {
             return withTimeout(FALLBACK_TIMEOUT_MS) {
@@ -772,10 +1006,19 @@ class LeatherAiRepository(
                     apiKey = effectiveConfig.customGeminiApiKey,
                     primaryModelName = effectiveConfig.primaryModelName,
                     history = emptyList(),
-                    userPrompt = prompt
+                    userPrompt = prompt,
+                    baseUrlOverride = effectiveConfig.geminiApiBaseUrl
                 )
             }
         }
+        return executeSinglePromptViaFirebase(prompt, effectiveConfig)
+    }
+
+    private suspend fun executeSinglePromptViaFirebase(
+        prompt: String,
+        effectiveConfig: AiRequestConfig
+    ): String {
+        requireFirebaseReadyOrThrow()
         val primary = createTextModel(effectiveConfig.primaryModelName)
         return runWithFallback(
             primary = primary,
@@ -906,22 +1149,62 @@ class LeatherAiRepository(
             append("\n</customer_message_data>")
         }
 
-        val effectiveConfig = aiConfig ?: AiRequestConfig(
-            primaryModelName = primaryModelName,
-            customGeminiApiKey = customApiKey
-        )
+        val effectiveConfig = resolveFallbackEffectiveConfig(primaryModelName, customApiKey, aiConfig)
         if (effectiveConfig.provider.usesExternalApi) {
-            return withTimeout(FALLBACK_TIMEOUT_MS) {
-                gapGptClient.chatCompletion(
-                    config = effectiveConfig,
-                    systemPrompt = systemPromptText,
-                    history = history,
-                    userPrompt = contextualPrompt,
-                    attachedBitmap = attachedBitmap,
-                    expectJson = false,
-                    onPartialText = onPartialText
-                )
+            val externalRes = runCatching {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    gapGptClient.chatCompletion(
+                        config = effectiveConfig,
+                        systemPrompt = systemPromptText,
+                        history = history,
+                        userPrompt = contextualPrompt,
+                        attachedBitmap = attachedBitmap,
+                        expectJson = false,
+                        onPartialText = onPartialText
+                    )
+                }
             }
+            if (externalRes.isSuccess) return externalRes.getOrThrow()
+            val primaryErr = externalRes.exceptionOrNull()
+            if (primaryErr is CancellationException) throw primaryErr
+            if (effectiveConfig.allowForeignAiFailover) {
+                if (effectiveConfig.customGeminiApiKey.isNotBlank()) {
+                    val directRes = runCatching {
+                        withTimeout(FALLBACK_TIMEOUT_MS) {
+                            callDirectGeminiApi(
+                                apiKey = effectiveConfig.customGeminiApiKey,
+                                primaryModelName = effectiveConfig.primaryModelName,
+                                history = history,
+                                userPrompt = contextualPrompt,
+                                attachedBitmap = attachedBitmap,
+                                baseUrlOverride = effectiveConfig.geminiApiBaseUrl
+                            )
+                        }
+                    }
+                    if (directRes.isSuccess) {
+                        val txt = directRes.getOrThrow()
+                        if (txt.isNotEmpty()) onPartialText(txt)
+                        return txt
+                    }
+                    val directErr = directRes.exceptionOrNull()
+                    if (directErr is CancellationException) throw directErr
+                }
+                if (isFirebaseAppReady()) {
+                    val fbRes = runCatching {
+                        streamConsultationViaFirebase(
+                            history = history,
+                            contextualPrompt = contextualPrompt,
+                            attachedBitmap = attachedBitmap,
+                            effectiveConfig = effectiveConfig,
+                            onPartialText = onPartialText
+                        )
+                    }
+                    if (fbRes.isSuccess) return fbRes.getOrThrow()
+                    val fbErr = fbRes.exceptionOrNull()
+                    if (fbErr is CancellationException) throw fbErr
+                }
+            }
+            throw primaryErr ?: IllegalStateException("ارتباط با مشاور هوش مصنوعی ناموفق بود.")
         }
 
         if (effectiveConfig.customGeminiApiKey.isNotBlank()) {
@@ -931,13 +1214,31 @@ class LeatherAiRepository(
                     primaryModelName = effectiveConfig.primaryModelName,
                     history = history,
                     userPrompt = contextualPrompt,
-                    attachedBitmap = attachedBitmap
+                    attachedBitmap = attachedBitmap,
+                    baseUrlOverride = effectiveConfig.geminiApiBaseUrl
                 )
             }
             if (directText.isNotEmpty()) onPartialText(directText)
             return directText
         }
 
+        return streamConsultationViaFirebase(
+            history = history,
+            contextualPrompt = contextualPrompt,
+            attachedBitmap = attachedBitmap,
+            effectiveConfig = effectiveConfig,
+            onPartialText = onPartialText
+        )
+    }
+
+    private suspend fun streamConsultationViaFirebase(
+        history: List<Content>,
+        contextualPrompt: String,
+        attachedBitmap: Bitmap?,
+        effectiveConfig: AiRequestConfig,
+        onPartialText: (String) -> Unit
+    ): String {
+        requireFirebaseReadyOrThrow()
         val inputContent = content("user") {
             if (attachedBitmap != null) image(attachedBitmap)
             text(contextualPrompt)
@@ -1114,15 +1415,21 @@ class LeatherAiRepository(
     /**
      * Dynamically fetches available Gemini TTS models from the Gemini `ListModels` REST endpoint.
      */
-    suspend fun fetchAvailableGeminiTtsModels(apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
+    suspend fun fetchAvailableGeminiTtsModels(
+        apiKey: String,
+        baseUrlOverride: String = ""
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
         if (cleanKey.isBlank()) {
             return@withContext Result.failure(
                 IllegalStateException("برای دریافت فهرست پویا (ListModels)، ابتدا کلید اختصاصی Gemini را وارد کنید.")
             )
         }
+        val safeBase = runCatching { resolveGeminiBaseUrl(baseUrlOverride) }.getOrElse {
+            return@withContext Result.failure(it)
+        }
         val req = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200")
+            .url("$safeBase/v1beta/models?pageSize=200")
             .header("x-goog-api-key", cleanKey)
             .header("Accept", "application/json")
             .get()
@@ -1192,14 +1499,15 @@ class LeatherAiRepository(
         }
 
         // Optional backup provider fallback — ONLY active when user explicitly enabled "اجازه سرویس پشتیبان"
+        // Iran-accessible OpenAI-compatible gateway FIRST; Direct Gemini & Firebase AI Logic LAST.
         val backupProviders = buildList {
-            if (effectiveTts.provider != TtsProvider.DIRECT_GEMINI && aiConfig.customGeminiApiKey.isNotBlank()) {
-                add(TtsProvider.DIRECT_GEMINI)
-            }
             if (effectiveTts.provider != TtsProvider.OPENAI_COMPATIBLE && aiConfig.gapGptApiKey.isNotBlank()) {
                 add(TtsProvider.OPENAI_COMPATIBLE)
             }
-            if (effectiveTts.provider != TtsProvider.FIREBASE_GEMINI) {
+            if (effectiveTts.provider != TtsProvider.DIRECT_GEMINI && aiConfig.customGeminiApiKey.isNotBlank()) {
+                add(TtsProvider.DIRECT_GEMINI)
+            }
+            if (effectiveTts.provider != TtsProvider.FIREBASE_GEMINI && isFirebaseAppReady()) {
                 add(TtsProvider.FIREBASE_GEMINI)
             }
         }
@@ -1242,7 +1550,8 @@ class LeatherAiRepository(
             apiKey = aiConfig.customGeminiApiKey,
             chunks = chunks,
             normalizedText = normalizedText,
-            ttsConfig = ttsConfig.copy(provider = TtsProvider.DIRECT_GEMINI)
+            ttsConfig = ttsConfig.copy(provider = TtsProvider.DIRECT_GEMINI),
+            baseUrlOverride = aiConfig.geminiApiBaseUrl
         )
         TtsProvider.OPENAI_COMPATIBLE -> gapGptClient.generateSpeech(
             config = aiConfig,
@@ -1264,6 +1573,11 @@ class LeatherAiRepository(
         normalizedText: String,
         ttsConfig: TtsConfig
     ): Result<TtsSynthesisResult> {
+        if (!isFirebaseAppReady()) {
+            return Result.failure(
+                IllegalStateException("سرویس صوتی Firebase در حالت محلی فعال نیست. از GapGPT / OpenAI یا کلید Gemini با رله استفاده کنید.")
+            )
+        }
         val selectedModel = ttsConfig.effectiveModel()
         val selectedVoice = ttsConfig.effectiveVoiceName()
         val candidateModels = if (ttsConfig.allowFallback) {
@@ -1329,13 +1643,17 @@ class LeatherAiRepository(
         apiKey: String,
         chunks: List<String>,
         normalizedText: String,
-        ttsConfig: TtsConfig
+        ttsConfig: TtsConfig,
+        baseUrlOverride: String = ""
     ): Result<TtsSynthesisResult> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
         if (cleanKey.isBlank()) {
             return@withContext Result.failure(
                 IllegalStateException("کلید اختصاصی Gemini API در تنظیمات وارد نشده است.")
             )
+        }
+        val safeBase = runCatching { resolveGeminiBaseUrl(baseUrlOverride) }.getOrElse {
+            return@withContext Result.failure(it)
         }
         val selectedModel = ttsConfig.effectiveModel()
         val selectedVoice = ttsConfig.effectiveVoiceName()
@@ -1380,7 +1698,7 @@ class LeatherAiRepository(
                     )
 
                 val req = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+                    .url("$safeBase/v1beta/models/$modelName:generateContent")
                     .header("x-goog-api-key", cleanKey)
                     .post(payload.toString().toRequestBody(JSON_MEDIA))
                     .build()
@@ -1543,7 +1861,10 @@ class LeatherAiRepository(
             return gapGptClient.fetchAvailableImageModels(aiConfig)
         }
         if (aiConfig.customGeminiApiKey.isNotBlank()) {
-            return fetchAvailableGeminiImageModels(aiConfig.customGeminiApiKey)
+            return fetchAvailableGeminiImageModels(
+                apiKey = aiConfig.customGeminiApiKey,
+                baseUrlOverride = aiConfig.geminiApiBaseUrl
+            )
         }
         return Result.success(AiModelCatalog.FIREBASE_IMAGE_MODELS)
     }
@@ -1552,12 +1873,17 @@ class LeatherAiRepository(
      * Stage 9: Calls official Gemini `GET /v1beta/models` (ListModels) with `x-goog-api-key`
      * and extracts all image-generation-capable models available to this specific key.
      */
-    suspend fun fetchAvailableGeminiImageModels(apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
+    suspend fun fetchAvailableGeminiImageModels(
+        apiKey: String,
+        baseUrlOverride: String = ""
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
         if (cleanKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("کلید اختصاصی Gemini API وارد نشده است."))
         }
-        val base = geminiApiBaseUrl.trimEnd('/')
+        val base = runCatching { resolveGeminiBaseUrl(baseUrlOverride) }.getOrElse {
+            return@withContext Result.failure(it)
+        }
         val req = Request.Builder()
             .url("$base/v1beta/models?pageSize=200")
             .header("x-goog-api-key", cleanKey)
@@ -1647,7 +1973,8 @@ class LeatherAiRepository(
                         apiKey = aiConfig.customGeminiApiKey,
                         prompt = fullPrompt,
                         selectedImageModel = aiConfig.imageModel,
-                        cachedImageModels = cachedImageModels
+                        cachedImageModels = cachedImageModels,
+                        baseUrlOverride = aiConfig.geminiApiBaseUrl
                     )
                 }
             } catch (e: TimeoutCancellationException) {
@@ -1655,6 +1982,7 @@ class LeatherAiRepository(
             }
         }
 
+        requireFirebaseReadyOrThrow()
         val firebaseImageModelName = aiConfig.imageModel.trim().ifBlank { AiModelCatalog.IMAGE_GEN_MODEL }
         val imageModel = Firebase.ai.generativeModel(
             modelName = firebaseImageModelName,
@@ -1690,14 +2018,16 @@ class LeatherAiRepository(
         apiKey: String,
         prompt: String,
         selectedImageModel: String = "",
-        cachedImageModels: List<String> = emptyList()
+        cachedImageModels: List<String> = emptyList(),
+        baseUrlOverride: String = ""
     ): Bitmap = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
+        val base = resolveGeminiBaseUrl(baseUrlOverride)
         val explicitModel = selectedImageModel.trim().removePrefix("models/")
         val resolvedModels: List<String> = when {
             explicitModel.isNotBlank() -> listOf(explicitModel)
             cachedImageModels.isNotEmpty() -> cachedImageModels.map { it.trim().removePrefix("models/") }.filter { it.isNotBlank() }.distinct()
-            else -> fetchAvailableGeminiImageModels(cleanKey).getOrElse { err ->
+            else -> fetchAvailableGeminiImageModels(cleanKey, base).getOrElse { err ->
                 throw IllegalStateException(
                     err.message ?: "خطا در دریافت مدل‌های تصویر Gemini. دسترسی کلید API خود را بررسی کنید.",
                     err
@@ -1710,7 +2040,6 @@ class LeatherAiRepository(
             )
         }
 
-        val base = geminiApiBaseUrl.trimEnd('/')
         var lastError: IllegalStateException? = null
 
         for (modelName in resolvedModels) {

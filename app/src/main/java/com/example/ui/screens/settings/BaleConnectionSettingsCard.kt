@@ -85,12 +85,13 @@ fun BaleConnectionSettingsCard(
     val hasWebhookConflict = webhookStatus != null && webhookStatus.url.isNotBlank() && liveAutoPolling
     val status = when {
         !hasToken -> SettingsHealthStatus.RED
-        hasWebhookConflict || pollingState.lastErrorFa.isNotBlank() -> SettingsHealthStatus.YELLOW
+        hasWebhookConflict || !pollingState.isNetworkAvailable || pollingState.lastErrorFa.isNotBlank() -> SettingsHealthStatus.YELLOW
         else -> SettingsHealthStatus.GREEN
     }
     val statusLabel = when {
         !hasToken -> "بدون توکن"
         hasWebhookConflict -> "تداخل وبهوک"
+        pollingState.running && !pollingState.isNetworkAvailable -> "آفلاین (زنده)"
         pollingState.running -> "آنلاین (Polling)"
         else -> "متصل"
     }
@@ -177,13 +178,23 @@ fun BaleConnectionSettingsCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (pollingState.running) {
-                                "فعال • ${pollingState.processedCount} پیام پردازش‌شده • ${pollingState.autoRepliedCount} پاسخ خودکار"
-                            } else {
-                                pollingState.statusNoteFa.ifBlank { "دریافت خودکار در پس‌زمینه خاموش است." }
+                            text = when {
+                                pollingState.running && !pollingState.isNetworkAvailable ->
+                                    "آفلاین • سرویس زنده است و پس از وصل اینترنت خودکار ادامه می‌دهد" +
+                                        if (pollingState.queuedOutboundCount > 0) " • صف ارسال: ${pollingState.queuedOutboundCount}" else ""
+                                pollingState.running ->
+                                    "فعال • ${pollingState.processedCount} پیام پردازش‌شده • ${pollingState.autoRepliedCount} پاسخ خودکار" +
+                                        if (pollingState.queuedOutboundCount > 0) " • صف ارسال: ${pollingState.queuedOutboundCount}" else ""
+                                else ->
+                                    pollingState.statusNoteFa.ifBlank { "دریافت خودکار در پس‌زمینه خاموش است." } +
+                                        if (pollingState.queuedOutboundCount > 0) " (صف ارسال مجدد: ${pollingState.queuedOutboundCount})" else ""
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (!pollingState.isNetworkAvailable && pollingState.running) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
                     Switch(
@@ -193,6 +204,21 @@ fun BaleConnectionSettingsCard(
                             onToggleLivePolling(it)
                         },
                         modifier = Modifier.testTag("settings_live_polling_switch")
+                    )
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_offline_transparency_notice")
+                ) {
+                    Text(
+                        text = "شفافیت قطع اینترنت: بدون اینترنت پیامی از بله به گوشی نمی‌رسد. «روشن ماندن سرویس» یعنی سرویس پایش زنده می‌ماند، پیام‌های ارسال‌نشده را صف می‌کند و پس از وصل شدن اینترنت (با فیلتر ضدتکرار) به‌صورت خودکار ادامه می‌دهد؛ نه پاسخ‌گویی آفلاین.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(10.dp)
                     )
                 }
 

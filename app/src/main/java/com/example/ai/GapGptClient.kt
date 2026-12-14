@@ -26,11 +26,13 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 data class AiRequestConfig(
-    val provider: AiProvider = AiProvider.FIREBASE_GEMINI,
+    val provider: AiProvider = AiProvider.GAPGPT,
     val primaryModelName: String = AiModelCatalog.DEFAULT_PRIMARY,
     val imageModel: String = "",
     val thinkingLevel: AiThinkingLevel = AiThinkingLevel.DEFAULT,
     val customGeminiApiKey: String = "",
+    val geminiApiBaseUrl: String = BotSettings.DEFAULT_GEMINI_BASE_URL,
+    val allowForeignAiFailover: Boolean = false,
     val gapGptApiKey: String = "",
     val gapGptBaseUrl: String = BotSettings.DEFAULT_GAPGPT_BASE_URL,
     val gapGptModel: String = BotSettings.DEFAULT_GAPGPT_MODEL,
@@ -45,6 +47,9 @@ data class AiRequestConfig(
                 imageModel = settings.aiImageModel.trim(),
                 thinkingLevel = settings.aiThinkingLevelEnum(),
                 customGeminiApiKey = settings.geminiApiKey,
+                geminiApiBaseUrl = settings.geminiApiBaseUrl.trim().trimEnd('/')
+                    .ifBlank { BotSettings.DEFAULT_GEMINI_BASE_URL },
+                allowForeignAiFailover = settings.allowForeignAiFailover,
                 gapGptApiKey = settings.gapGptApiKey,
                 gapGptBaseUrl = settings.gapGptBaseUrl.ifBlank {
                     prov.defaultBaseUrl.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }

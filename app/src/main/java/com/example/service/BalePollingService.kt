@@ -48,7 +48,11 @@ data class PollingServiceState(
     val timedOutByAndroid15: Boolean = false,
     val workManagerFallbackActive: Boolean = false,
     val statusNoteFa: String = "",
-    val lastErrorFa: String = ""
+    val lastErrorFa: String = "",
+    val isNetworkAvailable: Boolean = true,
+    val queuedOutboundCount: Int = 0,
+    val reconnectAttempt: Int = 0,
+    val nextRetryDelaySeconds: Int = 0
 )
 
 /**
@@ -59,6 +63,9 @@ data class PollingServiceState(
  * - Implements `onTimeout(startId, fgsType)` for Android 15's 6-hour/24h `dataSync` background limit:
  *   stops foreground & calls `stopSelf(startId)` immediately, persists transparent status for UI,
  *   and schedules continuation via `BaleSyncWorker` (WorkManager).
+ * - Monitors real network connectivity via [NetworkConnectivityMonitor] (`ConnectivityManager`),
+ *   stays alive during internet outages without tight retry loops, reconnects with exponential backoff,
+ *   and flushes queued offline outbound messages strictly through `OutboundGuard`.
  * - Lock-screen privacy: uses `VISIBILITY_SECRET` and NEVER places any customer name, phone,
  *   chat ID, or message content inside notification title or text.
  */
@@ -66,6 +73,8 @@ class BalePollingService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollingJob: Job? = null
+    private var networkObserverJob: Job? = null
+    private var networkMonitor: NetworkConnectivityMonitor? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -151,6 +160,10 @@ class BalePollingService : Service() {
     override fun onDestroy() {
         pollingJob?.cancel()
         pollingJob = null
+        networkObserverJob?.cancel()
+        networkObserverJob = null
+        networkMonitor?.stop()
+        networkMonitor = null
         _isRunning.value = false
         _serviceState.value = _serviceState.value.copy(running = false)
         serviceScope.cancel()
@@ -189,6 +202,55 @@ class BalePollingService : Service() {
             return
         }
 
+        val monitor = networkMonitor ?: NetworkConnectivityMonitor(applicationContext).also {
+            it.start()
+            networkMonitor = it
+        }
+
+        // Observe ConnectivityManager online/offline state and queued outbound count continuously
+        networkObserverJob?.cancel()
+        networkObserverJob = serviceScope.launch {
+            launch {
+                monitor.isOnline.collect { online ->
+                    val queued = container.offlineOutboundQueueStore.currentCount
+                    val prev = _serviceState.value
+                    val note = if (!online) {
+                        val qHint = if (queued > 0) " ($queued پیام در صف ارسال مجدد)" else ""
+                        "اینترنت قطع است؛ سرویس زنده می‌ماند و به محض وصل شدن اینترنت خودکار ادامه می‌دهد$qHint."
+                    } else if (!prev.isNetworkAvailable) {
+                        "اینترنت دوباره وصل شد؛ در حال بررسی صف ارسال و دریافت پیام‌های جدید بله…"
+                    } else {
+                        prev.statusNoteFa
+                    }
+                    _serviceState.value = prev.copy(
+                        isNetworkAvailable = online,
+                        queuedOutboundCount = queued,
+                        statusNoteFa = note
+                    )
+                    updateNotification(
+                        processed = prev.processedCount,
+                        replied = prev.autoRepliedCount,
+                        isOnline = online,
+                        queuedCount = queued
+                    )
+                }
+            }
+            launch {
+                container.offlineOutboundQueueStore.queuedMessages.collect { list ->
+                    val prev = _serviceState.value
+                    if (prev.queuedOutboundCount != list.size) {
+                        _serviceState.value = prev.copy(queuedOutboundCount = list.size)
+                        updateNotification(
+                            processed = prev.processedCount,
+                            replied = prev.autoRepliedCount,
+                            isOnline = prev.isNetworkAvailable,
+                            queuedCount = list.size
+                        )
+                    }
+                }
+            }
+        }
+
         // Schedule periodic WorkManager safety watchdog in case the OS terminates the foreground service
         runCatching { BaleSyncWorker.schedulePeriodicWatchdog(applicationContext) }
 
@@ -210,6 +272,49 @@ class BalePollingService : Service() {
                         break
                     }
 
+                    // Stay alive cleanly without hammering sockets when internet is offline
+                    if (!monitor.refreshNow()) {
+                        val queued = container.offlineOutboundQueueStore.currentCount
+                        val qHint = if (queued > 0) " • $queued پیام در صف ارسال مجدد" else ""
+                        _serviceState.value = _serviceState.value.copy(
+                            running = true,
+                            isNetworkAvailable = false,
+                            queuedOutboundCount = queued,
+                            nextRetryDelaySeconds = 0,
+                            statusNoteFa = "اینترنت قطع است؛ سرویس زنده است و پس از وصل شدن اینترنت خودکار ادامه می‌دهد$qHint."
+                        )
+                        updateNotification(
+                            processed = totalProcessed,
+                            replied = totalAutoReplied,
+                            isOnline = false,
+                            queuedCount = queued
+                        )
+                        monitor.awaitOnline()
+                        consecutiveFailures = 0
+                        _serviceState.value = _serviceState.value.copy(
+                            running = true,
+                            isNetworkAvailable = true,
+                            reconnectAttempt = 0,
+                            nextRetryDelaySeconds = 0,
+                            statusNoteFa = "اینترنت وصل شد؛ در حال ارسال صف پیام‌ها و ادامه دریافت از بله…"
+                        )
+                    }
+
+                    // Flush any queued offline outbound messages through OutboundGuard before polling
+                    val flushRes = runCatching {
+                        container.flushOfflineOutboundQueue(settings)
+                    }.getOrNull()
+                    val queuedRemaining = container.offlineOutboundQueueStore.currentCount
+                    if (flushRes != null && flushRes.sentCount > 0) {
+                        totalAutoReplied += flushRes.sentCount
+                        _serviceState.value = _serviceState.value.copy(
+                            autoRepliedCount = totalAutoReplied,
+                            queuedOutboundCount = queuedRemaining,
+                            statusNoteFa = "${flushRes.sentCount} پیام صف‌آفلاین پس از اتصال مجدد ارسال شد."
+                        )
+                        updateNotification(totalProcessed, totalAutoReplied, isOnline = true, queuedCount = queuedRemaining)
+                    }
+
                     val result = container.syncBaleUpdates(
                         autoRespondMatches = true,
                         settingsOverride = settings,
@@ -221,6 +326,7 @@ class BalePollingService : Service() {
                         val newlyReplied = sync.aiReplies + sync.ruleReplies
                         val newlyImported = sync.importedChannelDrafts
                         val aiErr = sync.lastAiError.orEmpty()
+                        val currentQueued = container.offlineOutboundQueueStore.currentCount
                         // If updates arrived, poll immediately again without waiting
                         nextDelayMs = if (newlyProcessed > 0 || newlyImported > 0) 0L else POST_POLL_BREATHER_MS
 
@@ -228,56 +334,85 @@ class BalePollingService : Service() {
                             totalProcessed += newlyProcessed
                             totalAutoReplied += newlyReplied
                             val importNote = if (newlyImported > 0) " • $newlyImported محصول جدید از کانال در صف تایید." else ""
+                            val queueNote = if (currentQueued > 0) " • $currentQueued پیام در صف ارسال مجدد" else ""
                             val note = if (aiErr.isNotBlank()) {
-                                "خطای پاسخ خودکار AI: $aiErr (در تلاش بعدی مجدداً بررسی می‌شود)"
+                                "خطای پاسخ خودکار AI: $aiErr (پاسخ امن فعال است؛ در تلاش بعدی مجدداً بررسی می‌شود)"
                             } else {
-                                "سرویس زنده فعال است • $totalProcessed پیام بررسی و $totalAutoReplied پاسخ ارسال شد.$importNote"
+                                "سرویس زنده فعال است • $totalProcessed پیام بررسی و $totalAutoReplied پاسخ ارسال شد.$importNote$queueNote"
                             }
                             _serviceState.value = _serviceState.value.copy(
                                 running = true,
+                                isNetworkAvailable = true,
                                 processedCount = totalProcessed,
                                 autoRepliedCount = totalAutoReplied,
+                                queuedOutboundCount = currentQueued,
+                                reconnectAttempt = 0,
+                                nextRetryDelaySeconds = 0,
                                 statusNoteFa = note,
                                 lastErrorFa = aiErr
                             )
-                            updateNotification(totalProcessed, totalAutoReplied)
-                        } else if (_serviceState.value.lastErrorFa.isNotBlank()) {
+                            updateNotification(totalProcessed, totalAutoReplied, isOnline = true, queuedCount = currentQueued)
+                        } else if (_serviceState.value.lastErrorFa.isNotBlank() || _serviceState.value.reconnectAttempt > 0) {
                             // Clear transient connection error once polling succeeds again
                             _serviceState.value = _serviceState.value.copy(
                                 running = true,
+                                isNetworkAvailable = true,
+                                queuedOutboundCount = currentQueued,
+                                reconnectAttempt = 0,
+                                nextRetryDelaySeconds = 0,
                                 statusNoteFa = getString(R.string.notif_bale_sync_text),
                                 lastErrorFa = ""
                             )
+                            updateNotification(totalProcessed, totalAutoReplied, isOnline = true, queuedCount = currentQueued)
                         }
                     }.onFailure { err ->
                         consecutiveFailures++
+                        val onlineNow = monitor.refreshNow()
+                        val backoffMs = NetworkConnectivityMonitor.computeReconnectBackoffMs(
+                            consecutiveFailures = consecutiveFailures,
+                            baseMs = ERROR_BACKOFF_BASE_MS
+                        )
+                        val retrySec = (backoffMs / 1000L).toInt().coerceAtLeast(1)
                         val safeErr = SecretMasker.safeMessage(err, "اختلال موقت در ارتباط با سرور بله")
                         if (BuildConfig.DEBUG) Log.w(TAG, "Background poll failed ($consecutiveFailures): $safeErr")
                         _serviceState.value = _serviceState.value.copy(
                             running = true,
+                            isNetworkAvailable = onlineNow,
+                            queuedOutboundCount = container.offlineOutboundQueueStore.currentCount,
+                            reconnectAttempt = consecutiveFailures,
+                            nextRetryDelaySeconds = retrySec,
                             lastErrorFa = safeErr,
-                            statusNoteFa = "اختلال موقت در اتصال به بله: $safeErr (تلاش مجدد خودکار…)"
+                            statusNoteFa = if (!onlineNow) {
+                                "اینترنت قطع است؛ سرویس زنده می‌ماند و به محض وصل شدن اینترنت دوباره متصل می‌شود."
+                            } else {
+                                "اختلال موقت در اتصال به بله: $safeErr (تلاش مجدد #$consecutiveFailures تا $retrySec ثانیه دیگر…)"
+                            }
                         )
-                        nextDelayMs = when {
-                            consecutiveFailures >= 3 -> 10_000L
-                            consecutiveFailures == 2 -> 5_000L
-                            else -> ERROR_BACKOFF_BASE_MS
-                        }
+                        nextDelayMs = backoffMs
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     consecutiveFailures++
+                    val backoffMs = NetworkConnectivityMonitor.computeReconnectBackoffMs(
+                        consecutiveFailures = consecutiveFailures,
+                        baseMs = ERROR_BACKOFF_BASE_MS
+                    )
+                    val retrySec = (backoffMs / 1000L).toInt().coerceAtLeast(1)
                     val safeErr = SecretMasker.safeMessage(e, "خطای غیرمنتظره در پایش پیام‌ها")
                     if (BuildConfig.DEBUG) Log.w(TAG, "Unexpected background poll error: $safeErr")
                     _serviceState.value = _serviceState.value.copy(
                         running = true,
+                        reconnectAttempt = consecutiveFailures,
+                        nextRetryDelaySeconds = retrySec,
                         lastErrorFa = safeErr,
-                        statusNoteFa = "خطا در سرویس پایش: $safeErr (تلاش مجدد خودکار…)"
+                        statusNoteFa = "خطا در سرویس پایش: $safeErr (تلاش مجدد تا $retrySec ثانیه دیگر…)"
                     )
-                    nextDelayMs = 5_000L
+                    nextDelayMs = backoffMs
                 }
-                if (nextDelayMs > 0L) delay(nextDelayMs)
+                if (nextDelayMs > 0L) {
+                    monitor.awaitReconnectDelayOrNetworkReturn(nextDelayMs)
+                }
             }
         }
     }
@@ -298,10 +433,18 @@ class BalePollingService : Service() {
         }
     }
 
-    private fun updateNotification(processed: Int, replied: Int) {
+    private fun updateNotification(
+        processed: Int,
+        replied: Int,
+        isOnline: Boolean = true,
+        queuedCount: Int = 0
+    ) {
         runCatching {
             val manager = getSystemService(NotificationManager::class.java) ?: return
-            manager.notify(NOTIFICATION_ID, buildLockScreenSafeNotification(processed, replied))
+            manager.notify(
+                NOTIFICATION_ID,
+                buildLockScreenSafeNotification(processed, replied, isOnline, queuedCount)
+            )
         }
     }
 
@@ -309,7 +452,12 @@ class BalePollingService : Service() {
      * Builds a lock-screen safe notification (`VISIBILITY_SECRET`) containing strictly generic
      * status + numeric counters + Stop action — NEVER any customer name, phone, chatId, or text.
      */
-    internal fun buildLockScreenSafeNotification(processed: Int, replied: Int): Notification {
+    internal fun buildLockScreenSafeNotification(
+        processed: Int,
+        replied: Int,
+        isOnline: Boolean = true,
+        queuedCount: Int = 0
+    ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -330,10 +478,12 @@ class BalePollingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val contentText = if (processed > 0 || replied > 0) {
-            "فعال در پس‌زمینه • $processed پیام بررسی و $replied پاسخ ارسال شد"
-        } else {
-            getString(R.string.notif_bale_sync_text)
+        val queueHint = if (queuedCount > 0) " • صف ارسال: $queuedCount" else ""
+        val contentText = when {
+            !isOnline -> "آفلاین • سرویس زنده است و پس از وصل اینترنت خودکار ادامه می‌دهد$queueHint"
+            processed > 0 || replied > 0 ->
+                "فعال در پس‌زمینه • $processed پیام بررسی و $replied پاسخ ارسال شد$queueHint"
+            else -> "${getString(R.string.notif_bale_sync_text)}$queueHint"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)

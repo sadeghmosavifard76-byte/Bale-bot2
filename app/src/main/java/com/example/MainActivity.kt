@@ -28,12 +28,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import com.example.ui.components.CompactBottomNavigationBar
+import com.example.ui.components.CompactNavItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -145,15 +144,32 @@ private fun CharmYarAppRoot() {
         return
     }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val firebaseAuth = remember(isFirebaseInitialized) {
+        if (isFirebaseInitialized) runCatching { Firebase.auth }.getOrNull() else null
+    }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    if (firebaseAuth == null) {
+        key("local_device_mode") {
+            AuthenticatedBotWorkspace(
+                currentUserId = "local_device_mode",
+                useLocalStore = true,
+                onExitLocalMode = null
+            )
         }
-        Firebase.auth.addAuthStateListener(listener)
+        return
+    }
+
+    var currentUser by remember(firebaseAuth) {
+        mutableStateOf(runCatching { firebaseAuth.currentUser }.getOrNull())
+    }
+
+    DisposableEffect(firebaseAuth) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = runCatching { auth.currentUser }.getOrNull()
+        }
+        runCatching { firebaseAuth.addAuthStateListener(listener) }
         onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
+            runCatching { firebaseAuth.removeAuthStateListener(listener) }
         }
     }
 
@@ -184,7 +200,7 @@ private fun CharmYarAppRoot() {
             AuthScreen(
                 onAuthSuccess = {
                     scope.launch { prefsRepo.setLocalModeEnabled(false) }
-                    currentUser = Firebase.auth.currentUser
+                    currentUser = runCatching { firebaseAuth.currentUser }.getOrNull()
                 },
                 onContinueLocal = {
                     scope.launch { prefsRepo.setLocalModeEnabled(true) }
@@ -455,40 +471,22 @@ private fun AuthenticatedBotWorkspace(
             },
             bottomBar = {
                 if (!useNavRail) {
-                    NavigationBar(
-                        windowInsets = WindowInsets.navigationBars,
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        AppRoute.topLevelTabs.forEach { dest ->
-                            val count = badgeCountFor(dest)
-                            NavigationBarItem(
-                                selected = activeRoute == dest,
-                                onClick = { navigateToTopLevel(dest) },
-                                icon = {
-                                    NavTabIconWithBadge(
-                                        dest = dest,
-                                        count = count
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = stringResource(dest.labelRes),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                modifier = Modifier.testTag(dest.testTag)
-                            )
-                        }
+                    val navItems = AppRoute.topLevelTabs.map { dest ->
+                        CompactNavItem(
+                            id = dest.route,
+                            label = stringResource(dest.labelRes),
+                            icon = dest.icon,
+                            badgeCount = badgeCountFor(dest),
+                            testTag = dest.testTag
+                        )
                     }
+                    CompactBottomNavigationBar(
+                        items = navItems,
+                        selectedId = activeRoute.route,
+                        onSelect = { routeId ->
+                            navigateToTopLevel(AppRoute.fromRoute(routeId))
+                        }
+                    )
                 }
             }
         ) { innerPadding ->
@@ -514,8 +512,9 @@ private fun AuthenticatedBotWorkspace(
                                     Text(
                                         text = stringResource(dest.labelRes),
                                         style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        softWrap = true,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Visible
                                     )
                                 },
                                 colors = NavigationRailItemDefaults.colors(

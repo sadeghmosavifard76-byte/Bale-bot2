@@ -39,7 +39,11 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
-    if (Firebase.auth.currentUser != null) {
+    if (com.google.firebase.FirebaseApp.getApps(context.applicationContext).isEmpty()) {
+        onUnauthenticated()
+        return
+    }
+    if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
         onAuthSuccess()
         return
     }
@@ -83,9 +87,13 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (com.google.firebase.FirebaseApp.getApps(context.applicationContext).isEmpty()) {
+        onAuthError("سرویس Firebase روی این دستگاه فعال نیست. لطفاً از حالت محلی بدون جیمیل استفاده کنید.")
+        return
+    }
     val clientId = resolveDefaultWebClientId(context)
     if (clientId == null) {
-        onAuthError("پیکربندی ورود گوگل یافت نشد (default_web_client_id).")
+        onAuthError("پیکربندی ورود گوگل یافت نشد. می‌توانید بدون نیاز به گوگل از حالت محلی استفاده کنید.")
         return
     }
     val activity = context as? Activity
@@ -121,7 +129,7 @@ fun onGoogleSignInClicked(
                 raw.contains("403", ignoreCase = true) ||
                     raw.contains("verifyAssertion", ignoreCase = true) ||
                     raw.contains("<!DOCTYPE html>", ignoreCase = true) ->
-                    "دسترسی به سرور ورود گوگل از IP فعلی مسدود است (خطای 403). لطفاً سرور فیلترشکن (VPN) را به کشور دیگری (مثل آلمان، هلند یا آمریکا) تغییر دهید و مطمئن شوید برنامه «چرم‌یار بله» داخل تونل VPN است، سپس دوباره تلاش کنید."
+                    "دسترسی به سرور ورود گوگل از IP فعلی مسدود است (۴۰۳). ورود گوگل اختیاری است؛ می‌توانید بدون فیلترشکن از حالت محلی استفاده کنید یا VPN را تغییر دهید."
                 raw.contains("network", ignoreCase = true) ||
                     raw.contains("timeout", ignoreCase = true) ->
                     "اتصال اینترنت ناپایدار است. لطفاً اینترنت و VPN را بررسی کرده و دوباره تلاش کنید."
@@ -145,7 +153,7 @@ fun signOutUser(
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }

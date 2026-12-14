@@ -19,8 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import com.example.ui.components.CompactWrappingChipGroup
+import com.example.ui.components.WrappingChipLabel
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -345,50 +346,56 @@ fun CatalogScreen(
                 )
             }
 
-            // Category Filter Chips
+            // Category Filter Chips (wrapping, zero horizontal scroll)
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(
-                            selected = selectedCategory == null,
-                            onClick = { selectedCategory = null },
-                            label = { Text("همه (${products.size})") }
-                        )
-                    }
-                    items(ProductCategory.entries) { cat ->
+                CompactWrappingChipGroup(
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 4.dp,
+                    modifier = Modifier.testTag("catalog_category_wrap_group")
+                ) {
+                    FilterChip(
+                        selected = selectedCategory == null,
+                        onClick = { selectedCategory = null },
+                        label = { WrappingChipLabel("همه (${products.size})") }
+                    )
+                    ProductCategory.entries.forEach { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = {
                                 selectedCategory = if (selectedCategory == cat) null else cat
                             },
-                            label = { Text(cat.faLabel) }
+                            label = { WrappingChipLabel(cat.faLabel) }
                         )
                     }
                 }
             }
 
-            // Sort Chips Row (Bazoyar Page 5 horizontal sort chips)
+            // Sort Chips (wrapping, zero horizontal scroll)
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(ProductSort.entries) { option ->
+                CompactWrappingChipGroup(
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 4.dp,
+                    modifier = Modifier.testTag("catalog_sort_wrap_group")
+                ) {
+                    ProductSort.entries.forEach { option ->
                         FilterChip(
                             selected = sortOption == option,
                             onClick = { sortOption = option },
-                            label = { Text(option.label, style = MaterialTheme.typography.labelSmall) },
+                            label = { WrappingChipLabel(option.label) },
                             modifier = Modifier.testTag("catalog_sort_${option.name.lowercase()}")
                         )
                     }
                 }
             }
 
-            // Leather Type Filter Row
+            // Leather Type Filter (wrapping, zero horizontal scroll)
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(LeatherType.entries) { lt ->
+                CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                    LeatherType.entries.forEach { lt ->
                         FilterChip(
                             selected = selectedLeather == lt,
                             onClick = { selectedLeather = if (selectedLeather == lt) null else lt },
-                            label = { Text(lt.faLabel, style = MaterialTheme.typography.labelSmall) }
+                            label = { WrappingChipLabel(lt.faLabel) }
                         )
                     }
                 }
@@ -858,22 +865,22 @@ private fun ProductEditorDialog(
                     singleLine = true
                 )
                 Text("دسته‌بندی", style = MaterialTheme.typography.labelMedium)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(ProductCategory.entries) { cat ->
+                CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                    ProductCategory.entries.forEach { cat ->
                         FilterChip(
                             selected = category == cat,
                             onClick = { category = cat },
-                            label = { Text(cat.faLabel) }
+                            label = { WrappingChipLabel(cat.faLabel) }
                         )
                     }
                 }
                 Text("نوع چرم طبیعی", style = MaterialTheme.typography.labelMedium)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(LeatherType.entries) { lt ->
+                CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                    LeatherType.entries.forEach { lt ->
                         FilterChip(
                             selected = leatherType == lt,
                             onClick = { leatherType = lt },
-                            label = { Text(lt.faLabel) }
+                            label = { WrappingChipLabel(lt.faLabel) }
                         )
                     }
                 }
@@ -986,7 +993,10 @@ private fun SendProductToBaleDialog(
         onDismissRequest = onDismiss,
         title = { Text("ارسال محصول در بله") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text("کارت محصول «${product.title}» همراه با دکمه پرداخت به شناسه چت یا کانال زیر ارسال می‌شود:")
                 OutlinedTextField(
                     value = chatId,
@@ -996,12 +1006,12 @@ private fun SendProductToBaleDialog(
                     singleLine = true
                 )
                 if (contacts.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(contacts) { c ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        contacts.forEach { c ->
                             FilterChip(
                                 selected = chatId == c.chatId,
                                 onClick = { chatId = c.chatId },
-                                label = { Text(c.displayName) }
+                                label = { WrappingChipLabel(c.displayName) }
                             )
                         }
                     }

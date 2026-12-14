@@ -20,6 +20,8 @@ import com.example.data.local.CustomerOrderStore
 import com.example.data.local.FinanceCrmFollowUpStore
 import com.example.data.local.GroupManagementStore
 import com.example.data.local.KnowledgeBaseStore
+import com.example.data.local.OfflineOutboundQueueStore
+import com.example.data.local.OfflineQueueFlushResult
 import com.example.data.local.PendingChannelProductStore
 import com.example.data.local.SecretStore
 import com.example.data.local.VoiceAudioHelper
@@ -84,8 +86,39 @@ class AppContainer(context: Context) {
         OutboundGuard()
     }
 
+    val offlineOutboundQueueStore: OfflineOutboundQueueStore by lazy {
+        OfflineOutboundQueueStore(appContext)
+    }
+
     val baleService: BaleBotService by lazy {
-        BaleBotService(outboundGuard = outboundGuard)
+        BaleBotService(
+            outboundGuard = outboundGuard,
+            offlineQueueEnqueue = { chatId, text, replyMarkupJson, menuTag, errorFa ->
+                offlineOutboundQueueStore.enqueue(
+                    chatId = chatId,
+                    text = text,
+                    replyMarkupJson = replyMarkupJson,
+                    menuTag = menuTag,
+                    sourceTag = "BALE_OUTBOUND",
+                    lastErrorFa = errorFa
+                )
+            }
+        )
+    }
+
+    suspend fun flushOfflineOutboundQueue(
+        settingsOverride: BotSettings? = null
+    ): OfflineQueueFlushResult {
+        val settings = settingsOverride
+            ?: preferencesRepository.settingsFlow.firstOrNull()
+            ?: BotSettings()
+        if (settings.botToken.isBlank()) {
+            return OfflineQueueFlushResult(0, 0, offlineOutboundQueueStore.currentCount, false)
+        }
+        return offlineOutboundQueueStore.flushTo(
+            token = settings.botToken,
+            baleService = baleService
+        )
     }
 
     val aiRepository: LeatherAiRepository by lazy {

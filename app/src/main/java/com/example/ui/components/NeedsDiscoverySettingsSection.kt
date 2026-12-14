@@ -191,15 +191,12 @@ fun NeedsDiscoverySettingsDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
                                 listOf(1, 2, 3).forEach { count ->
                                     FilterChip(
                                         selected = maxQuestions == count,
                                         onClick = { maxQuestions = count },
-                                        label = { Text("حداکثر $count سؤال") },
+                                        label = { WrappingChipLabel("حداکثر $count سؤال") },
                                         modifier = Modifier.testTag("needs_max_questions_$count")
                                     )
                                 }

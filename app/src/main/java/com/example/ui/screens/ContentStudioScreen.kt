@@ -23,8 +23,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import com.example.ui.components.CompactWrappingChipGroup
+import com.example.ui.components.WrappingChipLabel
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -266,12 +267,12 @@ fun ContentStudioScreen(
                     )
 
                     Text("انتخاب قالب پست (۷ قالب):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(PostTemplate.entries) { tpl ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        PostTemplate.entries.forEach { tpl ->
                             FilterChip(
                                 selected = selectedTemplate == tpl,
                                 onClick = { selectedTemplate = tpl },
-                                label = { Text(tpl.labelFa) },
+                                label = { WrappingChipLabel(tpl.labelFa) },
                                 modifier = Modifier.testTag("studio_tpl_${tpl.id}")
                             )
                         }
@@ -291,7 +292,7 @@ fun ContentStudioScreen(
                             FilterChip(
                                 selected = selectedTone == tone,
                                 onClick = { selectedTone = tone },
-                                label = { Text(tone.labelFa) },
+                                label = { WrappingChipLabel(tone.labelFa) },
                                 modifier = Modifier.testTag("studio_tone_${tone.id}")
                             )
                         }
@@ -299,15 +300,13 @@ fun ContentStudioScreen(
 
                     if (products.isNotEmpty()) {
                         Text("اتصال به محصول کاتالوگ (اختیاری):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            item {
-                                FilterChip(
-                                    selected = selectedProductId == null,
-                                    onClick = { selectedProductId = null },
-                                    label = { Text("بدون محصول خاص") }
-                                )
-                            }
-                            items(products, key = { it.id }) { prod ->
+                        CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                            FilterChip(
+                                selected = selectedProductId == null,
+                                onClick = { selectedProductId = null },
+                                label = { WrappingChipLabel("بدون محصول خاص") }
+                            )
+                            products.forEach { prod ->
                                 FilterChip(
                                     selected = selectedProductId == prod.id,
                                     onClick = {
@@ -316,7 +315,7 @@ fun ContentStudioScreen(
                                         posterPriceBadge = formatToman(prod.priceToman)
                                         aiImagePrompt = "${prod.title}، ${prod.leatherTypeEnum().faLabel}، رنگ ${prod.colors.ifBlank { "عسلی" }}"
                                     },
-                                    label = { Text(prod.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    label = { WrappingChipLabel(prod.title) }
                                 )
                             }
                         }
@@ -551,24 +550,24 @@ fun ContentStudioScreen(
                     )
 
                     Text("ابعاد پوستر:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
                         PosterSize.entries.forEach { sz ->
                             FilterChip(
                                 selected = posterSize == sz,
                                 onClick = { posterSize = sz },
-                                label = { Text(sz.labelFa) },
+                                label = { WrappingChipLabel(sz.labelFa) },
                                 modifier = Modifier.testTag("poster_size_${sz.id}")
                             )
                         }
                     }
 
                     Text("تم رنگی پوستر (۴ تم):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(PosterTheme.entries) { th ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        PosterTheme.entries.forEach { th ->
                             FilterChip(
                                 selected = posterTheme == th,
                                 onClick = { posterTheme = th },
-                                label = { Text(th.labelFa) },
+                                label = { WrappingChipLabel(th.labelFa) },
                                 modifier = Modifier.testTag("poster_theme_${th.id}")
                             )
                         }
@@ -759,12 +758,12 @@ fun ContentStudioScreen(
                     )
 
                     if (contacts.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(contacts, key = { it.id }) { contact ->
+                        CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                            contacts.forEach { contact ->
                                 FilterChip(
                                     selected = targetChannelOrChatId == contact.chatId,
                                     onClick = { targetChannelOrChatId = contact.chatId },
-                                    label = { Text(contact.displayName) }
+                                    label = { WrappingChipLabel(contact.displayName) }
                                 )
                             }
                         }

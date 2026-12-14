@@ -251,32 +251,38 @@ data class BaleUpdatesBatch(
 enum class AiProvider(
     val faLabel: String,
     val defaultBaseUrl: String,
-    val defaultModel: String
+    val defaultModel: String,
+    val iranAccessibleWithoutVpn: Boolean
 ) {
-    FIREBASE_GEMINI(
-        faLabel = "Gemini (Firebase)",
-        defaultBaseUrl = "",
-        defaultModel = "gemini-4-hydrogen"
-    ),
     GAPGPT(
-        faLabel = "GapGPT (گپ جی پی تی)",
+        faLabel = "GapGPT (پیشنهادی ایران)",
         defaultBaseUrl = "https://api.gapgpt.app/v1",
-        defaultModel = "gpt-4o"
-    ),
-    OPENAI_CHATGPT(
-        faLabel = "ChatGPT (OpenAI)",
-        defaultBaseUrl = "https://api.openai.com/v1",
-        defaultModel = "gpt-4o"
-    ),
-    ANTHROPIC_CLAUDE(
-        faLabel = "Claude (Anthropic)",
-        defaultBaseUrl = "https://api.anthropic.com/v1",
-        defaultModel = "claude-sonnet-4-20250514"
+        defaultModel = "gpt-4o",
+        iranAccessibleWithoutVpn = true
     ),
     IRANIAN_OPENAI(
-        faLabel = "هوش مصنوعی ایرانی / دلخواه",
+        faLabel = "درگاه ایرانی / رله دلخواه",
         defaultBaseUrl = "https://api.avalai.ir/v1",
-        defaultModel = "gpt-4o-mini"
+        defaultModel = "gpt-4o-mini",
+        iranAccessibleWithoutVpn = true
+    ),
+    OPENAI_CHATGPT(
+        faLabel = "ChatGPT (OpenAI / رله)",
+        defaultBaseUrl = "https://api.openai.com/v1",
+        defaultModel = "gpt-4o",
+        iranAccessibleWithoutVpn = false
+    ),
+    ANTHROPIC_CLAUDE(
+        faLabel = "Claude (Anthropic / رله)",
+        defaultBaseUrl = "https://api.anthropic.com/v1",
+        defaultModel = "claude-sonnet-4-20250514",
+        iranAccessibleWithoutVpn = false
+    ),
+    FIREBASE_GEMINI(
+        faLabel = "Gemini مستقیم / Firebase (اختیاری)",
+        defaultBaseUrl = "https://generativelanguage.googleapis.com",
+        defaultModel = "gemini-4-hydrogen",
+        iranAccessibleWithoutVpn = false
     );
 
     val usesExternalApi: Boolean
@@ -284,7 +290,7 @@ enum class AiProvider(
 
     companion object {
         fun fromRaw(raw: String?): AiProvider =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: FIREBASE_GEMINI
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: GAPGPT
     }
 }
 
@@ -326,16 +332,18 @@ data class BotSettings(
     val productSourceChannels: String = "",
     val autoImportChannelProductsEnabled: Boolean = true,
     val geminiApiKey: String = "",
+    val geminiApiBaseUrl: String = DEFAULT_GEMINI_BASE_URL,
     val aiPrimaryModel: String = "gemini-4-hydrogen",
     val aiImageModel: String = "",
     val aiThinkingLevel: String = com.example.ai.AiThinkingLevel.MEDIUM.name,
-    val aiProvider: String = AiProvider.FIREBASE_GEMINI.name,
+    val aiProvider: String = AiProvider.GAPGPT.name,
+    val allowForeignAiFailover: Boolean = false,
     val gapGptApiKey: String = "",
     val gapGptBaseUrl: String = DEFAULT_GAPGPT_BASE_URL,
     val gapGptModel: String = DEFAULT_GAPGPT_MODEL,
-    val ttsProvider: String = com.example.ai.TtsProvider.FIREBASE_GEMINI.name,
-    val ttsModel: String = com.example.ai.TtsCatalog.DEFAULT_GEMINI_TTS_MODEL,
-    val ttsVoiceName: String = com.example.ai.TtsCatalog.DEFAULT_GEMINI_VOICE,
+    val ttsProvider: String = com.example.ai.TtsProvider.OPENAI_COMPATIBLE.name,
+    val ttsModel: String = com.example.ai.TtsCatalog.DEFAULT_OPENAI_TTS_MODEL,
+    val ttsVoiceName: String = com.example.ai.TtsCatalog.DEFAULT_OPENAI_VOICE,
     val ttsStyleInstruction: String = com.example.ai.TtsCatalog.DEFAULT_STYLE_INSTRUCTION,
     val ttsSpeed: Float = com.example.ai.TtsCatalog.DEFAULT_SPEED,
     val ttsAllowFallback: Boolean = false,
@@ -403,5 +411,6 @@ data class BotSettings(
     companion object {
         const val DEFAULT_GAPGPT_BASE_URL = "https://api.gapgpt.app/v1"
         const val DEFAULT_GAPGPT_MODEL = "gpt-4o"
+        const val DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
     }
 }

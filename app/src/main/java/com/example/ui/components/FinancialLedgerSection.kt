@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -254,21 +253,23 @@ fun FinancialLedgerSection(
         }
 
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    FilterChip(
-                        selected = selectedStatus == null,
-                        onClick = { selectedStatus = null },
-                        label = { Text("همه (${events.size})") },
-                        modifier = Modifier.testTag("finance_status_filter_all")
-                    )
-                }
-                items(FinancialEventEntity.ALL_STATUSES) { status ->
+            CompactWrappingChipGroup(
+                horizontalSpacing = 6.dp,
+                verticalSpacing = 4.dp,
+                modifier = Modifier.testTag("finance_status_wrap_group")
+            ) {
+                FilterChip(
+                    selected = selectedStatus == null,
+                    onClick = { selectedStatus = null },
+                    label = { WrappingChipLabel("همه (${events.size})") },
+                    modifier = Modifier.testTag("finance_status_filter_all")
+                )
+                FinancialEventEntity.ALL_STATUSES.forEach { status ->
                     val count = statusCounts[status] ?: 0
                     FilterChip(
                         selected = selectedStatus == status,
                         onClick = { selectedStatus = if (selectedStatus == status) null else status },
-                        label = { Text("${FinancialEventEntity.financeStatusLabelFa(status)} ($count)") },
+                        label = { WrappingChipLabel("${FinancialEventEntity.financeStatusLabelFa(status)} ($count)") },
                         modifier = Modifier.testTag("finance_status_filter_${status.lowercase()}")
                     )
                 }

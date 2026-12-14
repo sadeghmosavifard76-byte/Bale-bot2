@@ -350,15 +350,17 @@ class CharmYarViewModel(
 
     val pollingServiceState: StateFlow<PollingServiceState> = combine(
         BalePollingService.serviceState,
-        preferencesRepository.pollingStatusNoteFlow
-    ) { svc, persistedNote ->
-        if (svc.statusNoteFa.isBlank() && persistedNote.isNotBlank()) {
-            svc.copy(
+        preferencesRepository.pollingStatusNoteFlow,
+        appContainer.offlineOutboundQueueStore.queuedMessages
+    ) { svc, persistedNote, queued ->
+        val base = svc.copy(queuedOutboundCount = queued.size)
+        if (base.statusNoteFa.isBlank() && persistedNote.isNotBlank()) {
+            base.copy(
                 statusNoteFa = persistedNote,
-                workManagerFallbackActive = svc.workManagerFallbackActive || persistedNote.contains("WorkManager")
+                workManagerFallbackActive = base.workManagerFallbackActive || persistedNote.contains("WorkManager")
             )
         } else {
-            svc
+            base
         }
     }.stateIn(
         scope = viewModelScope,

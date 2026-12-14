@@ -46,6 +46,9 @@ class BaleSyncWorker(
             return Result.success()
         }
 
+        // Flush any queued offline outbound messages through OutboundGuard first
+        val flushRes = runCatching { container.flushOfflineOutboundQueue(settings) }.getOrNull()
+
         val syncRes = container.syncBaleUpdates(
             autoRespondMatches = true,
             settingsOverride = settings
@@ -54,10 +57,12 @@ class BaleSyncWorker(
             onSuccess = { summary ->
                 val replied = summary.aiReplies + summary.ruleReplies
                 val imported = summary.importedChannelDrafts
-                if (replied > 0 || imported > 0) {
+                val flushed = flushRes?.sentCount ?: 0
+                if (replied > 0 || imported > 0 || flushed > 0) {
                     val importNote = if (imported > 0) " و $imported محصول کانال آماده تایید شد" else ""
+                    val flushNote = if (flushed > 0) " و $flushed پیام صف‌آفلاین ارسال شد" else ""
                     container.preferencesRepository.savePollingStatusNote(
-                        "همگام‌سازی دوره‌ای WorkManager فعال است (آخرین اجرا: $replied پاسخ خودکار$importNote)."
+                        "همگام‌سازی دوره‌ای WorkManager فعال است (آخرین اجرا: $replied پاسخ خودکار$flushNote$importNote)."
                     )
                 }
                 Result.success()

@@ -255,7 +255,10 @@ internal class VoiceAndTtsCoordinator(
                 return@launch
             }
             _isLoadingGeminiTtsModels.value = true
-            val res = aiRepository.fetchAvailableGeminiTtsModels(effectiveKey)
+            val res = aiRepository.fetchAvailableGeminiTtsModels(
+                apiKey = effectiveKey,
+                baseUrlOverride = botSettingsProvider().geminiApiBaseUrl
+            )
             _isLoadingGeminiTtsModels.value = false
             res.onSuccess { models ->
                 _dynamicGeminiTtsModels.value = models

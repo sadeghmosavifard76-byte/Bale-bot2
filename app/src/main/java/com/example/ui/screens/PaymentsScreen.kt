@@ -17,8 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import com.example.ui.components.CompactWrappingChipGroup
+import com.example.ui.components.WrappingChipLabel
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -179,22 +180,24 @@ fun PaymentsScreen(
                 }
             }
 
-            // 8 Payment Gateways filter strip
+            // 8 Payment Gateways filter grid (zero horizontal scroll)
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item {
-                        FilterChip(
-                            selected = selectedGateway == null,
-                            onClick = { selectedGateway = null },
-                            label = { Text("همه ۸ روش") }
-                        )
-                    }
-                    items(GatewayType.PRIMARY_EIGHT) { gw ->
+                CompactWrappingChipGroup(
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 4.dp,
+                    modifier = Modifier.testTag("payments_gateway_wrap_group")
+                ) {
+                    FilterChip(
+                        selected = selectedGateway == null,
+                        onClick = { selectedGateway = null },
+                        label = { WrappingChipLabel("همه ۸ روش") }
+                    )
+                    GatewayType.PRIMARY_EIGHT.forEach { gw ->
                         val count = links.count { it.gatewayEnum() == gw }
                         FilterChip(
                             selected = selectedGateway == gw,
                             onClick = { selectedGateway = if (selectedGateway == gw) null else gw },
-                            label = { Text(if (count > 0) "${gw.faLabel} ($count)" else gw.faLabel) },
+                            label = { WrappingChipLabel(if (count > 0) "${gw.faLabel} ($count)" else gw.faLabel) },
                             modifier = Modifier.testTag("gateway_filter_${gw.name}")
                         )
                     }
@@ -223,19 +226,17 @@ fun PaymentsScreen(
             }
 
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(
-                            selected = selectedStatus == null,
-                            onClick = { selectedStatus = null },
-                            label = { Text("همه مراحل (${links.size})") }
-                        )
-                    }
-                    items(PaymentStatus.entries) { st ->
+                CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                    FilterChip(
+                        selected = selectedStatus == null,
+                        onClick = { selectedStatus = null },
+                        label = { WrappingChipLabel("همه مراحل (${links.size})") }
+                    )
+                    PaymentStatus.entries.forEach { st ->
                         FilterChip(
                             selected = selectedStatus == st,
                             onClick = { selectedStatus = if (selectedStatus == st) null else st },
-                            label = { Text(st.faLabel) }
+                            label = { WrappingChipLabel(st.faLabel) }
                         )
                     }
                 }
@@ -719,8 +720,8 @@ private fun CreatePaymentLinkDialog(
             ) {
                 if (products.isNotEmpty()) {
                     Text("انتخاب سریع از کاتالوگ:", style = MaterialTheme.typography.labelMedium)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(products) { prod ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        products.forEach { prod ->
                             FilterChip(
                                 selected = productName == prod.title,
                                 onClick = {
@@ -731,7 +732,7 @@ private fun CreatePaymentLinkDialog(
                                         url = prod.paymentUrl
                                     }
                                 },
-                                label = { Text(prod.title) }
+                                label = { WrappingChipLabel(prod.title) }
                             )
                         }
                     }
@@ -752,15 +753,15 @@ private fun CreatePaymentLinkDialog(
                     singleLine = true
                 )
                 Text("انتخاب از ۸ روش پرداخت:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(GatewayType.PRIMARY_EIGHT) { gw ->
+                CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                    GatewayType.PRIMARY_EIGHT.forEach { gw ->
                         FilterChip(
                             selected = gatewayType == gw,
                             onClick = {
                                 gatewayType = gw
                                 url = defaultUrlFor(gw)
                             },
-                            label = { Text(gw.faLabel) },
+                            label = { WrappingChipLabel(gw.faLabel) },
                             modifier = Modifier.testTag("create_gw_${gw.name}")
                         )
                     }
@@ -819,25 +820,25 @@ private fun CreatePaymentLinkDialog(
                     singleLine = true
                 )
                 if (crmThreads.isNotEmpty() || contacts.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(crmThreads) { t ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        crmThreads.forEach { t ->
                             FilterChip(
                                 selected = customerChatId == t.chatId,
                                 onClick = {
                                     customerChatId = t.chatId
                                     if (customerName.isBlank()) customerName = t.displayName
                                 },
-                                label = { Text(t.displayName) }
+                                label = { WrappingChipLabel(t.displayName) }
                             )
                         }
-                        items(contacts) { c ->
+                        contacts.forEach { c ->
                             FilterChip(
                                 selected = customerChatId == c.chatId,
                                 onClick = {
                                     customerChatId = c.chatId
                                     if (customerName.isBlank()) customerName = c.displayName
                                 },
-                                label = { Text(c.displayName) }
+                                label = { WrappingChipLabel(c.displayName) }
                             )
                         }
                     }

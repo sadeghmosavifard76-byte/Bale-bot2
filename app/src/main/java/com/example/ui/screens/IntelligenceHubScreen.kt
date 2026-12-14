@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -26,12 +25,14 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.MovieFilter
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import com.example.ui.components.CompactNavItem
+import com.example.ui.components.CompactWrappingTabBar
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -149,57 +150,46 @@ fun IntelligenceHubScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                FilterChip(
-                    selected = selectedSubTab == 0,
-                    onClick = { selectedSubTab = 0 },
-                    label = { Text(stringResource(R.string.intel_tab_ai)) },
-                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("intel_subtab_ai")
+        CompactWrappingTabBar(
+            items = listOf(
+                CompactNavItem(
+                    id = "0",
+                    label = stringResource(R.string.intel_tab_ai),
+                    icon = Icons.Default.AutoAwesome,
+                    testTag = "intel_subtab_ai"
+                ),
+                CompactNavItem(
+                    id = "1",
+                    label = stringResource(R.string.intel_tab_autoreply),
+                    icon = Icons.Default.Bolt,
+                    badgeCount = rules.size,
+                    testTag = "intel_subtab_autoreply"
+                ),
+                CompactNavItem(
+                    id = "2",
+                    label = stringResource(R.string.intel_tab_templates),
+                    icon = Icons.Default.Description,
+                    badgeCount = templates.size,
+                    testTag = "intel_subtab_templates"
+                ),
+                CompactNavItem(
+                    id = "3",
+                    label = stringResource(R.string.intel_tab_studio),
+                    icon = Icons.Default.MovieFilter,
+                    testTag = "intel_subtab_studio"
+                ),
+                CompactNavItem(
+                    id = "4",
+                    label = "آموزش ربات",
+                    icon = Icons.Default.School,
+                    badgeCount = folderedKnowledgeEntries.size,
+                    testTag = "intel_subtab_knowledge"
                 )
-            }
-            item {
-                FilterChip(
-                    selected = selectedSubTab == 1,
-                    onClick = { selectedSubTab = 1 },
-                    label = { Text("${stringResource(R.string.intel_tab_autoreply)} (${rules.size})") },
-                    leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("intel_subtab_autoreply")
-                )
-            }
-            item {
-                FilterChip(
-                    selected = selectedSubTab == 2,
-                    onClick = { selectedSubTab = 2 },
-                    label = { Text("${stringResource(R.string.intel_tab_templates)} (${templates.size})") },
-                    leadingIcon = { Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("intel_subtab_templates")
-                )
-            }
-            item {
-                FilterChip(
-                    selected = selectedSubTab == 3,
-                    onClick = { selectedSubTab = 3 },
-                    label = { Text(stringResource(R.string.intel_tab_studio)) },
-                    leadingIcon = { Icon(Icons.Default.MovieFilter, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("intel_subtab_studio")
-                )
-            }
-            item {
-                FilterChip(
-                    selected = selectedSubTab == 4,
-                    onClick = { selectedSubTab = 4 },
-                    label = { Text("آموزش ربات (${folderedKnowledgeEntries.size})") },
-                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("intel_subtab_knowledge")
-                )
-            }
-        }
+            ),
+            selectedId = selectedSubTab.toString(),
+            onSelect = { selectedSubTab = it.toIntOrNull() ?: 0 },
+            containerTag = "intel_subtab_bar"
+        )
 
         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
             when (selectedSubTab) {

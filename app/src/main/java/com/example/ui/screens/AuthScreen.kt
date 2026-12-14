@@ -185,7 +185,8 @@ fun AuthScreen(
                     }
                 }
 
-                if (errorMessage != null) {
+                val errMsg = errorMessage
+                if (errMsg != null) {
                     Spacer(modifier = Modifier.height(12.dp))
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -193,7 +194,7 @@ fun AuthScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = errorMessage!!,
+                            text = errMsg,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(12.dp)
@@ -204,6 +205,30 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(22.dp))
 
                 Button(
+                    onClick = onContinueLocal,
+                    enabled = !isLoading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("continue_local_button"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhoneAndroid,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "شروع بدون حساب گوگل (حالت محلی بدون فیلترشکن)",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedButton(
                     onClick = {
                         errorMessage = null
                         isLoading = true
@@ -229,13 +254,12 @@ fun AuthScreen(
                         .fillMaxWidth()
                         .height(54.dp)
                         .testTag("google_sign_in_button"),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     if (isLoading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = MaterialTheme.colorScheme.primary,
                             strokeWidth = 2.dp
                         )
                     } else {
@@ -246,38 +270,16 @@ fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = stringResource(id = R.string.sign_in_google),
+                            text = "${stringResource(id = R.string.sign_in_google)} (اختیاری - همگام‌سازی ابری)",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedButton(
-                    onClick = onContinueLocal,
-                    enabled = !isLoading,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("continue_local_button"),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PhoneAndroid,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(id = R.string.continue_without_google),
-                        style = MaterialTheme.typography.labelLarge
-                    )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "در حالت بدون جیمیل، تمام اطلاعات روی خود گوشی ذخیره می‌شوند و ربات بله و مشاور هوشمند AI بدون نیاز به ورود جیمیل کار می‌کنند.",
+                    text = "ورود با گوگل اجباری نیست. در حالت محلی تمام داده‌ها روی گوشی ذخیره می‌شوند و ربات بله + GapGPT بدون فیلترشکن و بدون Firebase کامل کار می‌کنند.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center

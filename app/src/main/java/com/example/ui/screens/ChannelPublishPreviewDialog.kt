@@ -14,9 +14,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import com.example.ui.components.CompactWrappingChipGroup
+import com.example.ui.components.WrappingChipLabel
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -205,12 +205,12 @@ fun ChannelPublishPreviewDialog(
                     )
 
                     if (suggestedChannels.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(suggestedChannels) { ch ->
+                        CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                            suggestedChannels.forEach { ch ->
                                 FilterChip(
                                     selected = channelTarget.trim().equals(ch, ignoreCase = true),
                                     onClick = { channelTarget = ch },
-                                    label = { Text(ch, style = MaterialTheme.typography.labelSmall) }
+                                    label = { WrappingChipLabel(ch) }
                                 )
                             }
                         }
@@ -477,15 +477,15 @@ fun ChannelPublishPreviewDialog(
                                     180 to "۳ ساعت بعد",
                                     1440 to "فردا همین ساعت"
                                 )
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(presets) { (mins, label) ->
+                                CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                                    presets.forEach { (mins, label) ->
                                         FilterChip(
                                             selected = scheduleMinutes == mins,
                                             onClick = {
                                                 scheduleMinutes = mins
                                                 customMinutesText = mins.toString()
                                             },
-                                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                            label = { WrappingChipLabel(label) }
                                         )
                                     }
                                 }

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CloudSync
@@ -31,8 +30,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import com.example.ui.components.CompactNavItem
+import com.example.ui.components.CompactWrappingTabBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -121,66 +121,50 @@ fun FinanceAndSettingsScreen(
         selectedSubTab = 0
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                FilterChip(
-                    selected = selectedSubTab == 0,
-                    onClick = { selectedSubTab = 0 },
-                    label = { Text("${stringResource(R.string.finance_tab_payments)} (${links.size})") },
-                    leadingIcon = { Icon(Icons.Default.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("finance_subtab_payments")
-                )
-            }
-            item {
-                val pendingReceipts = remember(financialEvents) {
-                    financialEvents.count {
-                        it.financeStatus == FinancialEventEntity.STATUS_AWAITING_RECEIPT_APPROVAL ||
-                            (it.eventType == FinancialEventEntity.EVENT_RECEIPT_SUBMITTED &&
-                                !it.receiptApproved &&
-                                it.financeStatus != FinancialEventEntity.STATUS_PAID &&
-                                it.financeStatus != FinancialEventEntity.STATUS_RECEIPT_REJECTED)
-                    }
-                }
-                FilterChip(
-                    selected = selectedSubTab == 3,
-                    onClick = { selectedSubTab = 3 },
-                    label = {
-                        Text(
-                            if (pendingReceipts > 0) {
-                                "در انتظار تأیید رسید ($pendingReceipts)"
-                            } else {
-                                "رویدادها و رسیدها (${financialEvents.size})"
-                            }
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("finance_subtab_ledger")
-                )
-            }
-            item {
-                FilterChip(
-                    selected = selectedSubTab == 1,
-                    onClick = { selectedSubTab = 1 },
-                    label = { Text(stringResource(R.string.finance_tab_settings_backup)) },
-                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("finance_subtab_settings")
-                )
-            }
-            item {
-                FilterChip(
-                    selected = selectedSubTab == 2,
-                    onClick = { selectedSubTab = 2 },
-                    label = { Text(stringResource(R.string.finance_tab_voice)) },
-                    leadingIcon = { Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("finance_subtab_voice")
-                )
-            }
+    val pendingReceipts = remember(financialEvents) {
+        financialEvents.count {
+            it.financeStatus == FinancialEventEntity.STATUS_AWAITING_RECEIPT_APPROVAL ||
+                (it.eventType == FinancialEventEntity.EVENT_RECEIPT_SUBMITTED &&
+                    !it.receiptApproved &&
+                    it.financeStatus != FinancialEventEntity.STATUS_PAID &&
+                    it.financeStatus != FinancialEventEntity.STATUS_RECEIPT_REJECTED)
         }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        CompactWrappingTabBar(
+            items = listOf(
+                CompactNavItem(
+                    id = "0",
+                    label = stringResource(R.string.finance_tab_payments),
+                    icon = Icons.Default.CreditCard,
+                    badgeCount = links.size,
+                    testTag = "finance_subtab_payments"
+                ),
+                CompactNavItem(
+                    id = "3",
+                    label = if (pendingReceipts > 0) "تأیید رسید" else "رسیدها و رویدادها",
+                    icon = Icons.Default.ReceiptLong,
+                    badgeCount = if (pendingReceipts > 0) pendingReceipts else financialEvents.size,
+                    testTag = "finance_subtab_ledger"
+                ),
+                CompactNavItem(
+                    id = "1",
+                    label = stringResource(R.string.finance_tab_settings_backup),
+                    icon = Icons.Default.Settings,
+                    testTag = "finance_subtab_settings"
+                ),
+                CompactNavItem(
+                    id = "2",
+                    label = stringResource(R.string.finance_tab_voice),
+                    icon = Icons.Default.RecordVoiceOver,
+                    testTag = "finance_subtab_voice"
+                )
+            ),
+            selectedId = selectedSubTab.toString(),
+            onSelect = { selectedSubTab = it.toIntOrNull() ?: 0 },
+            containerTag = "finance_subtab_bar"
+        )
 
         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
             when (selectedSubTab) {

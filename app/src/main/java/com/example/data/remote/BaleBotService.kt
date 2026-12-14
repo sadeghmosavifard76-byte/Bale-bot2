@@ -51,7 +51,14 @@ class BaleBotService(
     private val baseUrl: String = DEFAULT_BALE_BASE_URL,
     private val retryBackoffBaseMs: Long = INITIAL_BACKOFF_MS,
     private val client: OkHttpClient = defaultOkHttpClient(),
-    val outboundGuard: OutboundGuard = OutboundGuard()
+    val outboundGuard: OutboundGuard = OutboundGuard(),
+    private val offlineQueueEnqueue: (suspend (
+        chatId: String,
+        text: String,
+        replyMarkupJson: String?,
+        menuTag: String?,
+        errorFa: String
+    ) -> Unit)? = null
 ) {
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
 
@@ -101,7 +108,7 @@ class BaleBotService(
                 safeDesc.ifBlank { "خطای سرور بله (کد $code)" }
         }
         val retryable = code == 429 || code in 500..599
-        val definitivelyNotSent = fromStructuredRejection && code in 400..499
+        val definitivelyNotSent = code == 429 || (fromStructuredRejection && (code in 400..499 || code == 503))
         return BaleApiResult.Error(
             httpCode = code,
             userMessageFa = message,
@@ -829,7 +836,8 @@ class BaleBotService(
         menuTag: String? = null,
         editMessageId: Long? = null,
         bypassDedupe: Boolean = false,
-        forceReplyKeyboard: Boolean = false
+        forceReplyKeyboard: Boolean = false,
+        allowOfflineQueue: Boolean = true
     ): Result<Long> = withContext(Dispatchers.IO) {
         try {
             val cleanToken = requireValidToken(token)
@@ -850,7 +858,8 @@ class BaleBotService(
                     sendingReplyKeyboard = isLastChunk && sendingReplyKeyboard,
                     menuTag = if (isLastChunk) menuTag else null,
                     editMessageId = if (isLastChunk) editMessageId else null,
-                    bypassDedupe = bypassDedupe
+                    bypassDedupe = bypassDedupe,
+                    allowOfflineQueue = allowOfflineQueue
                 )
                 if (chunkResult.isFailure) {
                     return@withContext chunkResult
@@ -873,7 +882,8 @@ class BaleBotService(
         sendingReplyKeyboard: Boolean,
         menuTag: String?,
         editMessageId: Long?,
-        bypassDedupe: Boolean
+        bypassDedupe: Boolean,
+        allowOfflineQueue: Boolean = true
     ): Result<Long> {
         var guardKey: String? = null
         var committed = false
@@ -939,6 +949,18 @@ class BaleBotService(
                         else outboundGuard.commitUncertainSend(key)
                     }
                     committed = true
+                    val enqueue = offlineQueueEnqueue
+                    if (allowOfflineQueue && res.isRetryable && res.definitivelyNotSent && enqueue != null) {
+                        runCatching {
+                            enqueue.invoke(
+                                cleanChat,
+                                chunkText,
+                                markup?.toString(),
+                                menuTag,
+                                res.userMessageFa
+                            )
+                        }
+                    }
                     res.toKotlinResult()
                 }
             }
@@ -951,6 +973,18 @@ class BaleBotService(
                 else outboundGuard.commitUncertainSend(key)
             }
             committed = true
+            val enqueue = offlineQueueEnqueue
+            if (allowOfflineQueue && mapped.isRetryable && mapped.definitivelyNotSent && enqueue != null) {
+                runCatching {
+                    enqueue.invoke(
+                        cleanChat,
+                        chunkText,
+                        markup?.toString(),
+                        menuTag,
+                        mapped.userMessageFa
+                    )
+                }
+            }
             mapped.toKotlinResult()
         } finally {
             if (!committed) {

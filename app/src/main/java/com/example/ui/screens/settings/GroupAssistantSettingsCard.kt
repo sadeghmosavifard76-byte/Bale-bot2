@@ -43,6 +43,8 @@ import com.example.crm.JalaliCalendarUtil
 import com.example.data.local.GroupAdminEntry
 import com.example.data.local.GroupBotConfig
 import com.example.data.local.GroupBotMode
+import com.example.ui.components.CompactWrappingChipGroup
+import com.example.ui.components.WrappingChipLabel
 import com.example.data.local.PendingGroupLearning
 import com.example.ui.theme.atelierColors
 
@@ -360,16 +362,13 @@ fun GroupAssistantSettingsCard(
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
                                 FilterChip(
                                     selected = !isTeam,
                                     onClick = {
                                         onSetGroupMode(grp.chatId, GroupBotMode.SELLER, false)
                                     },
-                                    label = { Text("فروشنده (پیش‌فرض)", style = MaterialTheme.typography.labelSmall) },
+                                    label = { WrappingChipLabel("فروشنده (پیش‌فرض)") },
                                     modifier = Modifier.testTag("group_mode_seller_${grp.chatId}")
                                 )
                                 FilterChip(
@@ -377,7 +376,7 @@ fun GroupAssistantSettingsCard(
                                     onClick = {
                                         onSetGroupMode(grp.chatId, GroupBotMode.TEAM_ASSISTANT, true)
                                     },
-                                    label = { Text("دستیار تیم (مجاز)", style = MaterialTheme.typography.labelSmall) },
+                                    label = { WrappingChipLabel("دستیار تیم (مجاز)") },
                                     modifier = Modifier.testTag("group_mode_team_${grp.chatId}")
                                 )
                             }

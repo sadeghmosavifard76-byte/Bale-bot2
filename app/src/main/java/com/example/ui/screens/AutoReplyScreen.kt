@@ -13,8 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import com.example.ui.components.CompactWrappingChipGroup
+import com.example.ui.components.WrappingChipLabel
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -294,19 +295,17 @@ fun AutoReplyScreen(
             }
 
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(
-                            selected = selectedCategory == null,
-                            onClick = { selectedCategory = null },
-                            label = { Text("همه (${rules.size})") }
-                        )
-                    }
-                    items(RuleCategory.entries) { cat ->
+                CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                    FilterChip(
+                        selected = selectedCategory == null,
+                        onClick = { selectedCategory = null },
+                        label = { WrappingChipLabel("همه (${rules.size})") }
+                    )
+                    RuleCategory.entries.forEach { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                            label = { Text(cat.faLabel) }
+                            label = { WrappingChipLabel(cat.faLabel) }
                         )
                     }
                 }
@@ -537,22 +536,22 @@ private fun AutoReplyEditorDialog(
                     singleLine = true
                 )
                 Text("نوع تطابق", style = MaterialTheme.typography.labelMedium)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(MatchType.entries) { mt ->
+                CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                    MatchType.entries.forEach { mt ->
                         FilterChip(
                             selected = matchType == mt,
                             onClick = { matchType = mt },
-                            label = { Text(mt.faLabel) }
+                            label = { WrappingChipLabel(mt.faLabel) }
                         )
                     }
                 }
                 Text("دسته‌بندی", style = MaterialTheme.typography.labelMedium)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(RuleCategory.entries) { cat ->
+                CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                    RuleCategory.entries.forEach { cat ->
                         FilterChip(
                             selected = category == cat,
                             onClick = { category = cat },
-                            label = { Text(cat.faLabel) }
+                            label = { WrappingChipLabel(cat.faLabel) }
                         )
                     }
                 }

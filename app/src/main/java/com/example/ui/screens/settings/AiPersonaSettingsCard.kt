@@ -54,6 +54,12 @@ fun AiPersonaSettingsCard(
     var aiThinkingLevel by remember(settings.aiThinkingLevel) { mutableStateOf(settings.aiThinkingLevelEnum()) }
     var geminiApiKeyInput by remember(settings.geminiApiKey) { mutableStateOf("") }
     var clearGeminiKey by remember(settings.geminiApiKey) { mutableStateOf(false) }
+    var geminiApiBaseUrl by remember(settings.geminiApiBaseUrl) {
+        mutableStateOf(settings.geminiApiBaseUrl.ifBlank { BotSettings.DEFAULT_GEMINI_BASE_URL })
+    }
+    var allowForeignAiFailover by remember(settings.allowForeignAiFailover) {
+        mutableStateOf(settings.allowForeignAiFailover)
+    }
     var gapGptApiKeyInput by remember(settings.gapGptApiKey) { mutableStateOf("") }
     var clearGapGptKey by remember(settings.gapGptApiKey) { mutableStateOf(false) }
     var gapGptBaseUrl by remember(settings.gapGptBaseUrl, aiProvider) {
@@ -82,6 +88,7 @@ fun AiPersonaSettingsCard(
     val statusLabel = when {
         !aiAutoAssist -> "پاسخ AI خاموش"
         aiProvider.usesExternalApi && !hasExternalKey -> "بدون کلید API"
+        aiProvider.iranAccessibleWithoutVpn -> "فعال (بدون فیلترشکن)"
         else -> "فعال"
     }
     val activeModelDisplay = if (aiProvider.usesExternalApi) gapGptModel else aiPrimaryModel
@@ -113,12 +120,14 @@ fun AiPersonaSettingsCard(
                 aiPrimaryModel = aiPrimaryModel,
                 aiThinkingLevel = aiThinkingLevel.name,
                 geminiApiKey = geminiApiKeyInput.trim(),
+                geminiApiBaseUrl = geminiApiBaseUrl.trim().trimEnd('/').ifBlank { BotSettings.DEFAULT_GEMINI_BASE_URL },
+                allowForeignAiFailover = allowForeignAiFailover,
                 gapGptApiKey = gapGptApiKeyInput.trim(),
                 gapGptBaseUrl = gapGptBaseUrl.trim(),
                 gapGptModel = gapGptModel.trim()
             )
             onSaveSettings(updated, false, cleared)
-            feedback = SettingsCardFeedback(true, "تنظیمات مدل متن، کلید API و شخصیت فروشنده ذخیره شد.")
+            feedback = SettingsCardFeedback(true, "تنظیمات مدل متن، آدرس رله، کلید API و شخصیت فروشنده ذخیره شد.")
         },
         onTest = {
             if (aiProvider.usesExternalApi) {
@@ -131,14 +140,15 @@ fun AiPersonaSettingsCard(
                     }
                 }
             } else {
-                feedback = SettingsCardFeedback(
-                    true,
-                    if (settings.geminiApiKey.isNotBlank() || geminiApiKeyInput.isNotBlank()) {
-                        "Gemini مستقیم با کلید اختصاصی و مدل $aiPrimaryModel آماده پاسخ‌گویی است."
-                    } else {
-                        "Firebase AI Logic با مدل $aiPrimaryModel (سطح تفکر ${aiThinkingLevel.faLabel}) آماده پاسخ‌گویی است."
-                    }
-                )
+                val effectiveGeminiKey = geminiApiKeyInput.trim().ifBlank { settings.geminiApiKey }
+                onTestAiConnection(
+                    geminiApiBaseUrl.trim(),
+                    effectiveGeminiKey,
+                    aiPrimaryModel,
+                    AiProvider.FIREBASE_GEMINI
+                ) { ok, msg ->
+                    feedback = SettingsCardFeedback(ok, msg)
+                }
             }
         }
     ) {
@@ -182,7 +192,7 @@ fun AiPersonaSettingsCard(
         )
 
         Text(
-            text = "ارائه‌دهنده هوش مصنوعی (مدل متن):",
+            text = "ارائه‌دهنده هوش مصنوعی (پیش‌فرض: بدون فیلترشکن در ایران):",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold
         )
@@ -205,6 +215,20 @@ fun AiPersonaSettingsCard(
                 )
             }
         }
+
+        Text(
+            text = if (aiProvider.iranAccessibleWithoutVpn) {
+                "✓ این سرویس داخل ایران بدون فیلترشکن در دسترس است. در صورت تمایل می‌توانید آدرس پایه (رله شخصی HTTPS) را هم تغییر دهید."
+            } else {
+                "⚠ دسترسی مستقیم به این سرویس از داخل ایران معمولاً نیازمند فیلترشکن یا آدرس پایه رله (HTTPS) شخصی است."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (aiProvider.iranAccessibleWithoutVpn) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.error
+            }
+        )
 
         if (!aiProvider.usesExternalApi) {
             Text(
@@ -244,6 +268,17 @@ fun AiPersonaSettingsCard(
                 }
             }
 
+            OutlinedTextField(
+                value = geminiApiBaseUrl,
+                onValueChange = { geminiApiBaseUrl = it },
+                label = { Text("آدرس پایه Gemini / رله شخصی (HTTPS)") },
+                placeholder = { Text(BotSettings.DEFAULT_GEMINI_BASE_URL) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_gemini_base_url")
+            )
+
             ProtectedSecretField(
                 inputValue = geminiApiKeyInput,
                 onInputChange = {
@@ -256,9 +291,32 @@ fun AiPersonaSettingsCard(
                 onToggleDelete = { clearGeminiKey = !clearGeminiKey },
                 label = "کلید اختصاصی Gemini API (اختیاری)",
                 testTagName = "settings_gemini_key_input",
-                extraHint = "در صورت خالی بودن از Firebase AI Logic داخلی استفاده می‌شود."
+                extraHint = "در صورت وارد کردن کلید و آدرس رله، بدون Firebase از کلید اختصاصی استفاده می‌شود."
             )
         } else {
+            val gatewayPresets = when (aiProvider) {
+                AiProvider.GAPGPT -> GapGptModelCatalog.GAPGPT_BASE_URL_PRESETS
+                AiProvider.IRANIAN_OPENAI -> GapGptModelCatalog.IRANIAN_GATEWAY_PRESETS
+                else -> emptyList()
+            }
+            if (gatewayPresets.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    gatewayPresets.forEach { preset ->
+                        FilterChip(
+                            selected = gapGptBaseUrl.trimEnd('/').equals(preset.baseUrl.trimEnd('/'), ignoreCase = true),
+                            onClick = {
+                                gapGptBaseUrl = preset.baseUrl
+                                if (gapGptModel.isBlank()) gapGptModel = preset.defaultModel
+                            },
+                            label = { Text(preset.titleFa) }
+                        )
+                    }
+                }
+            }
+
             val presets = GapGptModelCatalog.modelsFor(aiProvider)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -276,7 +334,7 @@ fun AiPersonaSettingsCard(
             OutlinedTextField(
                 value = gapGptBaseUrl,
                 onValueChange = { gapGptBaseUrl = it },
-                label = { Text("آدرس پایه API (Base URL)") },
+                label = { Text("آدرس پایه API / رله سفارشی (HTTPS Base URL)") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -304,6 +362,30 @@ fun AiPersonaSettingsCard(
                 label = "کلید API برای ${aiProvider.faLabel}",
                 testTagName = "settings_external_ai_key_input"
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "پشتیبان آخر اختیاری (Gemini مستقیم / Firebase)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "فقط اگر سرویس اصلی در دسترس نبود، در مرحله آخر به Gemini/Firebase برود. در صورت قطع کامل AI، پاسخ‌گوی امن قانون‌محور فعال است.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = allowForeignAiFailover,
+                    onCheckedChange = { allowForeignAiFailover = it },
+                    modifier = Modifier.testTag("settings_allow_foreign_failover_switch")
+                )
+            }
         }
     }
 }

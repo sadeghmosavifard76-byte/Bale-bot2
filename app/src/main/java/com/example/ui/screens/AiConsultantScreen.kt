@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -57,10 +56,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.ui.components.CompactNavItem
+import com.example.ui.components.CompactWrappingChipGroup
+import com.example.ui.components.CompactWrappingTabBar
+import com.example.ui.components.WrappingChipLabel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -129,23 +130,32 @@ fun AiConsultantScreen(
     var selectedSubTab by remember { mutableIntStateOf(0) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = selectedSubTab) {
-            Tab(
-                selected = selectedSubTab == 0,
-                onClick = { selectedSubTab = 0 },
-                text = { Text("مشاوره و قیمت", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            )
-            Tab(
-                selected = selectedSubTab == 1,
-                onClick = { selectedSubTab = 1 },
-                text = { Text("پیشنهاد فروش به من", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            )
-            Tab(
-                selected = selectedSubTab == 2,
-                onClick = { selectedSubTab = 2 },
-                text = { Text("آموزش AI (${trainingItems.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            )
-        }
+        CompactWrappingTabBar(
+            items = listOf(
+                CompactNavItem(
+                    id = "0",
+                    label = "مشاوره و قیمت",
+                    icon = Icons.Default.AutoAwesome,
+                    testTag = "ai_subtab_consult"
+                ),
+                CompactNavItem(
+                    id = "1",
+                    label = "پیشنهاد فروش",
+                    icon = Icons.AutoMirrored.Filled.TrendingUp,
+                    testTag = "ai_subtab_coach"
+                ),
+                CompactNavItem(
+                    id = "2",
+                    label = "آموزش AI",
+                    icon = Icons.Default.School,
+                    badgeCount = trainingItems.size,
+                    testTag = "ai_subtab_training"
+                )
+            ),
+            selectedId = selectedSubTab.toString(),
+            onSelect = { selectedSubTab = it.toIntOrNull() ?: 0 },
+            containerTag = "ai_subtab_bar"
+        )
 
         when (selectedSubTab) {
             2 -> AiTrainingKnowledgeTab(
@@ -284,16 +294,17 @@ private fun AiChatWorkspaceTab(
             }
         }
 
-        // Quick Domain Chips
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Quick Domain Chips (wrapping, zero horizontal scroll)
+        CompactWrappingChipGroup(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalSpacing = 6.dp,
+            verticalSpacing = 4.dp
         ) {
             val prompts = if (sellerMode) SELLER_COACHING_PROMPTS else CUSTOMER_AND_PRICE_PROMPTS
-            items(prompts) { prompt ->
+            prompts.forEach { prompt ->
                 AssistChip(
                     onClick = { onSendPrompt(prompt, null) },
-                    label = { Text(prompt, style = MaterialTheme.typography.labelSmall) }
+                    label = { WrappingChipLabel(prompt) }
                 )
             }
         }
@@ -566,25 +577,25 @@ private fun SendAiReplyToBaleDialog(
                 )
                 if (crmThreads.isNotEmpty() || contacts.isNotEmpty()) {
                     Text("انتخاب سریع مشتری:", style = MaterialTheme.typography.labelSmall)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(crmThreads) { t ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        crmThreads.forEach { t ->
                             FilterChip(
                                 selected = chatId == t.chatId,
                                 onClick = {
                                     chatId = t.chatId
                                     customerName = t.displayName
                                 },
-                                label = { Text("${t.displayName} (${t.totalMessageCount})") }
+                                label = { WrappingChipLabel("${t.displayName} (${t.totalMessageCount})") }
                             )
                         }
-                        items(contacts) { c ->
+                        contacts.forEach { c ->
                             FilterChip(
                                 selected = chatId == c.chatId,
                                 onClick = {
                                     chatId = c.chatId
                                     customerName = c.displayName
                                 },
-                                label = { Text(c.displayName) }
+                                label = { WrappingChipLabel(c.displayName) }
                             )
                         }
                     }
@@ -592,15 +603,15 @@ private fun SendAiReplyToBaleDialog(
                 if (!sendAsVoice) {
                     if (products.isNotEmpty()) {
                         Text("پیوست عکس محصول از کاتالوگ (اختیاری):", style = MaterialTheme.typography.labelSmall)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(products) { prod ->
+                        CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                            products.forEach { prod ->
                                 FilterChip(
                                     selected = selectedProduct?.id == prod.id,
                                     onClick = {
                                         selectedProduct = if (selectedProduct?.id == prod.id) null else prod
                                         galleryUri = null
                                     },
-                                    label = { Text("${prod.title} (${formatToman(prod.priceToman)})") }
+                                    label = { WrappingChipLabel("${prod.title} (${formatToman(prod.priceToman)})") }
                                 )
                             }
                         }
@@ -813,12 +824,12 @@ private fun AiTrainingKnowledgeTab(
                         modifier = Modifier.fillMaxWidth().testTag("ai_training_title_input"),
                         singleLine = true
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(categories) { cat ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        categories.forEach { cat ->
                             FilterChip(
                                 selected = category == cat,
                                 onClick = { category = cat },
-                                label = { Text(cat) }
+                                label = { WrappingChipLabel(cat) }
                             )
                         }
                     }

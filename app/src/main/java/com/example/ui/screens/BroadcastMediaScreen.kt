@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,10 +68,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.ui.components.CompactNavItem
+import com.example.ui.components.CompactWrappingChipGroup
+import com.example.ui.components.CompactWrappingTabBar
+import com.example.ui.components.WrappingChipLabel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -172,29 +173,33 @@ fun BroadcastMediaScreen(
     val unreadThreadsCount = remember(crmThreads) { crmThreads.count { it.isUnread } }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = selectedSubTab) {
-            Tab(
-                selected = selectedSubTab == 0,
-                onClick = { selectedSubTab = 0 },
-                text = {
-                    val badgeText = if (unreadThreadsCount > 0) " ($unreadThreadsCount جدید)" else " (${crmThreads.size})"
-                    Text("صندوق و CRM$badgeText", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                },
-                modifier = Modifier.testTag("messaging_tab_crm")
-            )
-            Tab(
-                selected = selectedSubTab == 1,
-                onClick = { selectedSubTab = 1 },
-                text = { Text("ارسال انبوه", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                modifier = Modifier.testTag("messaging_tab_broadcast")
-            )
-            Tab(
-                selected = selectedSubTab == 2,
-                onClick = { selectedSubTab = 2 },
-                text = { Text("مخاطبین (${contacts.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                modifier = Modifier.testTag("messaging_tab_contacts")
-            )
-        }
+        CompactWrappingTabBar(
+            items = listOf(
+                CompactNavItem(
+                    id = "0",
+                    label = if (unreadThreadsCount > 0) "صندوق جدید" else "صندوق و CRM",
+                    icon = Icons.Default.Inbox,
+                    badgeCount = if (unreadThreadsCount > 0) unreadThreadsCount else crmThreads.size,
+                    testTag = "messaging_tab_crm"
+                ),
+                CompactNavItem(
+                    id = "1",
+                    label = "ارسال انبوه",
+                    icon = Icons.AutoMirrored.Filled.Send,
+                    testTag = "messaging_tab_broadcast"
+                ),
+                CompactNavItem(
+                    id = "2",
+                    label = "مخاطبین",
+                    icon = Icons.Default.Groups,
+                    badgeCount = contacts.size,
+                    testTag = "messaging_tab_contacts"
+                )
+            ),
+            selectedId = selectedSubTab.toString(),
+            onSelect = { selectedSubTab = it.toIntOrNull() ?: 0 },
+            containerTag = "messaging_subtab_bar"
+        )
 
         when (selectedSubTab) {
             0 -> CrmInboxTab(
@@ -381,7 +386,7 @@ private fun CrmInboxTab(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "اعلان قفل‌صفحه بدون هیچ داده مشتری (VISIBILITY_SECRET) و پشتیبانی کامل از محدودیت ۶ ساعته Android 15 با ادامه خودکار در WorkManager.",
+                                text = "بدون اینترنت پیامی از بله نمی‌رسد؛ روشن ماندن سرویس یعنی پس از وصل شدن اینترنت، دریافت پیام‌ها و ارسال صف پیام‌ها (با فیلتر ضدتکرار) خودکار ادامه می‌یابد.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -395,21 +400,23 @@ private fun CrmInboxTab(
                     }
 
                     val hasPollingError = pollingServiceState.lastErrorFa.isNotBlank()
+                    val isOfflineWhileRunning = pollingServiceState.running && !pollingServiceState.isNetworkAvailable
                     if (pollingServiceState.running ||
                         pollingServiceState.timedOutByAndroid15 ||
                         pollingServiceState.workManagerFallbackActive ||
                         pollingServiceState.statusNoteFa.isNotBlank() ||
+                        pollingServiceState.queuedOutboundCount > 0 ||
                         hasPollingError
                     ) {
                         val containerColor = when {
-                            pollingServiceState.timedOutByAndroid15 || hasPollingError ->
+                            pollingServiceState.timedOutByAndroid15 || hasPollingError || isOfflineWhileRunning ->
                                 MaterialTheme.colorScheme.errorContainer
                             pollingServiceState.workManagerFallbackActive ->
                                 MaterialTheme.colorScheme.secondaryContainer
                             else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                         }
                         val contentColor = when {
-                            pollingServiceState.timedOutByAndroid15 || hasPollingError ->
+                            pollingServiceState.timedOutByAndroid15 || hasPollingError || isOfflineWhileRunning ->
                                 MaterialTheme.colorScheme.onErrorContainer
                             pollingServiceState.workManagerFallbackActive ->
                                 MaterialTheme.colorScheme.onSecondaryContainer
@@ -431,21 +438,28 @@ private fun CrmInboxTab(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (pollingServiceState.timedOutByAndroid15 || hasPollingError) Icons.Default.Info else Icons.Default.Shield,
+                                        imageVector = if (pollingServiceState.timedOutByAndroid15 || hasPollingError || isOfflineWhileRunning) Icons.Default.Info else Icons.Default.Shield,
                                         contentDescription = null,
                                         tint = contentColor,
                                         modifier = Modifier.size(16.dp)
                                     )
+                                    val queueSuffix = if (pollingServiceState.queuedOutboundCount > 0) {
+                                        " | صف ارسال مجدد: ${pollingServiceState.queuedOutboundCount}"
+                                    } else {
+                                        ""
+                                    }
                                     Text(
                                         text = when {
                                             pollingServiceState.timedOutByAndroid15 ->
-                                                "سقف زمانی dataSync اندروید ۱۵ — ادامه با WorkManager"
+                                                "سقف زمانی dataSync اندروید ۱۵ — ادامه با WorkManager$queueSuffix"
+                                            isOfflineWhileRunning ->
+                                                "اینترنت قطع است — سرویس زنده و در انتظار اتصال مجدد$queueSuffix"
                                             hasPollingError ->
-                                                "هشدار پاسخگوی خودکار • بررسی‌شده: ${pollingServiceState.processedCount} | پاسخ‌داده‌شده: ${pollingServiceState.autoRepliedCount}"
+                                                "هشدار پاسخگوی خودکار • بررسی‌شده: ${pollingServiceState.processedCount} | پاسخ‌داده‌شده: ${pollingServiceState.autoRepliedCount}$queueSuffix"
                                             pollingServiceState.workManagerFallbackActive ->
-                                                "حالت پشتیبان WorkManager فعال است"
+                                                "حالت پشتیبان WorkManager فعال است$queueSuffix"
                                             else ->
-                                                "پایش زنده فعال • بررسی‌شده: ${pollingServiceState.processedCount} | پاسخ‌داده‌شده: ${pollingServiceState.autoRepliedCount}"
+                                                "پایش زنده فعال • بررسی‌شده: ${pollingServiceState.processedCount} | پاسخ‌داده‌شده: ${pollingServiceState.autoRepliedCount}$queueSuffix"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
@@ -592,15 +606,19 @@ private fun CrmInboxTab(
             }
         }
 
-        // Six CRM Inbox Folders
+        // Six CRM Inbox Folders (wrapping grid, zero horizontal scroll)
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(CrmFolder.entries) { folder ->
+            CompactWrappingChipGroup(
+                horizontalSpacing = 6.dp,
+                verticalSpacing = 4.dp,
+                modifier = Modifier.testTag("crm_folders_wrap_group")
+            ) {
+                CrmFolder.entries.forEach { folder ->
                     val count = folderCounts[folder] ?: 0
                     FilterChip(
                         selected = selectedFolder == folder,
                         onClick = { selectedFolder = folder },
-                        label = { Text("${folder.faLabel} ($count)") },
+                        label = { WrappingChipLabel("${folder.faLabel} ($count)") },
                         modifier = Modifier.testTag("crm_folder_${folder.name.lowercase()}")
                     )
                 }
@@ -1342,20 +1360,18 @@ private fun BulkBroadcastTab(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
-                            FilterChip(
-                                selected = selectedSegment == null,
-                                onClick = { selectedSegment = null },
-                                label = { Text("همه (${contacts.size})") }
-                            )
-                        }
-                        items(ContactSegment.entries) { seg ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        FilterChip(
+                            selected = selectedSegment == null,
+                            onClick = { selectedSegment = null },
+                            label = { WrappingChipLabel("همه (${contacts.size})") }
+                        )
+                        ContactSegment.entries.forEach { seg ->
                             val segCount = contacts.count { it.segmentEnum() == seg }
                             FilterChip(
                                 selected = selectedSegment == seg,
                                 onClick = { selectedSegment = if (selectedSegment == seg) null else seg },
-                                label = { Text("${seg.faLabel} ($segCount)") },
+                                label = { WrappingChipLabel("${seg.faLabel} ($segCount)") },
                                 modifier = Modifier.testTag("broadcast_segment_${seg.name.lowercase()}")
                             )
                         }
@@ -1417,13 +1433,13 @@ private fun BulkBroadcastTab(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(rateLimitOptions) { ms ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        rateLimitOptions.forEach { ms ->
                             FilterChip(
                                 selected = rateLimitMs == ms,
                                 onClick = { onUpdateRateLimit(ms) },
                                 label = {
-                                    Text(
+                                    WrappingChipLabel(
                                         when (ms) {
                                             300L -> "سریع (300ms)"
                                             500L -> "متعادل (500ms)"
@@ -1659,12 +1675,12 @@ private fun ContactsManagerTab(
                             .testTag("contact_chatid_input"),
                         singleLine = true
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(ContactSegment.entries) { seg ->
+                    CompactWrappingChipGroup(horizontalSpacing = 6.dp, verticalSpacing = 4.dp) {
+                        ContactSegment.entries.forEach { seg ->
                             FilterChip(
                                 selected = segment == seg,
                                 onClick = { segment = seg },
-                                label = { Text(seg.faLabel) }
+                                label = { WrappingChipLabel(seg.faLabel) }
                             )
                         }
                     }

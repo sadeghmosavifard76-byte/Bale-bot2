@@ -87,6 +87,8 @@ class BotPreferencesRepository(
         val PRODUCT_SOURCE_CHANNELS = stringPreferencesKey("product_source_channels")
         val AUTO_IMPORT_CHANNEL_PRODUCTS = booleanPreferencesKey("auto_import_channel_products")
         val AI_PROVIDER = stringPreferencesKey("ai_provider")
+        val GEMINI_BASE_URL = stringPreferencesKey("gemini_base_url")
+        val ALLOW_FOREIGN_AI_FAILOVER = booleanPreferencesKey("allow_foreign_ai_failover")
         val GAPGPT_BASE_URL = stringPreferencesKey("gapgpt_base_url")
         val GAPGPT_MODEL = stringPreferencesKey("gapgpt_model")
         val TTS_PROVIDER = stringPreferencesKey("tts_provider")
@@ -248,10 +250,13 @@ class BotPreferencesRepository(
             productSourceChannels = prefs[Keys.PRODUCT_SOURCE_CHANNELS].orEmpty(),
             autoImportChannelProductsEnabled = prefs[Keys.AUTO_IMPORT_CHANNEL_PRODUCTS] ?: true,
             geminiApiKey = secrets.geminiApiKey,
+            geminiApiBaseUrl = prefs[Keys.GEMINI_BASE_URL]?.ifBlank { BotSettings.DEFAULT_GEMINI_BASE_URL }
+                ?: BotSettings.DEFAULT_GEMINI_BASE_URL,
             aiPrimaryModel = prefs[Keys.AI_PRIMARY_MODEL] ?: DEFAULT_AI_MODEL,
             aiImageModel = prefs[Keys.AI_IMAGE_MODEL].orEmpty(),
             aiThinkingLevel = com.example.ai.AiThinkingLevel.fromRaw(prefs[Keys.AI_THINKING_LEVEL]).name,
-            aiProvider = prefs[Keys.AI_PROVIDER] ?: com.example.data.model.AiProvider.FIREBASE_GEMINI.name,
+            aiProvider = prefs[Keys.AI_PROVIDER] ?: com.example.data.model.AiProvider.GAPGPT.name,
+            allowForeignAiFailover = prefs[Keys.ALLOW_FOREIGN_AI_FAILOVER] ?: false,
             gapGptApiKey = secrets.gapGptApiKey,
             gapGptBaseUrl = prefs[Keys.GAPGPT_BASE_URL]?.ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
                 ?: BotSettings.DEFAULT_GAPGPT_BASE_URL,
@@ -371,6 +376,8 @@ class BotPreferencesRepository(
             prefs[Keys.AI_IMAGE_MODEL] = settings.aiImageModel.trim()
             prefs[Keys.AI_THINKING_LEVEL] = settings.aiThinkingLevelEnum().name
             prefs[Keys.AI_PROVIDER] = settings.aiProviderEnum().name
+            prefs[Keys.GEMINI_BASE_URL] = settings.geminiApiBaseUrl.trim().trimEnd('/').ifBlank { BotSettings.DEFAULT_GEMINI_BASE_URL }
+            prefs[Keys.ALLOW_FOREIGN_AI_FAILOVER] = settings.allowForeignAiFailover
             prefs[Keys.GAPGPT_BASE_URL] = settings.gapGptBaseUrl.trim().trimEnd('/').ifBlank { BotSettings.DEFAULT_GAPGPT_BASE_URL }
             prefs[Keys.GAPGPT_MODEL] = settings.gapGptModel.trim().ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
             val ttsProv = settings.ttsProviderEnum()
