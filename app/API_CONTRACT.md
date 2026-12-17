@@ -26,7 +26,7 @@ Authorization: Bearer <serverAdminKey>
      - `botToken`
      - `serverAdminKey`
      - `geminiApiKey`, `gapGptApiKey`, `websiteApiKey`, `websiteApiSecret`
-     - `paymentProviderToken`, `cardNumber`, `cardOwnerName`, `zarinpalMerchantId`, `idpayApiKey`
+     - `paymentProviderToken`, `zarinpalMerchantId`, `idpayApiKey`
    - Sensitive customer fields stored locally with Android Keystore AES-256-GCM (`mobileEncrypted`, `landlineEncrypted`, `primaryAddressEncrypted`, `shippingAddressEncrypted`) MUST NOT be exported raw over sync; only masked/display summaries or non-sensitive order delivery notes are transmitted unless specifically captured on server.
 4. **Timestamps**: ISO-8601 UTC string (`yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`).
 5. **Identifiers & Idempotency**:
@@ -315,6 +315,8 @@ When `kind == "config"` (singleton):
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `kind` | string | Yes | `"config"` |
+| `cardNumber` | string | No | Optional card number for card-to-card payments |
+| `cardOwnerName` | string | No | Optional card owner full name |
 | `defaultCardOrGateway` | string | No | Non-secret display label or URL |
 | `baleWalletEnabled` | boolean | Yes | Gateway toggle |
 | `snappPayEnabled` | boolean | Yes | Gateway toggle |
@@ -329,7 +331,7 @@ When `kind == "config"` (singleton):
 | `digiPayUrl` | string | No | Merchant URL |
 | `zarinpalManualUrl` | string | No | Manual static Zarinpal link |
 | `idpayManualUrl` | string | No | Manual static IDPay link |
-| *(Excluded)* | — | — | **Never** include `cardNumber`, `cardOwnerName`, `zarinpalMerchantId`, `idpayApiKey`, `paymentProviderToken` |
+| *(Excluded)* | — | — | **Never** include `botToken`, `serverAdminKey`, `geminiApiKey`, `gapGptApiKey`, `websiteApiKey`, `websiteApiSecret`, `paymentProviderToken`, `zarinpalMerchantId`, `idpayApiKey` |
 
 When `kind == "payment_link"`:
 | Field | Type | Required | Notes |

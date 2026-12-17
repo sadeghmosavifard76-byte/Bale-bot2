@@ -363,9 +363,13 @@ class ServerSyncCoordinator(
         }
         enqueuePut(SyncCollection.VOICE_SETTINGS, "default", voiceJson)
 
-        // Zero secrets: NEVER include cardNumber, cardOwnerName, zarinpalMerchantId, idpayApiKey, paymentProviderToken!
+        // Card-to-card display fields (cardNumber, cardOwnerName) sync optionally as strings.
+        // Zero secrets: NEVER include botToken, serverAdminKey, geminiApiKey, gapGptApiKey,
+        // websiteApiKey, websiteApiSecret, paymentProviderToken, zarinpalMerchantId, idpayApiKey!
         val paymentConfigJson = JSONObject().apply {
             put("kind", "config")
+            put("cardNumber", settings.cardNumber.trim())
+            put("cardOwnerName", settings.cardOwnerName.trim())
             put("defaultCardOrGateway", SecretMasker.sanitizeText(settings.defaultCardOrGateway.trim()))
             put("baleWalletEnabled", settings.baleWalletEnabled)
             put("snappPayEnabled", settings.snappPayEnabled)
@@ -1219,9 +1223,23 @@ class ServerSyncCoordinator(
                 if (kind == "config" || localId == "payment_config_default") {
                     if (!deleted) {
                         val cur = preferencesRepository.settingsFlow.firstOrNull() ?: BotSettings()
+                        fun optStrSafe(key: String, fallback: String): String =
+                            if (data.has(key) && !data.isNull(key)) data.optString(key, fallback) else fallback
+                        val pulledCardNumber = if (data.has("cardNumber") && !data.isNull("cardNumber")) {
+                            data.optString("cardNumber", "").trim().ifBlank { cur.cardNumber }
+                        } else {
+                            cur.cardNumber
+                        }
+                        val pulledCardOwnerName = if (data.has("cardOwnerName") && !data.isNull("cardOwnerName")) {
+                            data.optString("cardOwnerName", "").trim().ifBlank { cur.cardOwnerName }
+                        } else {
+                            cur.cardOwnerName
+                        }
                         preferencesRepository.saveSettings(
                             cur.copy(
-                                defaultCardOrGateway = data.optString("defaultCardOrGateway", cur.defaultCardOrGateway),
+                                cardNumber = pulledCardNumber,
+                                cardOwnerName = pulledCardOwnerName,
+                                defaultCardOrGateway = optStrSafe("defaultCardOrGateway", cur.defaultCardOrGateway),
                                 baleWalletEnabled = data.optBoolean("baleWalletEnabled", cur.baleWalletEnabled),
                                 snappPayEnabled = data.optBoolean("snappPayEnabled", cur.snappPayEnabled),
                                 torobPayEnabled = data.optBoolean("torobPayEnabled", cur.torobPayEnabled),
@@ -1230,11 +1248,11 @@ class ServerSyncCoordinator(
                                 idpayEnabled = data.optBoolean("idpayEnabled", cur.idpayEnabled),
                                 customLinkEnabled = data.optBoolean("customLinkEnabled", cur.customLinkEnabled),
                                 cardToCardEnabled = data.optBoolean("cardToCardEnabled", cur.cardToCardEnabled),
-                                snappPayUrl = data.optString("snappPayUrl", cur.snappPayUrl),
-                                torobPayUrl = data.optString("torobPayUrl", cur.torobPayUrl),
-                                digiPayUrl = data.optString("digiPayUrl", cur.digiPayUrl),
-                                zarinpalManualUrl = data.optString("zarinpalManualUrl", cur.zarinpalManualUrl),
-                                idpayManualUrl = data.optString("idpayManualUrl", cur.idpayManualUrl)
+                                snappPayUrl = optStrSafe("snappPayUrl", cur.snappPayUrl),
+                                torobPayUrl = optStrSafe("torobPayUrl", cur.torobPayUrl),
+                                digiPayUrl = optStrSafe("digiPayUrl", cur.digiPayUrl),
+                                zarinpalManualUrl = optStrSafe("zarinpalManualUrl", cur.zarinpalManualUrl),
+                                idpayManualUrl = optStrSafe("idpayManualUrl", cur.idpayManualUrl)
                             )
                         )
                     }

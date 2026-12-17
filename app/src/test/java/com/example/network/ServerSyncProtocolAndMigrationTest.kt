@@ -26,6 +26,7 @@ import com.example.data.remote.BotServerApiClient
 import com.example.service.KnowledgeServerSyncCoordinator
 import com.example.service.ServerSyncCoordinator
 import com.example.service.SyncCollection
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -105,7 +106,11 @@ class ServerSyncProtocolAndMigrationTest {
         botToken = "123456:BALE_SECRET_TOKEN_XYZ",
         geminiApiKey = "AIzaSyGEMINI_SECRET_ABC",
         gapGptApiKey = "gap_SECRET_KEY_777",
+        websiteApiKey = "WEB_API_KEY_SECRET_111",
+        websiteApiSecret = "WEB_API_SECRET_222",
+        paymentProviderToken = "PROVIDER_TOKEN_SECRET_333",
         cardNumber = "6037-9911-2233-4455",
+        cardOwnerName = "مهدی موسوی",
         zarinpalMerchantId = "MERCHANT-SECRET-UUID",
         idpayApiKey = "IDPAY-SECRET-KEY",
         shopName = "چرم بازویار"
@@ -575,19 +580,41 @@ class ServerSyncProtocolAndMigrationTest {
         val offlineCoordinator = buildCoordinator(settings, isOnline = { false })
         offlineCoordinator.enqueueFullSnapshotAndSync(settings)
 
-        val allPayloads = db.syncOutboxDao().getAllOnce().joinToString("\n") { it.payloadJson }
+        val outboxRows = db.syncOutboxDao().getAllOnce()
+        val allPayloads = outboxRows.joinToString("\n") { it.payloadJson }
         assertTrue(allPayloads.isNotBlank())
         assertTrue(allPayloads.contains("EC-701"))
         assertTrue(allPayloads.contains("ORD-701"))
+
+        // payment_methods (kind=config) MUST include optional cardNumber and cardOwnerName strings
+        val paymentConfigOp = outboxRows.firstOrNull {
+            it.collection == SyncCollection.PAYMENT_METHODS && it.localId == "payment_config_default"
+        }
+        assertNotNull("Expected payment_methods config entry in outbox", paymentConfigOp)
+        val paymentConfigJson = JSONObject(paymentConfigOp!!.payloadJson)
+        assertEquals("config", paymentConfigJson.getString("kind"))
+        assertEquals(settings.cardNumber, paymentConfigJson.getString("cardNumber"))
+        assertEquals(settings.cardOwnerName, paymentConfigJson.getString("cardOwnerName"))
 
         val forbiddenSecrets = listOf(
             settings.botToken,
             settings.serverAdminKey,
             settings.geminiApiKey,
             settings.gapGptApiKey,
-            settings.cardNumber,
+            settings.websiteApiKey,
+            settings.websiteApiSecret,
+            settings.paymentProviderToken,
             settings.zarinpalMerchantId,
             settings.idpayApiKey,
+            "botToken",
+            "serverAdminKey",
+            "geminiApiKey",
+            "gapGptApiKey",
+            "websiteApiKey",
+            "websiteApiSecret",
+            "paymentProviderToken",
+            "zarinpalMerchantId",
+            "idpayApiKey",
             "ENC_MOBILE_SECRET_09120001111",
             "ENC_ADDRESS_SECRET_TEHRAN",
             "mobileEncrypted",
@@ -596,5 +623,121 @@ class ServerSyncProtocolAndMigrationTest {
         for (secret in forbiddenSecrets) {
             assertFalse("Outbox leaked forbidden token/key: $secret", allPayloads.contains(secret))
         }
+    }
+
+    @Test
+    fun paymentMethodsConfig_syncsCardNumberAndOwnerBidirectionally_andNeverSyncsForbiddenKeys() = runBlocking {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val initialSettings = testSettings(baseUrl)
+        prefsRepo.saveSettings(initialSettings)
+        val coordinator = buildCoordinator(initialSettings)
+
+        // 1. Push local settings -> verify payment_methods (kind=config) contains cardNumber & cardOwnerName as strings
+        coordinator.enqueueSettingsCollections(initialSettings)
+        val allOps = db.syncOutboxDao().getAllOnce()
+        val appliedResultsJson = allOps.joinToString(",") {
+            """{"opId":"${it.opId}","status":"applied","updatedAt":"2026-12-17T14:50:00.000Z"}"""
+        }
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"features":["sync","media"],"botRunning":true}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"results":[$appliedResultsJson]}"""))
+        // 2. Server delta updates cardNumber & cardOwnerName (and attempts to inject forbidden keys which must be ignored)
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "cursor": "cur_pm_1",
+                  "hasMore": false,
+                  "changes": [
+                    {
+                      "collection": "payment_methods",
+                      "id": "payment_config_default",
+                      "deleted": false,
+                      "updatedAt": "2026-12-17T14:51:00.000Z",
+                      "data": {
+                        "kind": "config",
+                        "cardNumber": "6219-8610-5555-7777",
+                        "cardOwnerName": "رضا چرمی",
+                        "cardToCardEnabled": true,
+                        "botToken": "HIJACKED_TOKEN",
+                        "zarinpalMerchantId": "HIJACKED_MERCHANT",
+                        "idpayApiKey": "HIJACKED_IDPAY",
+                        "paymentProviderToken": "HIJACKED_PROVIDER"
+                      }
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val res = coordinator.syncNow(initialSettings)
+        assertTrue(res.ok)
+        server.takeRequest() // health
+        val pushReqBody = JSONObject(server.takeRequest().body.readUtf8())
+        val opsArray = pushReqBody.getJSONArray("ops")
+        var paymentOpData: JSONObject? = null
+        for (i in 0 until opsArray.length()) {
+            val opObj = opsArray.getJSONObject(i)
+            if (opObj.getString("collection") == SyncCollection.PAYMENT_METHODS) {
+                paymentOpData = opObj.getJSONObject("data")
+                break
+            }
+        }
+        assertNotNull("Expected payment_methods op in POST /api/sync", paymentOpData)
+        val pushedData = paymentOpData!!
+        assertEquals("config", pushedData.getString("kind"))
+        assertEquals("6037-9911-2233-4455", pushedData.getString("cardNumber"))
+        assertEquals("مهدی موسوی", pushedData.getString("cardOwnerName"))
+        assertFalse(pushedData.has("botToken"))
+        assertFalse(pushedData.has("serverAdminKey"))
+        assertFalse(pushedData.has("geminiApiKey"))
+        assertFalse(pushedData.has("gapGptApiKey"))
+        assertFalse(pushedData.has("websiteApiKey"))
+        assertFalse(pushedData.has("websiteApiSecret"))
+        assertFalse(pushedData.has("paymentProviderToken"))
+        assertFalse(pushedData.has("zarinpalMerchantId"))
+        assertFalse(pushedData.has("idpayApiKey"))
+
+        val updated = prefsRepo.settingsFlow.first()
+        assertEquals("6219-8610-5555-7777", updated.cardNumber)
+        assertEquals("رضا چرمی", updated.cardOwnerName)
+        // Local secrets must NOT be overwritten by server payload
+        assertEquals(initialSettings.botToken, updated.botToken)
+        assertEquals(initialSettings.zarinpalMerchantId, updated.zarinpalMerchantId)
+        assertEquals(initialSettings.idpayApiKey, updated.idpayApiKey)
+        assertEquals(initialSettings.paymentProviderToken, updated.paymentProviderToken)
+
+        // 3. Server delta omitting optional cardNumber & cardOwnerName safely preserves stored values
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"features":["sync","media"],"botRunning":true}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "cursor": "cur_pm_2",
+                  "hasMore": false,
+                  "changes": [
+                    {
+                      "collection": "payment_methods",
+                      "id": "payment_config_default",
+                      "deleted": false,
+                      "updatedAt": "2026-12-17T14:52:00.000Z",
+                      "data": {
+                        "kind": "config",
+                        "snappPayEnabled": false
+                      }
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        coordinator.syncNow(updated)
+        val afterOmitted = prefsRepo.settingsFlow.first()
+        assertEquals("6219-8610-5555-7777", afterOmitted.cardNumber)
+        assertEquals("رضا چرمی", afterOmitted.cardOwnerName)
+        assertFalse(afterOmitted.snappPayEnabled)
     }
 }
