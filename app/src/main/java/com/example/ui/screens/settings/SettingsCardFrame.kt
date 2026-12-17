@@ -82,7 +82,8 @@ fun BotSettings.clearedSecretsCopyForPartialSave(): BotSettings = copy(
     websiteApiKey = "",
     websiteApiSecret = "",
     geminiApiKey = "",
-    gapGptApiKey = ""
+    gapGptApiKey = "",
+    serverAdminKey = ""
 )
 
 @Composable

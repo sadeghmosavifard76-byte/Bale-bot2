@@ -360,10 +360,15 @@ data class BotSettings(
     val broadcastRateLimitMs: Long = 500L,
     val channelPostButtonsJson: String = "",
     val autoPublishChannelProductsEnabled: Boolean = false,
-    val publishTargetChannel: String = ""
+    val publishTargetChannel: String = "",
+    val botServerUrl: String = "",
+    val serverAdminKey: String = ""
 ) {
     val isConfigured: Boolean
         get() = botToken.isNotBlank()
+
+    val isServerConfigured: Boolean
+        get() = botServerUrl.isNotBlank() && serverAdminKey.isNotBlank()
 
     fun aiProviderEnum(): AiProvider = AiProvider.fromRaw(aiProvider)
 

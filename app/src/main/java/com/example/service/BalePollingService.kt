@@ -304,6 +304,9 @@ class BalePollingService : Service() {
                     val flushRes = runCatching {
                         container.flushOfflineOutboundQueue(settings)
                     }.getOrNull()
+                    runCatching {
+                        container.knowledgeServerSyncCoordinator.flushPendingQueue()
+                    }
                     val queuedRemaining = container.offlineOutboundQueueStore.currentCount
                     if (flushRes != null && flushRes.sentCount > 0) {
                         totalAutoReplied += flushRes.sentCount

@@ -358,6 +358,10 @@ private fun AuthenticatedBotWorkspace(
     val isBusy by viewModel.isBusyAction.collectAsStateWithLifecycle()
     val pendingBackupRestorePreview by viewModel.pendingBackupRestorePreview.collectAsStateWithLifecycle()
     val backupRestoreError by viewModel.backupRestoreError.collectAsStateWithLifecycle()
+    val knowledgeSyncStatuses by viewModel.knowledgeSyncStatuses.collectAsStateWithLifecycle()
+    val pendingKnowledgeSyncCount by viewModel.pendingKnowledgeSyncCount.collectAsStateWithLifecycle()
+    val serverStatsState by viewModel.serverStatsState.collectAsStateWithLifecycle()
+    val serverOrdersState by viewModel.serverOrdersState.collectAsStateWithLifecycle()
 
     val products = (productsState as? DataState.Success)?.data.orEmpty()
     val autoReplies = (autoRepliesState as? DataState.Success)?.data.orEmpty()
@@ -582,7 +586,9 @@ private fun AuthenticatedBotWorkspace(
                                 },
                                 onSeedTemplates = { viewModel.seedStarterTemplates() },
                                 onNavigateToRoute = navigateToTopLevel,
-                                onSignOut = signOutAction
+                                onSignOut = signOutAction,
+                                serverStatsState = serverStatsState,
+                                onRefreshServerStats = { viewModel.refreshServerStatsAndOrders() }
                             )
                         }
 
@@ -821,7 +827,10 @@ private fun AuthenticatedBotWorkspace(
                                 onToggleKnowledgeItem = { id, en ->
                                     viewModel.toggleKnowledgeItem(id, en)
                                 },
-                                onDeleteKnowledgeItem = { viewModel.deleteKnowledgeItem(it) }
+                                onDeleteKnowledgeItem = { viewModel.deleteKnowledgeItem(it) },
+                                knowledgeSyncStatuses = knowledgeSyncStatuses,
+                                pendingKnowledgeSyncCount = pendingKnowledgeSyncCount,
+                                onSyncAllKnowledgeToServer = { viewModel.syncAllKnowledgeToServer() }
                             )
                         }
 
@@ -881,7 +890,9 @@ private fun AuthenticatedBotWorkspace(
                                 },
                                 onSaveFollowUpSettings = { cfg ->
                                     viewModel.saveFollowUpSettings(cfg)
-                                }
+                                },
+                                serverOrdersState = serverOrdersState,
+                                onRefreshServerOrders = { viewModel.refreshServerStatsAndOrders() }
                             )
                         }
                     }
@@ -989,6 +1000,10 @@ private fun AuthenticatedBotWorkspace(
             },
             onRejectGroupLearning = { learningId ->
                 viewModel.rejectPendingGroupLearning(learningId)
+            },
+            pendingKnowledgeSyncCount = pendingKnowledgeSyncCount,
+            onTestServerConnection = { url, key, cb ->
+                viewModel.testBotServerConnection(url, key, cb)
             }
         )
     }

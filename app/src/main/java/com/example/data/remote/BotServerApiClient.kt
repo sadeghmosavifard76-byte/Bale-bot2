@@ -1,0 +1,558 @@
+package com.example.data.remote
+
+import com.example.data.network.WebsiteCatalogSyncService
+import com.example.util.SecretMasker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+
+data class KnowledgeSyncPayload(
+    val id: String,
+    val type: String, // "product" | "faq" | "rule"
+    val title: String,
+    val content: String,
+    val price: Long? = null,
+    val active: Boolean = true,
+    val updatedAt: String
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("type", type)
+        put("title", title)
+        put("content", content)
+        put("price", price ?: JSONObject.NULL)
+        put("active", active)
+        put("updatedAt", updatedAt)
+    }
+
+    companion object {
+        fun formatIso8601Utc(epochMs: Long): String {
+            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            fmt.timeZone = TimeZone.getTimeZone("UTC")
+            return fmt.format(Date(epochMs))
+        }
+    }
+}
+
+data class ServerHealthResult(
+    val ok: Boolean,
+    val statusText: String,
+    val detailFa: String
+)
+
+data class ServerKnowledgeDto(
+    val id: String,
+    val type: String,
+    val title: String,
+    val content: String,
+    val price: Long?,
+    val active: Boolean,
+    val updatedAt: String
+)
+
+data class ServerOrderDto(
+    val id: String,
+    val orderCode: String,
+    val customerLabel: String,
+    val productTitle: String,
+    val quantity: Int,
+    val totalPriceToman: Long,
+    val status: String,
+    val createdAt: String,
+    val note: String
+)
+
+data class ServerTopProductDto(
+    val title: String,
+    val count: Long
+)
+
+data class ServerStatsDto(
+    val totalOrders: Long? = null,
+    val paidOrders: Long? = null,
+    val pendingOrders: Long? = null,
+    val totalRevenueToman: Long? = null,
+    val totalMessages: Long? = null,
+    val totalCustomers: Long? = null,
+    val totalKnowledge: Long? = null,
+    val totalProducts: Long? = null,
+    val botRunning: Boolean? = null,
+    val topProducts: List<ServerTopProductDto> = emptyList(),
+    val extraMetrics: Map<String, String> = emptyMap(),
+    val fetchedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+class BotServerApiException(
+    val httpCode: Int?,
+    val isTransient: Boolean,
+    val userMessageFa: String,
+    cause: Throwable? = null
+) : Exception(userMessageFa, cause)
+
+sealed interface ServerUrlValidation {
+    data class Valid(val normalizedBaseUrl: String) : ServerUrlValidation
+    data class Invalid(val reasonFa: String) : ServerUrlValidation
+}
+
+/**
+ * HTTPS-only REST client for the external Bale bot Node.js backend.
+ *
+ * Security & Contract:
+ * - Strictly requires `https://` URLs (rejects `http://`, embedded credentials, query strings,
+ *   and private/loopback/metadata hosts unless explicitly relaxed in unit tests).
+ * - Sends `Authorization: Bearer <adminKey>` on every endpoint:
+ *   GET /api/health
+ *   GET /api/knowledge
+ *   PUT /api/knowledge/{id}
+ *   DELETE /api/knowledge/{id}
+ *   GET /api/orders
+ *   GET /api/stats
+ * - Masks all secrets/Bearer headers from any surfaced error message via [SecretMasker].
+ */
+class BotServerApiClient(
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build(),
+    private val enforcePublicHttpsHost: Boolean = true
+) {
+
+    suspend fun testHealth(baseUrl: String, adminKey: String): Result<ServerHealthResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = buildEndpointUrl(baseUrl, listOf("api", "health")).getOrThrow()
+                val req = authorizedRequestBuilder(url, adminKey).get().build()
+                val bodyStr = executeForBody(req).getOrThrow()
+                val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val statusVal = obj?.optString("status").orEmpty().ifBlank {
+                    if (obj?.optBoolean("ok", true) != false) "ok" else "error"
+                }
+                val okFlag = obj?.let {
+                    if (it.has("ok")) it.optBoolean("ok", true)
+                    else !statusVal.equals("error", ignoreCase = true) && !statusVal.equals("fail", ignoreCase = true)
+                } ?: true
+                val version = obj?.optString("version").orEmpty()
+                val uptime = obj?.optString("uptime").orEmpty()
+                val detail = buildString {
+                    append(if (okFlag) "اتصال امن HTTPS به سرور برقرار شد" else "سرور وضعیت خطا برگرداند")
+                    append(" (وضعیت: $statusVal)")
+                    if (version.isNotBlank()) append(" • نسخه $version")
+                    if (uptime.isNotBlank()) append(" • آپتایم $uptime")
+                }
+                ServerHealthResult(ok = okFlag, statusText = statusVal, detailFa = detail)
+            }
+        }
+
+    suspend fun fetchKnowledge(baseUrl: String, adminKey: String): Result<List<ServerKnowledgeDto>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = buildEndpointUrl(baseUrl, listOf("api", "knowledge")).getOrThrow()
+                val req = authorizedRequestBuilder(url, adminKey).get().build()
+                val bodyStr = executeForBody(req).getOrThrow()
+                parseKnowledgeList(bodyStr)
+            }
+        }
+
+    suspend fun upsertKnowledge(
+        baseUrl: String,
+        adminKey: String,
+        payload: KnowledgeSyncPayload
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = payload.id.trim()
+            if (cleanId.isBlank()) {
+                throw BotServerApiException(null, isTransient = false, userMessageFa = "شناسه مورد آموزشی معتبر نیست.")
+            }
+            val url = buildEndpointUrl(baseUrl, listOf("api", "knowledge", cleanId)).getOrThrow()
+            val body = payload.toJsonObject().toString().toRequestBody(JSON_MEDIA)
+            val req = authorizedRequestBuilder(url, adminKey).put(body).build()
+            executeForBody(req).getOrThrow()
+            Unit
+        }
+    }
+
+    suspend fun deleteKnowledge(
+        baseUrl: String,
+        adminKey: String,
+        knowledgeId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = knowledgeId.trim()
+            if (cleanId.isBlank()) {
+                throw BotServerApiException(null, isTransient = false, userMessageFa = "شناسه مورد آموزشی برای حذف خالی است.")
+            }
+            val url = buildEndpointUrl(baseUrl, listOf("api", "knowledge", cleanId)).getOrThrow()
+            val req = authorizedRequestBuilder(url, adminKey).delete().build()
+            executeForBody(req).getOrThrow()
+            Unit
+        }
+    }
+
+    suspend fun fetchOrders(baseUrl: String, adminKey: String): Result<List<ServerOrderDto>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = buildEndpointUrl(baseUrl, listOf("api", "orders")).getOrThrow()
+                val req = authorizedRequestBuilder(url, adminKey).get().build()
+                val bodyStr = executeForBody(req).getOrThrow()
+                parseOrdersList(bodyStr)
+            }
+        }
+
+    suspend fun fetchStats(baseUrl: String, adminKey: String): Result<ServerStatsDto> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = buildEndpointUrl(baseUrl, listOf("api", "stats")).getOrThrow()
+                val req = authorizedRequestBuilder(url, adminKey).get().build()
+                val bodyStr = executeForBody(req).getOrThrow()
+                parseStats(bodyStr)
+            }
+        }
+
+    private fun buildEndpointUrl(rawBaseUrl: String, segments: List<String>): Result<String> {
+        val validBase = when (val check = validateServerUrl(rawBaseUrl, enforcePublicHttpsHost)) {
+            is ServerUrlValidation.Valid -> check.normalizedBaseUrl
+            is ServerUrlValidation.Invalid -> {
+                return Result.failure(
+                    BotServerApiException(httpCode = null, isTransient = false, userMessageFa = check.reasonFa)
+                )
+            }
+        }
+        val httpUrlBuilder = validBase.toHttpUrlOrNull()?.newBuilder()
+            ?: return Result.failure(
+                BotServerApiException(httpCode = null, isTransient = false, userMessageFa = "فرمت آدرس سرور معتبر نیست.")
+            )
+        for (segment in segments) {
+            httpUrlBuilder.addPathSegment(segment)
+        }
+        return Result.success(httpUrlBuilder.build().toString())
+    }
+
+    private fun authorizedRequestBuilder(url: String, adminKey: String): Request.Builder {
+        val cleanKey = adminKey.trim()
+        if (cleanKey.isBlank()) {
+            throw BotServerApiException(
+                httpCode = null,
+                isTransient = false,
+                userMessageFa = "کلید مدیر وارد نشده است. لطفاً کلید مدیر را در تنظیمات «اتصال به سرور» ذخیره کنید."
+            )
+        }
+        return Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $cleanKey")
+            .header("Accept", "application/json")
+            .header("User-Agent", "Bazoyar-Android/17.0")
+    }
+
+    private fun executeForBody(request: Request): Result<String> {
+        return try {
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = readLimitedBody(response)
+                if (!response.isSuccessful) {
+                    val code = response.code
+                    val isTransient = code == 408 || code == 429 || code in 500..599
+                    val msg = when (code) {
+                        400 -> "درخواست نامعتبر به سرور (۴۰۰)."
+                        401 -> "احراز هویت سرور ناموفق است (۴۰۱). کلید مدیر را بررسی کنید."
+                        403 -> "دسترسی کلید مدیر به سرور رد شد (۴۰۳)."
+                        404 -> "مسیر API در سرور پیدا نشد (۴۰۴)."
+                        408, 429 -> "پاسخگویی سرور موقتاً کند یا شلوغ است ($code)؛ دوباره تلاش می‌شود."
+                        in 500..599 -> "خطای داخلی سرور ($code)؛ در صف ماند تا دوباره ارسال شود."
+                        else -> "خطای سرور (کد $code)."
+                    }
+                    return Result.failure(BotServerApiException(httpCode = code, isTransient = isTransient, userMessageFa = msg))
+                }
+                Result.success(rawBody)
+            }
+        } catch (e: IOException) {
+            Result.failure(
+                BotServerApiException(
+                    httpCode = null,
+                    isTransient = true,
+                    userMessageFa = "عدم دسترسی موقت به سرور: ${SecretMasker.safeMessage(e, "اینترنت قطع یا سرور در دسترس نیست.")}",
+                    cause = e
+                )
+            )
+        } catch (e: Exception) {
+            if (e is BotServerApiException) return Result.failure(e)
+            Result.failure(
+                BotServerApiException(
+                    httpCode = null,
+                    isTransient = false,
+                    userMessageFa = SecretMasker.safeMessage(e, "خطا در پردازش ارتباط سرور."),
+                    cause = e
+                )
+            )
+        }
+    }
+
+    private fun readLimitedBody(response: okhttp3.Response): String {
+        val body = response.body ?: return ""
+        val bytes = body.byteStream().use { stream ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = stream.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > MAX_RESPONSE_BYTES) {
+                    throw BotServerApiException(
+                        httpCode = response.code,
+                        isTransient = false,
+                        userMessageFa = "حجم پاسخ سرور از حد مجاز بیشتر است."
+                    )
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
+        return String(bytes, Charsets.UTF_8).trim()
+    }
+
+    companion object {
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+        fun validateServerUrl(rawUrl: String, enforcePublicHttpsHost: Boolean = true): ServerUrlValidation {
+            val cleaned = rawUrl.trim().trimEnd('/')
+            if (cleaned.isBlank()) {
+                return ServerUrlValidation.Invalid("آدرس سرور را وارد کنید.")
+            }
+            val uri = runCatching { URI(cleaned) }.getOrNull()
+                ?: return ServerUrlValidation.Invalid("ساختار آدرس سرور معتبر نیست.")
+
+            if (!uri.userInfo.isNullOrBlank()) {
+                return ServerUrlValidation.Invalid("نام کاربری یا رمز داخل آدرس سرور مجاز نیست.")
+            }
+            if (!uri.query.isNullOrBlank() || !uri.fragment.isNullOrBlank()) {
+                return ServerUrlValidation.Invalid("فقط آدرس پایه سرور (بدون Query یا Fragment) را وارد کنید.")
+            }
+
+            if (enforcePublicHttpsHost) {
+                if (!uri.scheme.equals("https", ignoreCase = true)) {
+                    return ServerUrlValidation.Invalid("آدرس سرور باید حتماً با https:// شروع شود (http مجاز نیست).")
+                }
+                val validated = WebsiteCatalogSyncService.validateExternalHttpsUrl(cleaned, resolveDns = false)
+                    ?: return ServerUrlValidation.Invalid(
+                        "آدرس سرور باید یک دامنه یا IP عمومی معتبر با پیشوند https:// باشد (آدرس داخلی و http مسدود است)."
+                    )
+                return ServerUrlValidation.Valid(validated.trimEnd('/'))
+            }
+
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if (scheme != "https" && scheme != "http") {
+                return ServerUrlValidation.Invalid("آدرس سرور باید با https:// شروع شود.")
+            }
+            return ServerUrlValidation.Valid(cleaned)
+        }
+
+        internal fun parseKnowledgeList(rawJson: String): List<ServerKnowledgeDto> {
+            val trimmed = rawJson.trim()
+            if (trimmed.isBlank()) return emptyList()
+            val arr: JSONArray = when {
+                trimmed.startsWith("[") -> JSONArray(trimmed)
+                trimmed.startsWith("{") -> {
+                    val root = JSONObject(trimmed)
+                    root.optJSONArray("items")
+                        ?: root.optJSONArray("knowledge")
+                        ?: root.optJSONArray("data")
+                        ?: root.optJSONArray("results")
+                        ?: return emptyList()
+                }
+                else -> return emptyList()
+            }
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").ifBlank { obj.optString("_id") }.trim()
+                    if (id.isBlank()) continue
+                    val price = if (obj.has("price") && !obj.isNull("price")) {
+                        obj.optLong("price", -1L).takeIf { it >= 0L }
+                            ?: SecretMasker.toAsciiDigits(obj.optString("price")).filter { it.isDigit() }.toLongOrNull()
+                    } else null
+                    add(
+                        ServerKnowledgeDto(
+                            id = id,
+                            type = obj.optString("type", "faq").ifBlank { "faq" },
+                            title = obj.optString("title").ifBlank { obj.optString("name") },
+                            content = obj.optString("content").ifBlank { obj.optString("text") },
+                            price = price,
+                            active = obj.optBoolean("active", obj.optBoolean("enabled", true)),
+                            updatedAt = obj.optString("updatedAt").ifBlank { obj.optString("updated_at") }
+                        )
+                    )
+                }
+            }
+        }
+
+        internal fun parseOrdersList(rawJson: String): List<ServerOrderDto> {
+            val trimmed = rawJson.trim()
+            if (trimmed.isBlank()) return emptyList()
+            val arr: JSONArray = when {
+                trimmed.startsWith("[") -> JSONArray(trimmed)
+                trimmed.startsWith("{") -> {
+                    val root = JSONObject(trimmed)
+                    root.optJSONArray("orders")
+                        ?: root.optJSONArray("data")
+                        ?: root.optJSONArray("items")
+                        ?: root.optJSONArray("results")
+                        ?: return emptyList()
+                }
+                else -> return emptyList()
+            }
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").ifBlank { obj.optString("_id") }.ifBlank { "srv_ord_$i" }
+                    val orderCode = firstNonBlank(obj, "orderCode", "order_code", "code", "trackingCode", "tracking_code", "ref")
+                        .ifBlank { id.takeLast(8) }
+                    val rawCustomer = firstNonBlank(obj, "customerName", "customer_name", "customerLabel", "name", "username", "chatId", "chat_id")
+                    val safeCustomer = SecretMasker.sanitizeForLog(rawCustomer).ifBlank { "مشتری" }
+                    val productTitle = firstNonBlank(obj, "productTitle", "product_title", "productName", "product_name", "product", "title", "item")
+                        .ifBlank { "سفارش" }
+                    val quantity = obj.optInt("quantity", obj.optInt("qty", obj.optInt("count", 1))).coerceAtLeast(1)
+                    val totalPrice = firstLong(obj, "totalPriceToman", "totalPrice", "total_price", "amountToman", "amount", "price", "total") ?: 0L
+                    val status = firstNonBlank(obj, "status", "state", "orderStatus").ifBlank { "نامشخص" }
+                    val createdAt = firstNonBlank(obj, "createdAt", "created_at", "updatedAt", "updated_at", "date")
+                    val note = SecretMasker.sanitizeForLog(firstNonBlank(obj, "note", "notes", "description"))
+                    add(
+                        ServerOrderDto(
+                            id = id,
+                            orderCode = orderCode,
+                            customerLabel = safeCustomer,
+                            productTitle = productTitle,
+                            quantity = quantity,
+                            totalPriceToman = totalPrice.coerceAtLeast(0L),
+                            status = status,
+                            createdAt = createdAt,
+                            note = note
+                        )
+                    )
+                }
+            }
+        }
+
+        internal fun parseStats(rawJson: String): ServerStatsDto {
+            val trimmed = rawJson.trim()
+            if (trimmed.isBlank()) return ServerStatsDto()
+            val root = JSONObject(trimmed)
+            val obj = root.optJSONObject("stats")
+                ?: root.optJSONObject("data")
+                ?: root.optJSONObject("summary")
+                ?: root
+
+            val totalOrders = firstLong(obj, "totalOrders", "total_orders", "ordersCount", "orders_count", "orders")
+            val paidOrders = firstLong(obj, "paidOrders", "paid_orders", "completedOrders", "completed_orders", "paidCount")
+            val pendingOrders = firstLong(obj, "pendingOrders", "pending_orders", "openOrders", "pendingCount")
+            val totalRevenue = firstLong(obj, "totalRevenueToman", "totalRevenue", "total_revenue", "revenue", "totalSales", "total_sales", "sales")
+            val totalMessages = firstLong(obj, "totalMessages", "total_messages", "messagesCount", "messages_count", "messages")
+            val totalCustomers = firstLong(obj, "totalCustomers", "total_customers", "customersCount", "usersCount", "chatsCount", "users")
+            val totalKnowledge = firstLong(obj, "totalKnowledge", "knowledgeCount", "knowledge_count", "knowledge")
+            val totalProducts = firstLong(obj, "totalProducts", "productsCount", "products_count", "products")
+            val botRunning = when {
+                obj.has("botRunning") && !obj.isNull("botRunning") -> obj.optBoolean("botRunning")
+                obj.has("running") && !obj.isNull("running") -> obj.optBoolean("running")
+                obj.has("isRunning") && !obj.isNull("isRunning") -> obj.optBoolean("isRunning")
+                else -> null
+            }
+
+            val topProductsArr = obj.optJSONArray("topProducts")
+                ?: obj.optJSONArray("top_products")
+                ?: obj.optJSONArray("bestSellers")
+            val topProducts = buildList {
+                if (topProductsArr != null) {
+                    for (i in 0 until topProductsArr.length()) {
+                        val p = topProductsArr.optJSONObject(i) ?: continue
+                        val title = firstNonBlank(p, "title", "name", "productTitle", "product")
+                        if (title.isBlank()) continue
+                        val count = firstLong(p, "count", "quantity", "qty", "sales", "orders") ?: 0L
+                        add(ServerTopProductDto(title = title, count = count))
+                    }
+                }
+            }
+
+            val knownKeys = setOf(
+                "totalOrders", "total_orders", "ordersCount", "orders_count", "orders",
+                "paidOrders", "paid_orders", "completedOrders", "completed_orders", "paidCount",
+                "pendingOrders", "pending_orders", "openOrders", "pendingCount",
+                "totalRevenueToman", "totalRevenue", "total_revenue", "revenue", "totalSales", "total_sales", "sales",
+                "totalMessages", "total_messages", "messagesCount", "messages_count", "messages",
+                "totalCustomers", "total_customers", "customersCount", "usersCount", "chatsCount", "users",
+                "totalKnowledge", "knowledgeCount", "knowledge_count", "knowledge",
+                "totalProducts", "productsCount", "products_count", "products",
+                "botRunning", "running", "isRunning", "topProducts", "top_products", "bestSellers",
+                "ok", "status"
+            )
+            val extras = linkedMapOf<String, String>()
+            val iter = obj.keys()
+            while (iter.hasNext()) {
+                val key = iter.next()
+                if (key in knownKeys) continue
+                val value = obj.opt(key)
+                if (value is Number || value is String || value is Boolean) {
+                    val strVal = value.toString().trim()
+                    if (strVal.isNotEmpty() && strVal.length <= 64) {
+                        extras[key] = SecretMasker.sanitizeForLog(strVal)
+                    }
+                }
+            }
+
+            return ServerStatsDto(
+                totalOrders = totalOrders,
+                paidOrders = paidOrders,
+                pendingOrders = pendingOrders,
+                totalRevenueToman = totalRevenue,
+                totalMessages = totalMessages,
+                totalCustomers = totalCustomers,
+                totalKnowledge = totalKnowledge,
+                totalProducts = totalProducts,
+                botRunning = botRunning,
+                topProducts = topProducts,
+                extraMetrics = extras,
+                fetchedAtEpochMs = System.currentTimeMillis()
+            )
+        }
+
+        private fun firstNonBlank(obj: JSONObject, vararg keys: String): String {
+            for (k in keys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    val v = obj.optString(k, "").trim()
+                    if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) return v
+                }
+            }
+            return ""
+        }
+
+        private fun firstLong(obj: JSONObject, vararg keys: String): Long? {
+            for (k in keys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    val raw = obj.opt(k)
+                    when (raw) {
+                        is Number -> return raw.toLong()
+                        is String -> {
+                            val parsed = SecretMasker.toAsciiDigits(raw).filter { it.isDigit() || it == '-' }.toLongOrNull()
+                            if (parsed != null) return parsed
+                        }
+                    }
+                }
+            }
+            return null
+        }
+    }
+}

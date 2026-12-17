@@ -11,11 +11,11 @@ object SecretMasker {
     private val GEMINI_KEY_PATTERN = Regex("\\bAIza[0-9A-Za-z_\\-]{20,}\\b")
     private val OPENAI_STYLE_KEY_PATTERN = Regex("\\bsk-[A-Za-z0-9_\\-]{10,}\\b")
     private val IRANIAN_KEY_PATTERN = Regex("\\baa-[A-Za-z0-9_\\-]{10,}\\b")
-    private val BEARER_HEADER_PATTERN = Regex("Bearer\\s+[A-Za-z0-9_\\-.]{8,}", RegexOption.IGNORE_CASE)
+    private val BEARER_HEADER_PATTERN = Regex("Bearer\\s+[^\\s\"'`,;]+", RegexOption.IGNORE_CASE)
     private val X_API_KEY_HEADER_PATTERN = Regex("x-api-key\\s*[:=]\\s*[A-Za-z0-9_\\-.]{8,}", RegexOption.IGNORE_CASE)
     private val BANK_CARD_16_REGEX = Regex("(?<!\\d)\\d{4}[\\s\\-]?\\d{4}[\\s\\-]?\\d{4}[\\s\\-]?\\d{4}(?!\\d)")
     private val BEARER_OR_KEY_QUERY = Regex("(key|token|secret|merchant_id)=([^&\\s]+)", RegexOption.IGNORE_CASE)
-    private val JSON_SECRET_FIELD = Regex("\"(provider_token|bot_token|api_key|token|secret|card_number|merchant_id|idpay_key)\"\\s*:\\s*\"[^\"]+\"", RegexOption.IGNORE_CASE)
+    private val JSON_SECRET_FIELD = Regex("\"(provider_token|bot_token|api_key|token|secret|card_number|merchant_id|idpay_key|admin_key|server_admin_key|adminKey|authorization)\"\\s*:\\s*\"[^\"]+\"", RegexOption.IGNORE_CASE)
 
     fun maskToken(raw: String): String {
         val clean = raw.trim()

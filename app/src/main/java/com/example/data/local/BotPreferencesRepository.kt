@@ -110,6 +110,7 @@ class BotPreferencesRepository(
         val CHANNEL_POST_BUTTONS_JSON = stringPreferencesKey("channel_post_buttons_json")
         val AUTO_PUBLISH_CHANNEL_PRODUCTS = booleanPreferencesKey("auto_publish_channel_products")
         val PUBLISH_TARGET_CHANNEL = stringPreferencesKey("publish_target_channel")
+        val BOT_SERVER_URL = stringPreferencesKey("bot_server_url")
     }
 
     init {
@@ -306,7 +307,9 @@ class BotPreferencesRepository(
             broadcastRateLimitMs = prefs[Keys.BROADCAST_RATE_LIMIT_MS] ?: DEFAULT_BROADCAST_RATE_LIMIT_MS,
             channelPostButtonsJson = prefs[Keys.CHANNEL_POST_BUTTONS_JSON].orEmpty(),
             autoPublishChannelProductsEnabled = prefs[Keys.AUTO_PUBLISH_CHANNEL_PRODUCTS] ?: false,
-            publishTargetChannel = prefs[Keys.PUBLISH_TARGET_CHANNEL].orEmpty()
+            publishTargetChannel = prefs[Keys.PUBLISH_TARGET_CHANNEL].orEmpty(),
+            botServerUrl = prefs[Keys.BOT_SERVER_URL].orEmpty(),
+            serverAdminKey = secrets.serverAdminKey
         )
     }
 
@@ -334,7 +337,8 @@ class BotPreferencesRepository(
                 idpayApiKey = resolveSecret(settings.idpayApiKey, existing.idpayApiKey, SecretStore.KEY_IDPAY_KEY),
                 websiteApiKey = resolveSecret(settings.websiteApiKey, existing.websiteApiKey, SecretStore.KEY_WEBSITE_API_KEY),
                 websiteApiSecret = resolveSecret(settings.websiteApiSecret, existing.websiteApiSecret, SecretStore.KEY_WEBSITE_API_SECRET),
-                gapGptApiKey = resolveSecret(settings.gapGptApiKey, existing.gapGptApiKey, SecretStore.KEY_GAPGPT_KEY)
+                gapGptApiKey = resolveSecret(settings.gapGptApiKey, existing.gapGptApiKey, SecretStore.KEY_GAPGPT_KEY),
+                serverAdminKey = resolveSecret(settings.serverAdminKey, existing.serverAdminKey, SecretStore.KEY_SERVER_ADMIN_KEY)
             )
         )
         // Non-sensitive preferences go to DataStore
@@ -413,6 +417,7 @@ class BotPreferencesRepository(
             prefs[Keys.CHANNEL_POST_BUTTONS_JSON] = settings.channelPostButtonsJson.trim()
             prefs[Keys.AUTO_PUBLISH_CHANNEL_PRODUCTS] = settings.autoPublishChannelProductsEnabled
             prefs[Keys.PUBLISH_TARGET_CHANNEL] = settings.publishTargetChannel.trim()
+            prefs[Keys.BOT_SERVER_URL] = settings.botServerUrl.trim().trimEnd('/')
         }
     }
 

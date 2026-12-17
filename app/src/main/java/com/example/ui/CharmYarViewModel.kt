@@ -24,6 +24,7 @@ import com.example.data.local.FolderedKnowledgeEntry
 import com.example.data.local.GroupAdminEntry
 import com.example.data.local.GroupBotConfig
 import com.example.data.local.GroupBotMode
+import com.example.data.local.KnowledgeItemSyncRecord
 import com.example.data.local.OrderRecord
 import com.example.data.local.PendingGroupLearning
 import com.example.data.local.ScheduledChannelPost
@@ -62,6 +63,8 @@ import com.example.data.model.formatToman
 import com.example.data.remote.BaleBotService
 import com.example.data.remote.ChannelPostButtonSpec
 import com.example.data.remote.ChannelPostTemplateConfig
+import com.example.data.remote.ServerOrderDto
+import com.example.data.remote.ServerStatsDto
 import com.example.data.repository.OfflineFirstShopRepository
 import com.example.data.repository.ShopDataSource
 import com.example.di.AppContainer
@@ -91,6 +94,8 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,6 +106,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -151,6 +157,22 @@ sealed interface StudioImageState {
     data object Generating : StudioImageState
     data class Ready(val bitmap: Bitmap, val generatedByAi: Boolean = true) : StudioImageState
     data class Error(val message: String) : StudioImageState
+}
+
+sealed interface ServerStatsUiState {
+    data object Idle : ServerStatsUiState
+    data object Loading : ServerStatsUiState
+    data object NotConfigured : ServerStatsUiState
+    data class Ready(val stats: ServerStatsDto) : ServerStatsUiState
+    data class Error(val message: String) : ServerStatsUiState
+}
+
+sealed interface ServerOrdersUiState {
+    data object Idle : ServerOrdersUiState
+    data object Loading : ServerOrdersUiState
+    data object NotConfigured : ServerOrdersUiState
+    data class Ready(val orders: List<ServerOrderDto>) : ServerOrdersUiState
+    data class Error(val message: String) : ServerOrdersUiState
 }
 
 class CharmYarViewModel(
@@ -277,6 +299,24 @@ class CharmYarViewModel(
 
     private val _knowledgeLastStatus = MutableStateFlow("")
     val knowledgeLastStatus: StateFlow<String> = _knowledgeLastStatus.asStateFlow()
+
+    val knowledgeSyncStatuses: StateFlow<Map<String, KnowledgeItemSyncRecord>> =
+        appContainer.knowledgeServerSyncCoordinator.statuses
+
+    val pendingKnowledgeSyncCount: StateFlow<Int> =
+        appContainer.knowledgeServerSyncCoordinator.pendingOps
+            .map { it.size }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = 0
+            )
+
+    private val _serverStatsState = MutableStateFlow<ServerStatsUiState>(ServerStatsUiState.Idle)
+    val serverStatsState: StateFlow<ServerStatsUiState> = _serverStatsState.asStateFlow()
+
+    private val _serverOrdersState = MutableStateFlow<ServerOrdersUiState>(ServerOrdersUiState.Idle)
+    val serverOrdersState: StateFlow<ServerOrdersUiState> = _serverOrdersState.asStateFlow()
 
     val channelStatuses: StateFlow<List<ChannelMonitorStatus>> =
         appContainer.pendingChannelProductStore.channelStatuses
@@ -471,6 +511,34 @@ class CharmYarViewModel(
             appContainer.customerOrderStore.securityNoticeEvents.collect { notice ->
                 showNotice(notice)
             }
+        }
+        viewModelScope.launch {
+            appContainer.connectivityMonitor.isOnline
+                .collectLatest { online ->
+                    if (online) {
+                        val flushed = runCatching {
+                            appContainer.knowledgeServerSyncCoordinator.flushPendingQueue()
+                        }.getOrNull()
+                        if (flushed != null && flushed.sentCount > 0) {
+                            _knowledgeLastStatus.value = flushed.summaryFa
+                            showNotice("اتصال برقرار شد: ${flushed.sentCount} مورد آموزش به سرور ارسال شد.")
+                        }
+                    }
+                }
+        }
+        viewModelScope.launch {
+            preferencesRepository.settingsFlow
+                .map { it.isServerConfigured to it.botServerUrl }
+                .distinctUntilChanged()
+                .collectLatest { (configured, _) ->
+                    if (configured) {
+                        runCatching { appContainer.knowledgeServerSyncCoordinator.flushPendingQueue() }
+                        refreshServerStatsAndOrders(silent = true)
+                    } else {
+                        _serverStatsState.value = ServerStatsUiState.NotConfigured
+                        _serverOrdersState.value = ServerOrdersUiState.NotConfigured
+                    }
+                }
         }
     }
 
@@ -1398,8 +1466,16 @@ class CharmYarViewModel(
     // --- AI Training Knowledge Base CRUD (Room table: ai_knowledge) ---
     fun saveAiTrainingItem(item: AiTrainingItem) {
         viewModelScope.launch {
-            offlineShopRepository.saveAiKnowledge(item)
-                .onSuccess { showNotice("دانش جدید در دیتابیس محلی هوش مصنوعی ذخیره شد.") }
+            val effectiveItem = if (item.id.isBlank()) {
+                item.copy(id = "train_${UUID.randomUUID().toString().take(8)}")
+            } else {
+                item
+            }
+            offlineShopRepository.saveAiKnowledge(effectiveItem)
+                .onSuccess {
+                    appContainer.knowledgeServerSyncCoordinator.syncLegacyItemUpsert(effectiveItem)
+                    showNotice("دانش جدید در دیتابیس محلی و صف همگام‌سازی سرور ثبت شد.")
+                }
                 .onFailure { showNotice("خطا در ذخیره دانش AI: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -1407,13 +1483,24 @@ class CharmYarViewModel(
     fun toggleAiTrainingItem(itemId: String, enabled: Boolean) {
         viewModelScope.launch {
             offlineShopRepository.toggleAiKnowledge(itemId, enabled)
+                .onSuccess {
+                    val existing = aiTrainingItems.value.firstOrNull { it.id == itemId }
+                    if (existing != null) {
+                        appContainer.knowledgeServerSyncCoordinator.syncLegacyItemUpsert(
+                            existing.copy(enabled = enabled)
+                        )
+                    }
+                }
         }
     }
 
     fun deleteAiTrainingItem(itemId: String) {
         viewModelScope.launch {
             offlineShopRepository.deleteAiKnowledge(itemId)
-                .onSuccess { showNotice("مورد آموزشی حذف شد.") }
+                .onSuccess {
+                    appContainer.knowledgeServerSyncCoordinator.syncItemDelete(itemId)
+                    showNotice("مورد آموزشی حذف شد.")
+                }
                 .onFailure { showNotice("خطا در حذف مورد آموزشی: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -1705,6 +1792,13 @@ class CharmYarViewModel(
                 settings.copy(botToken = "")
             }
             preferencesRepository.saveSettings(sanitizedSettings, explicitlyClearedSecrets)
+            val savedSettings = preferencesRepository.settingsFlow.firstOrNull() ?: sanitizedSettings
+            if (savedSettings.isServerConfigured) {
+                viewModelScope.launch {
+                    runCatching { appContainer.knowledgeServerSyncCoordinator.flushPendingQueue() }
+                    refreshServerStatsAndOrders(silent = true)
+                }
+            }
             if (verifyWithBale && sanitizedSettings.botToken.isNotBlank()) {
                 _isBusyAction.value = true
                 baleService.getMe(sanitizedSettings.botToken)
@@ -1723,7 +1817,84 @@ class CharmYarViewModel(
                     }
                 _isBusyAction.value = false
             } else {
-                showNotice("تنظیمات ربات، مدل هوش مصنوعی و درگاه‌ها ذخیره شد.")
+                showNotice("تنظیمات ربات، سرور، مدل هوش مصنوعی و درگاه‌ها ذخیره شد.")
+            }
+        }
+    }
+
+    // --- External Bale Bot Server Integration ---
+    fun testBotServerConnection(
+        baseUrl: String,
+        adminKey: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = appContainer.botServerApiClient.testHealth(baseUrl, adminKey)
+            res.onSuccess { health ->
+                onResult(health.ok, health.detailFa)
+            }.onFailure { err ->
+                onResult(false, SecretMasker.safeMessage(err, "خطا در تست اتصال به سرور."))
+            }
+        }
+    }
+
+    fun refreshServerStatsAndOrders(silent: Boolean = false) {
+        viewModelScope.launch {
+            val settings = preferencesRepository.settingsFlow.firstOrNull() ?: botSettings.value
+            if (!settings.isServerConfigured) {
+                _serverStatsState.value = ServerStatsUiState.NotConfigured
+                _serverOrdersState.value = ServerOrdersUiState.NotConfigured
+                if (!silent) {
+                    showNotice("برای دریافت آمار و سفارش‌ها از سرور، ابتدا آدرس HTTPS و کلید مدیر را در تنظیمات «اتصال به سرور» وارد کنید.")
+                }
+                return@launch
+            }
+            _serverStatsState.value = ServerStatsUiState.Loading
+            _serverOrdersState.value = ServerOrdersUiState.Loading
+
+            val (statsRes, ordersRes) = coroutineScope {
+                val statsDef = async {
+                    appContainer.botServerApiClient.fetchStats(settings.botServerUrl, settings.serverAdminKey)
+                }
+                val ordersDef = async {
+                    appContainer.botServerApiClient.fetchOrders(settings.botServerUrl, settings.serverAdminKey)
+                }
+                statsDef.await() to ordersDef.await()
+            }
+
+            statsRes.onSuccess { stats ->
+                _serverStatsState.value = ServerStatsUiState.Ready(stats)
+            }.onFailure { err ->
+                val msg = SecretMasker.safeMessage(err, "خطا در دریافت آمار سرور.")
+                _serverStatsState.value = ServerStatsUiState.Error(msg)
+                if (!silent) showNotice(msg)
+            }
+
+            ordersRes.onSuccess { orders ->
+                _serverOrdersState.value = ServerOrdersUiState.Ready(orders)
+            }.onFailure { err ->
+                val msg = SecretMasker.safeMessage(err, "خطا در دریافت سفارش‌های سرور.")
+                _serverOrdersState.value = ServerOrdersUiState.Error(msg)
+                if (!silent && statsRes.isSuccess) showNotice(msg)
+            }
+        }
+    }
+
+    fun syncAllKnowledgeToServer() {
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            try {
+                val result = appContainer.knowledgeServerSyncCoordinator.syncAllExisting()
+                _knowledgeLastStatus.value = result.summaryFa
+                showNotice(result.summaryFa)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = SecretMasker.safeMessage(e, "خطا در همگام‌سازی آموزش‌ها با سرور.")
+                _knowledgeLastStatus.value = msg
+                showNotice(msg)
+            } finally {
+                _isBusyAction.value = false
             }
         }
     }
@@ -2558,6 +2729,10 @@ class CharmYarViewModel(
                     preferredFolderId = preferredFolderId,
                     aiConfig = AiRequestConfig.fromSettings(botSettings.value)
                 )
+                appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(
+                    item = outcome.item,
+                    folderSlug = outcome.folder.slug
+                )
                 _knowledgeLastStatus.value = outcome.summaryFa
                 showNotice(outcome.summaryFa)
             } catch (e: CancellationException) {
@@ -2603,6 +2778,10 @@ class CharmYarViewModel(
                     preferredFolderId = preferredFolderId,
                     aiConfig = AiRequestConfig.fromSettings(botSettings.value)
                 )
+                appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(
+                    item = outcome.item,
+                    folderSlug = outcome.folder.slug
+                )
                 val fullSummary = "🎙️ متن استخراج‌شده: «${transcript.take(60)}»\n${outcome.summaryFa}"
                 _knowledgeLastStatus.value = fullSummary
                 showNotice(outcome.summaryFa)
@@ -2645,7 +2824,8 @@ class CharmYarViewModel(
                 appContainer.knowledgeBaseStore.editItem(id, title, content, folderId, keywords)
             }.onSuccess { updated ->
                 if (updated != null) {
-                    val msg = "آیتم «${updated.title}» با نسخه v${updated.version} ذخیره شد."
+                    appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(updated)
+                    val msg = "آیتم «${updated.title}» با نسخه v${updated.version} ذخیره و همگام‌سازی شد."
                     _knowledgeLastStatus.value = msg
                     showNotice(msg)
                 }
@@ -2660,7 +2840,10 @@ class CharmYarViewModel(
             runCatching {
                 appContainer.knowledgeBaseStore.moveItem(id, targetFolderId)
             }.onSuccess {
-                showNotice("آیتم دانش به پوشه جدید منتقل شد.")
+                appContainer.knowledgeBaseStore.getItemById(id)?.let { moved ->
+                    appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(moved)
+                }
+                showNotice("آیتم دانش به پوشه جدید منتقل و به سرور ارسال شد.")
             }.onFailure { err ->
                 showNotice("خطا در جابه‌جایی: ${SecretMasker.safeMessage(err)}")
             }
@@ -2671,6 +2854,10 @@ class CharmYarViewModel(
         viewModelScope.launch {
             runCatching {
                 appContainer.knowledgeBaseStore.toggleItem(id, enabled)
+            }.onSuccess {
+                appContainer.knowledgeBaseStore.getItemById(id)?.let { toggled ->
+                    appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(toggled)
+                }
             }
         }
     }
@@ -2680,7 +2867,8 @@ class CharmYarViewModel(
             runCatching {
                 appContainer.knowledgeBaseStore.deleteItem(id)
             }.onSuccess {
-                showNotice("آیتم از پایگاه دانش حذف شد.")
+                appContainer.knowledgeServerSyncCoordinator.syncItemDelete(id)
+                showNotice("آیتم از پایگاه دانش حذف و به سرور اعلام شد.")
             }
         }
     }

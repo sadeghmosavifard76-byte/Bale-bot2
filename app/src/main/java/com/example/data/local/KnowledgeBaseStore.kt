@@ -52,6 +52,8 @@ class KnowledgeBaseStore(
 
     suspend fun getAllItemsOnce(): List<KnowledgeItemEntity> = itemDao.getAllOnce()
 
+    suspend fun getItemById(id: String): KnowledgeItemEntity? = itemDao.getById(id)
+
     suspend fun getEnabledEntriesOnce(): List<FolderedKnowledgeEntry> {
         val folders = getAllFoldersOnce().associateBy { it.id }
         return itemDao.getEnabledOnce().map { item ->

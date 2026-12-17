@@ -29,7 +29,8 @@ data class SecretCredentials(
     val idpayApiKey: String = "",
     val websiteApiKey: String = "",
     val websiteApiSecret: String = "",
-    val gapGptApiKey: String = ""
+    val gapGptApiKey: String = "",
+    val serverAdminKey: String = ""
 )
 
 /**
@@ -58,7 +59,8 @@ class SecretStore(context: Context) {
             idpayApiKey = readDecrypted(KEY_IDPAY_KEY),
             websiteApiKey = readDecrypted(KEY_WEBSITE_API_KEY),
             websiteApiSecret = readDecrypted(KEY_WEBSITE_API_SECRET),
-            gapGptApiKey = readDecrypted(KEY_GAPGPT_KEY)
+            gapGptApiKey = readDecrypted(KEY_GAPGPT_KEY),
+            serverAdminKey = readDecrypted(KEY_SERVER_ADMIN_KEY)
         )
     }
 
@@ -78,7 +80,8 @@ class SecretStore(context: Context) {
             idpayApiKey = credentials.idpayApiKey.trim().replace(Regex("\\s+"), ""),
             websiteApiKey = credentials.websiteApiKey.trim().replace(Regex("\\s+"), ""),
             websiteApiSecret = credentials.websiteApiSecret.trim().replace(Regex("\\s+"), ""),
-            gapGptApiKey = credentials.gapGptApiKey.trim().replace(Regex("\\s+"), "")
+            gapGptApiKey = credentials.gapGptApiKey.trim().replace(Regex("\\s+"), ""),
+            serverAdminKey = credentials.serverAdminKey.trim().replace(Regex("[\\r\\n]+"), "")
         )
         prefs.edit()
             .putString(KEY_BOT_TOKEN, encryptValue(clean.botToken))
@@ -91,6 +94,7 @@ class SecretStore(context: Context) {
             .putString(KEY_WEBSITE_API_KEY, encryptValue(clean.websiteApiKey))
             .putString(KEY_WEBSITE_API_SECRET, encryptValue(clean.websiteApiSecret))
             .putString(KEY_GAPGPT_KEY, encryptValue(clean.gapGptApiKey))
+            .putString(KEY_SERVER_ADMIN_KEY, encryptValue(clean.serverAdminKey))
             .apply()
         _credentials.value = clean
     }
@@ -204,6 +208,7 @@ class SecretStore(context: Context) {
         const val KEY_WEBSITE_API_KEY = "sec_website_api_key"
         const val KEY_WEBSITE_API_SECRET = "sec_website_api_secret"
         const val KEY_GAPGPT_KEY = "sec_gapgpt_api_key"
+        const val KEY_SERVER_ADMIN_KEY = "sec_server_admin_key"
 
         private val robolectricEphemeralKey: SecretKey by lazy {
             val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }

@@ -8,18 +8,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,12 +53,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.crm.JalaliCalendarUtil
 import com.example.data.local.FolderedKnowledgeEntry
+import com.example.data.local.KnowledgeItemSyncRecord
+import com.example.data.local.KnowledgeSyncStatus
 import com.example.data.local.database.entities.KnowledgeFolderEntity
+import com.example.ui.theme.atelierColors
 
 /**
  * Stage 9 UI: «آموزش ربات — پایگاه دانش پوشه‌بندی‌شده»
  * Supports text & voice-to-text manager training, AI folder auto-classification, custom folder creation,
- * version & Jalali date badges, plus view/edit/move/toggle/delete for every knowledge item.
+ * version & Jalali date badges, plus view/edit/move/toggle/delete and Bale bot server sync.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,7 +79,10 @@ fun FolderedKnowledgeSection(
     onEditItem: (String, String, String, String, String) -> Unit,
     onMoveItem: (String, String) -> Unit,
     onToggleItem: (String, Boolean) -> Unit,
-    onDeleteItem: (String) -> Unit
+    onDeleteItem: (String) -> Unit,
+    syncStatuses: Map<String, KnowledgeItemSyncRecord> = emptyMap(),
+    pendingSyncCount: Int = 0,
+    onSyncAllToServer: () -> Unit = {}
 ) {
     var selectedFilterFolderId by remember { mutableStateOf<String?>(null) }
     var targetFolderForNew by remember { mutableStateOf<String?>(null) }
@@ -102,23 +113,42 @@ fun FolderedKnowledgeSection(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "آموزش ربات (پایگاه دانش پوشه‌بندی‌شده)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
-                    TextButton(
-                        onClick = { showNewFolderDialog = true },
-                        modifier = Modifier.testTag("kb_create_folder_btn")
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("پوشه جدید")
+                        FilledTonalButton(
+                            onClick = onSyncAllToServer,
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("kb_sync_all_btn")
+                        ) {
+                            Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (pendingSyncCount > 0) "ارسال همه ($pendingSyncCount در انتظار)"
+                                else "ارسال همه"
+                            )
+                        }
+                        TextButton(
+                            onClick = { showNewFolderDialog = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("kb_create_folder_btn")
+                        ) {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("پوشه جدید")
+                        }
                     }
                 }
 
@@ -252,6 +282,7 @@ fun FolderedKnowledgeSection(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val syncRecord = syncStatuses[item.id]
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -263,21 +294,40 @@ fun FolderedKnowledgeSection(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Text(
-                                    text = "پوشه: ${entry.folderName} • نسخه v${item.version} • $jalali",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "پوشه: ${entry.folderName} • نسخه v${item.version} • $jalali",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    KnowledgeSyncStatusPill(
+                                        record = syncRecord,
+                                        testTag = "kb_sync_status_${item.id}"
+                                    )
+                                }
                             }
                             Switch(
                                 checked = item.enabled,
                                 onCheckedChange = { onToggleItem(item.id, it) }
+                            )
+                        }
+                        if (syncRecord?.status == KnowledgeSyncStatus.ERROR && syncRecord.lastErrorFa.isNotBlank()) {
+                            Text(
+                                text = syncRecord.lastErrorFa,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
                         Text(
@@ -410,5 +460,56 @@ fun FolderedKnowledgeSection(
                 TextButton(onClick = { movingEntry = null }) { Text("بستن") }
             }
         )
+    }
+}
+
+@Composable
+fun KnowledgeSyncStatusPill(
+    record: KnowledgeItemSyncRecord?,
+    testTag: String = ""
+) {
+    val status = record?.status ?: KnowledgeSyncStatus.PENDING
+    val atelier = MaterialTheme.atelierColors
+    val (bgColor, fgColor, icon) = when (status) {
+        KnowledgeSyncStatus.SENT -> Triple(
+            atelier.success.copy(alpha = 0.14f),
+            atelier.success,
+            Icons.Default.CloudDone
+        )
+        KnowledgeSyncStatus.PENDING -> Triple(
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+            MaterialTheme.colorScheme.onTertiaryContainer,
+            Icons.Default.Schedule
+        )
+        KnowledgeSyncStatus.ERROR -> Triple(
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.error,
+            Icons.Default.ErrorOutline
+        )
+    }
+
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(99.dp),
+        modifier = if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = status.faLabel,
+                tint = fgColor,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = status.faLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = fgColor,
+                fontWeight = FontWeight.Bold
+            )
+        }
     }
 }

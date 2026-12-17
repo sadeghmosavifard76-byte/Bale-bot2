@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -83,6 +84,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.local.KnowledgeItemSyncRecord
+import com.example.data.local.KnowledgeSyncStatus
 import com.example.data.model.AiTrainingItem
 import com.example.data.model.BotContact
 import com.example.data.model.CrmCustomerThread
@@ -91,6 +94,7 @@ import com.example.data.model.formatToman
 import com.example.ui.AiChatMessage
 import com.example.ui.AiStreamState
 import com.example.ui.components.AtelierBannerHeader
+import com.example.ui.components.KnowledgeSyncStatusPill
 import com.example.ui.components.leatherStitchBorder
 
 private val CUSTOMER_AND_PRICE_PROMPTS = listOf(
@@ -125,7 +129,9 @@ fun AiConsultantScreen(
     onToggleTrainingItem: (String, Boolean) -> Unit,
     onDeleteTrainingItem: (String) -> Unit,
     onClearChat: () -> Unit,
-    playingAudioKey: String? = null
+    playingAudioKey: String? = null,
+    knowledgeSyncStatuses: Map<String, KnowledgeItemSyncRecord> = emptyMap(),
+    onSyncAllToServer: () -> Unit = {}
 ) {
     var selectedSubTab by remember { mutableIntStateOf(0) }
 
@@ -160,9 +166,11 @@ fun AiConsultantScreen(
         when (selectedSubTab) {
             2 -> AiTrainingKnowledgeTab(
                 items = trainingItems,
+                syncStatuses = knowledgeSyncStatuses,
                 onSave = onSaveTrainingItem,
                 onToggle = onToggleTrainingItem,
-                onDelete = onDeleteTrainingItem
+                onDelete = onDeleteTrainingItem,
+                onSyncAllToServer = onSyncAllToServer
             )
             else -> AiChatWorkspaceTab(
                 sellerMode = selectedSubTab == 1,
@@ -780,9 +788,11 @@ private fun AiChatBubble(
 @Composable
 private fun AiTrainingKnowledgeTab(
     items: List<AiTrainingItem>,
+    syncStatuses: Map<String, KnowledgeItemSyncRecord>,
     onSave: (AiTrainingItem) -> Unit,
     onToggle: (String, Boolean) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onSyncAllToServer: () -> Unit
 ) {
     var title by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("قیمت‌گذاری") }
@@ -799,9 +809,24 @@ private fun AiTrainingKnowledgeTab(
             AtelierBannerHeader(
                 badge = "پایگاه دانش اختصاصی فروشگاه",
                 title = "آموزش هوش مصنوعی چرم‌یار",
-                subtitle = "هر قانون، حدود قیمت، شرایط ارسال یا نکته فروش که اینجا ثبت کنید، AI در تمام پاسخ‌های خودکار بله دقیقاً از آن پیروی می‌کند.",
+                subtitle = "هر قانون، حدود قیمت، شرایط ارسال یا نکته فروش که اینجا ثبت کنید، علاوه بر پاسخ‌های محلی، به سرور ربات نیز ارسال می‌شود.",
                 icon = Icons.Default.School
             )
+        }
+
+        item {
+            FilledTonalButton(
+                onClick = onSyncAllToServer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("ai_training_sync_all_btn"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("ارسال همه آموزش‌ها به سرور")
+            }
         }
 
         item {
@@ -870,6 +895,7 @@ private fun AiTrainingKnowledgeTab(
         }
 
         items(items, key = { it.id }) { item ->
+            val syncRecord = syncStatuses[item.id]
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -881,9 +907,21 @@ private fun AiTrainingKnowledgeTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text(item.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(item.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                KnowledgeSyncStatusPill(
+                                    record = syncRecord,
+                                    testTag = "ai_training_sync_status_${item.id}"
+                                )
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Switch(
@@ -894,6 +932,13 @@ private fun AiTrainingKnowledgeTab(
                                 Icon(Icons.Default.Delete, contentDescription = "حذف مورد آموزشی", tint = MaterialTheme.colorScheme.error)
                             }
                         }
+                    }
+                    if (syncRecord?.status == KnowledgeSyncStatus.ERROR && syncRecord.lastErrorFa.isNotBlank()) {
+                        Text(
+                            text = syncRecord.lastErrorFa,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
                     Text(
                         text = item.content,

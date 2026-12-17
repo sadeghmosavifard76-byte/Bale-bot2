@@ -6,12 +6,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Download
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,6 +70,8 @@ import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
 import com.example.data.model.PaymentStatus
 import com.example.data.model.formatToman
+import com.example.data.remote.ServerStatsDto
+import com.example.ui.ServerStatsUiState
 import com.example.ui.components.AtelierSectionHeader
 import com.example.ui.components.KpiCard
 import com.example.ui.components.leatherStitchBorder
@@ -98,7 +105,9 @@ fun DashboardScreen(
     onOpenHtmlExport: () -> Unit,
     onSeedTemplates: () -> Unit,
     onNavigateToRoute: (AppRoute) -> Unit,
-    onSignOut: (() -> Unit)? = null
+    onSignOut: (() -> Unit)? = null,
+    serverStatsState: ServerStatsUiState = ServerStatsUiState.Idle,
+    onRefreshServerStats: () -> Unit = {}
 ) {
     val atelier = MaterialTheme.atelierColors
     val totalAutoReplyHits = autoReplies.sumOf { it.triggerCount }
@@ -315,6 +324,16 @@ fun DashboardScreen(
                     )
                 }
             }
+        }
+
+        // External Bale Bot Server Stats Card (`GET /api/stats`)
+        item {
+            ServerStatsDashboardCard(
+                settings = settings,
+                state = serverStatsState,
+                onRefresh = onRefreshServerStats,
+                onOpenSettings = onOpenSettings
+            )
         }
 
         // Bazoyar Live Bot Control Card (Manual Fetch + 24h Background Toggle)
@@ -899,6 +918,262 @@ private fun BotModulesStatusCard(
                 }
                 if (idx < modules.lastIndex) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ServerStatsDashboardCard(
+    settings: BotSettings,
+    state: ServerStatsUiState,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val atelier = MaterialTheme.atelierColors
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .leatherStitchBorder(cornerRadius = 18.dp)
+            .testTag("dashboard_server_stats_card"),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudQueue,
+                            contentDescription = "آمار سرور ربات بله",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "آمار سرور ربات بله",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (settings.isServerConfigured) settings.botServerUrl else "سرور هنوز تنظیم نشده است",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onRefresh,
+                    enabled = state !is ServerStatsUiState.Loading,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dashboard_refresh_server_stats_btn")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "تازه‌سازی آمار سرور", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("تازه‌سازی")
+                }
+            }
+
+            when (state) {
+                ServerStatsUiState.NotConfigured, ServerStatsUiState.Idle -> {
+                    if (!settings.isServerConfigured) {
+                        Text(
+                            text = "برای مشاهده آمار زنده سفارش‌ها و پیام‌های سرور ربات بله، آدرس HTTPS و کلید مدیر را در بخش «اتصال به سرور» وارد کنید.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = onOpenSettings,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_open_server_settings_btn")
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("تنظیم اتصال به سرور")
+                        }
+                    } else {
+                        Text(
+                            text = "برای دریافت آخرین آمار سرور روی «تازه‌سازی» بزنید.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                ServerStatsUiState.Loading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "در حال دریافت آمار از سرور…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                is ServerStatsUiState.Error -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                is ServerStatsUiState.Ready -> {
+                    val s: ServerStatsDto = state.stats
+                    val metrics = buildList {
+                        s.totalOrders?.let { add("کل سفارش‌ها" to "$it") }
+                        s.paidOrders?.let { add("پرداخت‌شده" to "$it") }
+                        s.pendingOrders?.let { add("در انتظار" to "$it") }
+                        s.totalRevenueToman?.let { add("درآمد کل" to formatToman(it)) }
+                        s.totalMessages?.let { add("کل پیام‌ها" to "$it") }
+                        s.totalCustomers?.let { add("مشتریان سرور" to "$it") }
+                        s.totalKnowledge?.let { add("موارد دانش" to "$it") }
+                        s.totalProducts?.let { add("محصولات سرور" to "$it") }
+                    }
+
+                    if (s.botRunning != null) {
+                        Surface(
+                            color = if (s.botRunning) atelier.success.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(99.dp)
+                        ) {
+                            Text(
+                                text = if (s.botRunning) "وضعیت ربات سرور: فعال" else "وضعیت ربات سرور: متوقف",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (s.botRunning) atelier.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (metrics.isNotEmpty()) {
+                        metrics.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { (label, value) ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = value,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    if (s.topProducts.isNotEmpty()) {
+                        Text(
+                            text = "محصولات پرفروش سرور:",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            s.topProducts.take(5).forEach { p ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(99.dp)
+                                ) {
+                                    Text(
+                                        text = "${p.title} (${p.count})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (metrics.isEmpty() && s.extraMetrics.isEmpty() && s.topProducts.isEmpty()) {
+                        Text(
+                            text = "پاسخ آمار از سرور دریافت شد (هنوز عددی ثبت نشده است).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (metrics.isEmpty() && s.extraMetrics.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            s.extraMetrics.entries.take(8).forEach { (k, v) ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = "$k: $v",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

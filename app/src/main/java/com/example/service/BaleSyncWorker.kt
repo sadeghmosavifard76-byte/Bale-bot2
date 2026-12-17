@@ -48,6 +48,7 @@ class BaleSyncWorker(
 
         // Flush any queued offline outbound messages through OutboundGuard first
         val flushRes = runCatching { container.flushOfflineOutboundQueue(settings) }.getOrNull()
+        runCatching { container.knowledgeServerSyncCoordinator.flushPendingQueue() }
 
         val syncRes = container.syncBaleUpdates(
             autoRespondMatches = true,

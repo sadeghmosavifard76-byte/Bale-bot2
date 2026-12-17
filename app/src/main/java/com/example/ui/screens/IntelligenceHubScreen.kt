@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import android.graphics.Bitmap
 import com.example.data.local.FolderedKnowledgeEntry
+import com.example.data.local.KnowledgeItemSyncRecord
 import com.example.data.local.database.entities.KnowledgeFolderEntity
 import com.example.data.model.AiTrainingItem
 import com.example.data.model.AutoReplyRule
@@ -141,7 +142,10 @@ fun IntelligenceHubScreen(
     onEditKnowledgeItem: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onMoveKnowledgeItem: (String, String) -> Unit = { _, _ -> },
     onToggleKnowledgeItem: (String, Boolean) -> Unit = { _, _ -> },
-    onDeleteKnowledgeItem: (String) -> Unit = {}
+    onDeleteKnowledgeItem: (String) -> Unit = {},
+    knowledgeSyncStatuses: Map<String, KnowledgeItemSyncRecord> = emptyMap(),
+    pendingKnowledgeSyncCount: Int = 0,
+    onSyncAllKnowledgeToServer: () -> Unit = {}
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -211,7 +215,9 @@ fun IntelligenceHubScreen(
                     onToggleTrainingItem = onToggleTrainingItem,
                     onDeleteTrainingItem = onDeleteTrainingItem,
                     onClearChat = onClearChat,
-                    playingAudioKey = playingAudioKey
+                    playingAudioKey = playingAudioKey,
+                    knowledgeSyncStatuses = knowledgeSyncStatuses,
+                    onSyncAllToServer = onSyncAllKnowledgeToServer
                 )
                 1 -> AutoReplyScreen(
                     rules = rules,
@@ -265,7 +271,10 @@ fun IntelligenceHubScreen(
                             onEditItem = onEditKnowledgeItem,
                             onMoveItem = onMoveKnowledgeItem,
                             onToggleItem = onToggleKnowledgeItem,
-                            onDeleteItem = onDeleteKnowledgeItem
+                            onDeleteItem = onDeleteKnowledgeItem,
+                            syncStatuses = knowledgeSyncStatuses,
+                            pendingSyncCount = pendingKnowledgeSyncCount,
+                            onSyncAllToServer = onSyncAllKnowledgeToServer
                         )
                     }
                 }

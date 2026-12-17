@@ -20,6 +20,7 @@ import com.example.data.local.CustomerOrderStore
 import com.example.data.local.FinanceCrmFollowUpStore
 import com.example.data.local.GroupManagementStore
 import com.example.data.local.KnowledgeBaseStore
+import com.example.data.local.KnowledgeServerSyncStore
 import com.example.data.local.OfflineOutboundQueueStore
 import com.example.data.local.OfflineQueueFlushResult
 import com.example.data.local.PendingChannelProductStore
@@ -28,6 +29,8 @@ import com.example.data.local.VoiceAudioHelper
 import com.example.data.local.database.CharmYarDatabase
 import com.example.service.BaleGroupAssistantEngine
 import com.example.service.BirthdayReminderWorker
+import com.example.service.KnowledgeServerSyncCoordinator
+import com.example.service.NetworkConnectivityMonitor
 import com.example.util.PiiEncryptor
 import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.model.AutoReplyRule
@@ -36,6 +39,7 @@ import com.example.data.model.BotSettings
 import com.example.data.model.IncomingBaleMessage
 import com.example.data.model.LeatherProduct
 import com.example.data.remote.BaleBotService
+import com.example.data.remote.BotServerApiClient
 import com.example.data.remote.OutboundGuard
 import com.example.data.repository.OfflineFirstShopRepository
 import com.example.data.repository.ShopDataSource
@@ -266,6 +270,33 @@ class AppContainer(context: Context) {
         )
     }
 
+    val botServerApiClient: BotServerApiClient by lazy {
+        BotServerApiClient()
+    }
+
+    val knowledgeServerSyncStore: KnowledgeServerSyncStore by lazy {
+        KnowledgeServerSyncStore(appContext)
+    }
+
+    val connectivityMonitor: NetworkConnectivityMonitor by lazy {
+        NetworkConnectivityMonitor(appContext).also { it.start() }
+    }
+
+    val knowledgeServerSyncCoordinator: KnowledgeServerSyncCoordinator by lazy {
+        KnowledgeServerSyncCoordinator(
+            syncStore = knowledgeServerSyncStore,
+            apiClient = botServerApiClient,
+            knowledgeBaseStore = knowledgeBaseStore,
+            legacyItemsProvider = {
+                offlineFirstShopRepository.observeAiKnowledge().firstOrNull().orEmpty()
+            },
+            settingsProvider = {
+                preferencesRepository.settingsFlow.firstOrNull() ?: BotSettings()
+            },
+            isOnlineProvider = { connectivityMonitor.refreshNow() }
+        )
+    }
+
     val knowledgeOrganizerEngine: KnowledgeOrganizerEngine by lazy {
         KnowledgeOrganizerEngine(
             store = knowledgeBaseStore,
@@ -282,7 +313,10 @@ class AppContainer(context: Context) {
             baleService = baleService,
             groupStore = groupManagementStore,
             customerOrderStore = customerOrderStore,
-            knowledgeBaseStore = knowledgeBaseStore
+            knowledgeBaseStore = knowledgeBaseStore,
+            onKnowledgeItemUpserted = { item ->
+                knowledgeServerSyncCoordinator.syncFolderedItemUpsert(item)
+            }
         )
     }
 

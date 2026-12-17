@@ -33,17 +33,21 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -77,10 +81,12 @@ import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
 import com.example.data.model.PaymentStatus
 import com.example.data.model.formatToman
+import com.example.data.remote.ServerOrderDto
 import com.example.finance.OrderLifecycleManager
 import com.example.finance.PaymentExecutionMode
 import com.example.finance.PaymentStrategyRegistry
 import com.example.finance.TrackingCodeGenerator
+import com.example.ui.ServerOrdersUiState
 import com.example.ui.components.AtelierBannerHeader
 import com.example.ui.components.AtelierMetricTile
 import com.example.ui.components.BalePaymentMenuLivePreview
@@ -101,7 +107,9 @@ fun PaymentsScreen(
     onAdvanceOrderStatus: (PaymentLink, PaymentStatus, String) -> Unit,
     onDeleteLink: (String) -> Unit,
     onSendToBale: (PaymentLink) -> Unit,
-    onOpenBotSettings: (() -> Unit)? = null
+    onOpenBotSettings: (() -> Unit)? = null,
+    serverOrdersState: ServerOrdersUiState = ServerOrdersUiState.Idle,
+    onRefreshServerOrders: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedStatus by remember { mutableStateOf<PaymentStatus?>(null) }
@@ -178,6 +186,16 @@ fun PaymentsScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+
+            // External Bot Server Orders (`GET /api/orders`)
+            item {
+                ServerOrdersCard(
+                    settings = settings,
+                    state = serverOrdersState,
+                    onRefresh = onRefreshServerOrders,
+                    onOpenBotSettings = onOpenBotSettings
+                )
             }
 
             // 8 Payment Gateways filter grid (zero horizontal scroll)
@@ -884,4 +902,224 @@ private fun CreatePaymentLinkDialog(
             TextButton(onClick = onDismiss) { Text("انصراف") }
         }
     )
+}
+
+@Composable
+private fun ServerOrdersCard(
+    settings: BotSettings,
+    state: ServerOrdersUiState,
+    onRefresh: () -> Unit,
+    onOpenBotSettings: (() -> Unit)?
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .leatherStitchBorder(cornerRadius = 18.dp)
+            .testTag("payments_server_orders_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CloudQueue,
+                        contentDescription = "سفارش‌های سرور ربات",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column {
+                        Text(
+                            text = "سفارش‌های سرور ربات",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val countHint = (state as? ServerOrdersUiState.Ready)?.orders?.size?.let { "$it سفارش ثبت‌شده" }
+                            ?: if (settings.isServerConfigured) "دریافت از API سرور" else "سرور تنظیم نشده"
+                        Text(
+                            text = countHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Button(
+                    onClick = onRefresh,
+                    enabled = state !is ServerOrdersUiState.Loading,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("payments_refresh_server_orders_btn")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "تازه‌سازی سفارش‌های سرور", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("تازه‌سازی")
+                }
+            }
+
+            when (state) {
+                ServerOrdersUiState.Idle, ServerOrdersUiState.NotConfigured -> {
+                    if (!settings.isServerConfigured) {
+                        Text(
+                            text = "برای مشاهده سفارش‌های ثبت‌شده در سرور ربات بله، آدرس HTTPS و کلید مدیر را در تنظیمات «اتصال به سرور» ذخیره کنید.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (onOpenBotSettings != null) {
+                            OutlinedButton(
+                                onClick = onOpenBotSettings,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("payments_open_server_settings_btn")
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("تنظیم اتصال به سرور")
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "برای دریافت لیست سفارش‌های سرور روی «تازه‌سازی» بزنید.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                ServerOrdersUiState.Loading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "در حال دریافت سفارش‌ها از سرور…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                is ServerOrdersUiState.Error -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                is ServerOrdersUiState.Ready -> {
+                    val serverOrders: List<ServerOrderDto> = state.orders
+                    if (serverOrders.isEmpty()) {
+                        Text(
+                            text = "هیچ سفارشی روی سرور ثبت نشده است.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            serverOrders.take(15).forEach { ord ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("server_order_item_${ord.id}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = ord.productTitle,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                shape = RoundedCornerShape(99.dp)
+                                            ) {
+                                                Text(
+                                                    text = ord.status,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "${ord.customerLabel} • تعداد: ${ord.quantity}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (ord.totalPriceToman > 0L) {
+                                                Text(
+                                                    text = formatToman(ord.totalPriceToman),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        val metaLine = buildString {
+                                            if (ord.orderCode.isNotBlank()) append("کد: ${ord.orderCode}")
+                                            if (ord.createdAt.isNotBlank()) {
+                                                if (isNotEmpty()) append(" • ")
+                                                append(ord.createdAt.take(19).replace("T", " "))
+                                            }
+                                        }
+                                        if (metaLine.isNotBlank()) {
+                                            Text(
+                                                text = metaLine,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (ord.note.isNotBlank()) {
+                                            Text(
+                                                text = ord.note,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

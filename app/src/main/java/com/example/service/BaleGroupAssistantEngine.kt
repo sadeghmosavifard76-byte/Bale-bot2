@@ -45,7 +45,8 @@ class BaleGroupAssistantEngine(
     private val baleService: BaleBotService,
     private val groupStore: GroupManagementStore,
     private val customerOrderStore: CustomerOrderStore? = null,
-    private val knowledgeBaseStore: KnowledgeBaseStore? = null
+    private val knowledgeBaseStore: KnowledgeBaseStore? = null,
+    private val onKnowledgeItemUpserted: (suspend (KnowledgeItemEntity) -> Unit)? = null
 ) {
 
     suspend fun handleGroupMessage(
@@ -404,6 +405,7 @@ class BaleGroupAssistantEngine(
             updatedAtEpochMs = nowMs
         )
         store.upsertItem(entity)
+        runCatching { onKnowledgeItemUpserted?.invoke(entity) }
         groupStore.markLearningStatus(learningId, PendingGroupLearning.STATUS_APPROVED)
         return entity
     }
@@ -441,6 +443,7 @@ class BaleGroupAssistantEngine(
             updatedAtEpochMs = nowMs
         )
         store.upsertItem(item)
+        runCatching { onKnowledgeItemUpserted?.invoke(item) }
         return item
     }
 

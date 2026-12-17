@@ -70,6 +70,7 @@ private data class SettingsCardMeta(
 
 private val ALL_SETTINGS_CARDS = listOf(
     SettingsCardMeta("bale_connection", "اتصال ربات بله توکن وبهوک webhook polling کانال ادمین منو دستورات کیبورد پایین دکمه ثابت reply keyboard bot token"),
+    SettingsCardMeta("bot_server_connection", "اتصال به سرور ربات بله آدرس https کلید مدیر تست اتصال server api"),
     SettingsCardMeta("channel_publish", "انتشار کانال دکمه شیشه ای سفارش کاتالوگ پرسش ربات خودکار زمان بندی قالب پست channel publish"),
     SettingsCardMeta("group_assistant", "گروه دستیار تیم فروشنده ادمین مجاز آمار فروش یادگیری مکالمه حریم خصوصی group team assistant my_chat_member"),
     SettingsCardMeta("ai_persona", "هوش مصنوعی شخصیت فروشنده مدل متن gemini gapgpt openai claude فروشگاه پیام خوش آمد"),
@@ -141,7 +142,9 @@ fun SettingsScreen(
     onAddGroupAdmin: (String, String) -> Unit = { _, _ -> },
     onRemoveGroupAdmin: (String) -> Unit = {},
     onApproveGroupLearning: (String) -> Unit = {},
-    onRejectGroupLearning: (String) -> Unit = {}
+    onRejectGroupLearning: (String) -> Unit = {},
+    pendingKnowledgeSyncCount: Int = 0,
+    onTestServerConnection: (String, String, (Boolean, String) -> Unit) -> Unit = { _, _, cb -> cb(false, "نامشخص") }
 ) {
     BackHandler(onBack = onClose)
 
@@ -149,6 +152,7 @@ fun SettingsScreen(
     val expandedState = remember {
         mutableStateMapOf<String, Boolean>().apply {
             put("bale_connection", settings.botToken.isBlank())
+            put("bot_server_connection", !settings.isServerConfigured)
         }
     }
 
@@ -182,7 +186,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "۱۱ بخش ماژولار با وضعیت زنده، تست و ذخیره مستقل",
+                            text = "۱۲ بخش ماژولار با وضعیت زنده، تست و ذخیره مستقل",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -298,6 +302,22 @@ fun SettingsScreen(
                             onRefreshWebhook = onRefreshWebhook,
                             onUpdateWebhook = onUpdateWebhook,
                             onVerifyChannel = onVerifyChannel
+                        )
+                    }
+                }
+
+                if ("bot_server_connection" in visibleCardIds) {
+                    item(key = "bot_server_connection") {
+                        ServerConnectionSettingsCard(
+                            settings = settings,
+                            pendingKnowledgeSyncCount = pendingKnowledgeSyncCount,
+                            expanded = expandedState["bot_server_connection"] == true,
+                            onToggleExpand = {
+                                expandedState["bot_server_connection"] = !(expandedState["bot_server_connection"] == true)
+                            },
+                            isBusy = isBusy,
+                            onSaveSettings = onSaveSettings,
+                            onTestServerConnection = onTestServerConnection
                         )
                     }
                 }

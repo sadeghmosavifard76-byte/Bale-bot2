@@ -62,6 +62,7 @@ import com.example.data.model.CrmCustomerThread
 import com.example.data.model.LeatherProduct
 import com.example.data.model.PaymentLink
 import com.example.data.model.PaymentStatus
+import com.example.ui.ServerOrdersUiState
 import com.example.ui.components.AtelierPrimaryButton
 import com.example.ui.components.AtelierSectionHeader
 import com.example.ui.components.AtelierTonalButton
@@ -111,7 +112,9 @@ fun FinanceAndSettingsScreen(
     onChangeFinancialEventStatus: (String, String) -> Unit = { _, _ -> },
     onApproveReceipt: (FinancialEventEntity) -> Unit = {},
     onRejectReceipt: (FinancialEventEntity, String) -> Unit = { _, _ -> },
-    onSaveFollowUpSettings: (FollowUpSettings) -> Unit = {}
+    onSaveFollowUpSettings: (FollowUpSettings) -> Unit = {},
+    serverOrdersState: ServerOrdersUiState = ServerOrdersUiState.Idle,
+    onRefreshServerOrders: () -> Unit = {}
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
     var showNeedsDiscoveryDialog by rememberSaveable { mutableStateOf(false) }
@@ -180,7 +183,9 @@ fun FinanceAndSettingsScreen(
                     onAdvanceOrderStatus = onAdvanceOrderStatus,
                     onDeleteLink = onDeleteLink,
                     onSendToBale = onSendToBale,
-                    onOpenBotSettings = onOpenBotSettings
+                    onOpenBotSettings = onOpenBotSettings,
+                    serverOrdersState = serverOrdersState,
+                    onRefreshServerOrders = onRefreshServerOrders
                 )
                 3 -> FinancialLedgerSection(
                     events = financialEvents,
@@ -351,6 +356,15 @@ private fun SettingsAndBackupPanel(
                         } else {
                             "هنوز توکن ربات بله تنظیم نشده است"
                         }
+                    )
+                    Text(
+                        text = if (settings.isServerConfigured) {
+                            "سرور ربات بله (HTTPS): ${settings.botServerUrl} • کلید مدیر (پوشانده): ${SecretMasker.maskToken(settings.serverAdminKey)}"
+                        } else {
+                            "اتصال سرور ربات بله (اختیاری): تنظیم نشده"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (settings.isServerConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     val activeProvider = settings.aiProviderEnum()
                     val activeModel = settings.activeAiModelLabel()
