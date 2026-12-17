@@ -189,6 +189,11 @@ fun VoiceSettingsSection(
                 )
             }
         }
+        Text(
+            text = "در حالت محلی (بدون ورود با گوگل)، در صورت انتخاب Firebase صدا به‌طور خودکار به رله Gemini یا GapGPT هدایت می‌شود.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         // 2) Model selector + ListModels refresh for Gemini
         Row(

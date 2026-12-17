@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -44,14 +45,38 @@ data class KnowledgeSyncPayload(
             fmt.timeZone = TimeZone.getTimeZone("UTC")
             return fmt.format(Date(epochMs))
         }
+
+        fun parseIso8601ToEpochMs(raw: String?): Long? {
+            val s = raw?.trim().orEmpty()
+            if (s.isBlank()) return null
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd'T'HH:mm:ssXXX"
+            )
+            for (p in patterns) {
+                val parsed = runCatching {
+                    SimpleDateFormat(p, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }.parse(s)?.time
+                }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            return null
+        }
     }
 }
 
 data class ServerHealthResult(
     val ok: Boolean,
     val statusText: String,
-    val detailFa: String
-)
+    val detailFa: String,
+    val version: String = "",
+    val features: Set<String> = emptySet(),
+    val botRunning: Boolean? = null
+) {
+    fun hasFeature(name: String): Boolean = name.trim().lowercase() in features
+}
 
 data class ServerKnowledgeDto(
     val id: String,
@@ -95,6 +120,106 @@ data class ServerStatsDto(
     val fetchedAtEpochMs: Long = System.currentTimeMillis()
 )
 
+data class SyncChangeDto(
+    val collection: String,
+    val id: String,
+    val deleted: Boolean,
+    val updatedAt: String,
+    val data: JSONObject
+)
+
+data class SyncPullResponse(
+    val cursor: String,
+    val hasMore: Boolean,
+    val changes: List<SyncChangeDto>
+)
+
+data class SyncPushOpDto(
+    val opId: String,
+    val collection: String,
+    val id: String,
+    val op: String, // "put" | "delete"
+    val baseUpdatedAt: String,
+    val data: JSONObject
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("opId", opId)
+        put("collection", collection)
+        put("id", id)
+        put("op", op)
+        put("baseUpdatedAt", baseUpdatedAt)
+        put("data", data)
+    }
+}
+
+data class SyncPushResultDto(
+    val opId: String,
+    val status: String, // "applied" | "conflict" | "rejected"
+    val updatedAt: String,
+    val data: JSONObject,
+    val error: String
+)
+
+data class SyncPushResponse(
+    val results: List<SyncPushResultDto>
+)
+
+data class MediaUploadResult(
+    val mediaId: String
+)
+
+data class ServerMessageSendRequest(
+    val opId: String,
+    val chatId: String,
+    val text: String,
+    val mediaId: String? = null,
+    val asVoice: Boolean = false
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("opId", opId)
+        put("chatId", chatId)
+        put("text", text)
+        put("mediaId", mediaId ?: JSONObject.NULL)
+        put("asVoice", asVoice)
+    }
+}
+
+data class ServerMessageSendResult(
+    val messageId: Long,
+    val sentAt: String
+)
+
+data class ServerBroadcastCreateRequest(
+    val opId: String,
+    val id: String,
+    val title: String,
+    val messageText: String,
+    val category: String,
+    val mediaId: String? = null,
+    val paymentUrl: String = "",
+    val rateLimitMs: Long = 500L
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("opId", opId)
+        put("id", id)
+        put("title", title)
+        put("messageText", messageText)
+        put("category", category)
+        put("mediaId", mediaId ?: JSONObject.NULL)
+        put("paymentUrl", paymentUrl)
+        put("rateLimitMs", rateLimitMs)
+    }
+}
+
+data class ServerBroadcastStatusDto(
+    val id: String,
+    val status: String,
+    val recipientCount: Long,
+    val deliveredCount: Long,
+    val failedCount: Long,
+    val error: String = ""
+)
+
 class BotServerApiException(
     val httpCode: Int?,
     val isTransient: Boolean,
@@ -113,20 +238,16 @@ sealed interface ServerUrlValidation {
  * Security & Contract:
  * - Strictly requires `https://` URLs (rejects `http://`, embedded credentials, query strings,
  *   and private/loopback/metadata hosts unless explicitly relaxed in unit tests).
- * - Sends `Authorization: Bearer <adminKey>` on every endpoint:
- *   GET /api/health
- *   GET /api/knowledge
- *   PUT /api/knowledge/{id}
- *   DELETE /api/knowledge/{id}
- *   GET /api/orders
- *   GET /api/stats
+ * - Sends `Authorization: Bearer <adminKey>` on every endpoint.
+ * - Strict JSON contract: endpoints require valid JSON with `"ok": true`. Anything else fails and
+ *   leaves queued mutations safely in `sync_outbox`.
  * - Masks all secrets/Bearer headers from any surfaced error message via [SecretMasker].
  */
 class BotServerApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build(),
@@ -139,25 +260,220 @@ class BotServerApiClient(
                 val url = buildEndpointUrl(baseUrl, listOf("api", "health")).getOrThrow()
                 val req = authorizedRequestBuilder(url, adminKey).get().build()
                 val bodyStr = executeForBody(req).getOrThrow()
-                val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
-                val statusVal = obj?.optString("status").orEmpty().ifBlank {
-                    if (obj?.optBoolean("ok", true) != false) "ok" else "error"
+                val obj = requireOkJson(bodyStr)
+                val statusVal = obj.optString("status").orEmpty().ifBlank { "ok" }
+                val version = obj.optString("version").orEmpty().trim()
+                val uptime = obj.optString("uptime").orEmpty().trim()
+                val featuresArr = obj.optJSONArray("features")
+                val features = buildSet {
+                    if (featuresArr != null) {
+                        for (i in 0 until featuresArr.length()) {
+                            val f = featuresArr.optString(i, "").trim().lowercase()
+                            if (f.isNotEmpty()) add(f)
+                        }
+                    }
                 }
-                val okFlag = obj?.let {
-                    if (it.has("ok")) it.optBoolean("ok", true)
-                    else !statusVal.equals("error", ignoreCase = true) && !statusVal.equals("fail", ignoreCase = true)
-                } ?: true
-                val version = obj?.optString("version").orEmpty()
-                val uptime = obj?.optString("uptime").orEmpty()
+                val botRunning = if (obj.has("botRunning") && !obj.isNull("botRunning")) {
+                    obj.optBoolean("botRunning")
+                } else null
+
                 val detail = buildString {
-                    append(if (okFlag) "اتصال امن HTTPS به سرور برقرار شد" else "سرور وضعیت خطا برگرداند")
-                    append(" (وضعیت: $statusVal)")
+                    append("اتصال امن HTTPS به سرور برقرار شد (وضعیت: $statusVal)")
                     if (version.isNotBlank()) append(" • نسخه $version")
+                    if (botRunning != null) {
+                        append(if (botRunning) " • ربات سرور روشن" else " • ربات سرور خاموش")
+                    }
                     if (uptime.isNotBlank()) append(" • آپتایم $uptime")
                 }
-                ServerHealthResult(ok = okFlag, statusText = statusVal, detailFa = detail)
+                ServerHealthResult(
+                    ok = true,
+                    statusText = statusVal,
+                    detailFa = detail,
+                    version = version,
+                    features = features,
+                    botRunning = botRunning
+                )
             }
         }
+
+    suspend fun pullSync(
+        baseUrl: String,
+        adminKey: String,
+        cursor: String = ""
+    ): Result<SyncPullResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseEndpoint = buildEndpointUrl(baseUrl, listOf("api", "sync")).getOrThrow()
+            val urlWithCursor = baseEndpoint.toHttpUrlOrNull()!!.newBuilder().apply {
+                if (cursor.isNotBlank()) addQueryParameter("cursor", cursor)
+            }.build().toString()
+            val req = authorizedRequestBuilder(urlWithCursor, adminKey).get().build()
+            val bodyStr = executeForBody(req).getOrThrow()
+            val obj = requireOkJson(bodyStr)
+            val nextCursor = obj.optString("cursor", cursor)
+            val hasMore = obj.optBoolean("hasMore", false)
+            val arr = obj.optJSONArray("changes") ?: JSONArray()
+            val changes = buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val col = item.optString("collection", "").trim()
+                    val id = item.optString("id", "").trim()
+                    if (col.isBlank() || id.isBlank()) continue
+                    add(
+                        SyncChangeDto(
+                            collection = col,
+                            id = id,
+                            deleted = item.optBoolean("deleted", false),
+                            updatedAt = item.optString("updatedAt", ""),
+                            data = item.optJSONObject("data") ?: JSONObject()
+                        )
+                    )
+                }
+            }
+            SyncPullResponse(
+                cursor = nextCursor,
+                hasMore = hasMore,
+                changes = changes
+            )
+        }
+    }
+
+    suspend fun pushSync(
+        baseUrl: String,
+        adminKey: String,
+        ops: List<SyncPushOpDto>
+    ): Result<SyncPushResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (ops.isEmpty()) return@runCatching SyncPushResponse(emptyList())
+            val url = buildEndpointUrl(baseUrl, listOf("api", "sync")).getOrThrow()
+            val opsArray = JSONArray().apply {
+                ops.forEach { put(it.toJsonObject()) }
+            }
+            val payload = JSONObject().put("ops", opsArray)
+            val body = payload.toString().toRequestBody(JSON_MEDIA)
+            val req = authorizedRequestBuilder(url, adminKey).post(body).build()
+            val bodyStr = executeForBody(req).getOrThrow()
+            val obj = requireOkJson(bodyStr)
+            val arr = obj.optJSONArray("results") ?: JSONArray()
+            val results = buildList {
+                for (i in 0 until arr.length()) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    val opId = r.optString("opId", "").trim()
+                    if (opId.isBlank()) continue
+                    add(
+                        SyncPushResultDto(
+                            opId = opId,
+                            status = r.optString("status", "rejected").trim().lowercase(),
+                            updatedAt = r.optString("updatedAt", ""),
+                            data = r.optJSONObject("data") ?: JSONObject(),
+                            error = SecretMasker.sanitizeForLog(r.optString("error", ""))
+                        )
+                    )
+                }
+            }
+            SyncPushResponse(results = results)
+        }
+    }
+
+    suspend fun uploadMedia(
+        baseUrl: String,
+        adminKey: String,
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String = "image/jpeg"
+    ): Result<MediaUploadResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (bytes.isEmpty()) {
+                throw BotServerApiException(null, isTransient = false, userMessageFa = "فایل رسانه خالی است.")
+            }
+            if (bytes.size > MAX_MEDIA_BYTES) {
+                throw BotServerApiException(
+                    httpCode = null,
+                    isTransient = false,
+                    userMessageFa = "حجم فایل بیش از سقف مجاز ۱۰ مگابایت است و آپلود نشد."
+                )
+            }
+            val url = buildEndpointUrl(baseUrl, listOf("api", "media")).getOrThrow()
+            val safeFileName = fileName.trim().ifBlank { "media.bin" }.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val mediaType = runCatching { mimeType.toMediaType() }.getOrElse { "application/octet-stream".toMediaType() }
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", safeFileName, bytes.toRequestBody(mediaType))
+                .build()
+            val req = authorizedRequestBuilder(url, adminKey).post(multipart).build()
+            val bodyStr = executeForBody(req).getOrThrow()
+            val obj = requireOkJson(bodyStr)
+            val mediaId = obj.optString("mediaId", "").trim()
+            if (mediaId.isBlank()) {
+                throw BotServerApiException(null, isTransient = true, userMessageFa = "سرور شناسه mediaId برنگرداند.")
+            }
+            MediaUploadResult(mediaId = mediaId)
+        }
+    }
+
+    suspend fun downloadMedia(
+        baseUrl: String,
+        adminKey: String,
+        mediaId: String
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = mediaId.trim()
+            if (cleanId.isBlank()) {
+                throw BotServerApiException(null, isTransient = false, userMessageFa = "شناسه فایل رسانه خالی است.")
+            }
+            val url = buildEndpointUrl(baseUrl, listOf("api", "media", cleanId)).getOrThrow()
+            val req = authorizedRequestBuilder(url, adminKey, acceptHeader = "*/*").get().build()
+            executeForBytes(req).getOrThrow()
+        }
+    }
+
+    suspend fun sendServerMessage(
+        baseUrl: String,
+        adminKey: String,
+        requestPayload: ServerMessageSendRequest
+    ): Result<ServerMessageSendResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = buildEndpointUrl(baseUrl, listOf("api", "messages", "send")).getOrThrow()
+            val body = requestPayload.toJsonObject().toString().toRequestBody(JSON_MEDIA)
+            val req = authorizedRequestBuilder(url, adminKey).post(body).build()
+            val bodyStr = executeForBody(req).getOrThrow()
+            val obj = requireOkJson(bodyStr)
+            ServerMessageSendResult(
+                messageId = obj.optLong("messageId", 0L),
+                sentAt = obj.optString("sentAt", "")
+            )
+        }
+    }
+
+    suspend fun createServerBroadcast(
+        baseUrl: String,
+        adminKey: String,
+        requestPayload: ServerBroadcastCreateRequest
+    ): Result<ServerBroadcastStatusDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = buildEndpointUrl(baseUrl, listOf("api", "broadcasts")).getOrThrow()
+            val body = requestPayload.toJsonObject().toString().toRequestBody(JSON_MEDIA)
+            val req = authorizedRequestBuilder(url, adminKey).post(body).build()
+            val bodyStr = executeForBody(req).getOrThrow()
+            parseBroadcastStatus(requireOkJson(bodyStr), requestPayload.id)
+        }
+    }
+
+    suspend fun getBroadcastStatus(
+        baseUrl: String,
+        adminKey: String,
+        broadcastId: String
+    ): Result<ServerBroadcastStatusDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = broadcastId.trim()
+            if (cleanId.isBlank()) {
+                throw BotServerApiException(null, isTransient = false, userMessageFa = "شناسه ارسال گروهی خالی است.")
+            }
+            val url = buildEndpointUrl(baseUrl, listOf("api", "broadcasts", cleanId)).getOrThrow()
+            val req = authorizedRequestBuilder(url, adminKey).get().build()
+            val bodyStr = executeForBody(req).getOrThrow()
+            parseBroadcastStatus(requireOkJson(bodyStr), cleanId)
+        }
+    }
 
     suspend fun fetchKnowledge(baseUrl: String, adminKey: String): Result<List<ServerKnowledgeDto>> =
         withContext(Dispatchers.IO) {
@@ -165,6 +481,7 @@ class BotServerApiClient(
                 val url = buildEndpointUrl(baseUrl, listOf("api", "knowledge")).getOrThrow()
                 val req = authorizedRequestBuilder(url, adminKey).get().build()
                 val bodyStr = executeForBody(req).getOrThrow()
+                rejectExplicitNotOk(bodyStr)
                 parseKnowledgeList(bodyStr)
             }
         }
@@ -182,7 +499,8 @@ class BotServerApiClient(
             val url = buildEndpointUrl(baseUrl, listOf("api", "knowledge", cleanId)).getOrThrow()
             val body = payload.toJsonObject().toString().toRequestBody(JSON_MEDIA)
             val req = authorizedRequestBuilder(url, adminKey).put(body).build()
-            executeForBody(req).getOrThrow()
+            val bodyStr = executeForBody(req).getOrThrow()
+            requireOkJson(bodyStr)
             Unit
         }
     }
@@ -199,7 +517,8 @@ class BotServerApiClient(
             }
             val url = buildEndpointUrl(baseUrl, listOf("api", "knowledge", cleanId)).getOrThrow()
             val req = authorizedRequestBuilder(url, adminKey).delete().build()
-            executeForBody(req).getOrThrow()
+            val bodyStr = executeForBody(req).getOrThrow()
+            requireOkJson(bodyStr)
             Unit
         }
     }
@@ -210,6 +529,7 @@ class BotServerApiClient(
                 val url = buildEndpointUrl(baseUrl, listOf("api", "orders")).getOrThrow()
                 val req = authorizedRequestBuilder(url, adminKey).get().build()
                 val bodyStr = executeForBody(req).getOrThrow()
+                rejectExplicitNotOk(bodyStr)
                 parseOrdersList(bodyStr)
             }
         }
@@ -220,6 +540,7 @@ class BotServerApiClient(
                 val url = buildEndpointUrl(baseUrl, listOf("api", "stats")).getOrThrow()
                 val req = authorizedRequestBuilder(url, adminKey).get().build()
                 val bodyStr = executeForBody(req).getOrThrow()
+                rejectExplicitNotOk(bodyStr)
                 parseStats(bodyStr)
             }
         }
@@ -243,7 +564,11 @@ class BotServerApiClient(
         return Result.success(httpUrlBuilder.build().toString())
     }
 
-    private fun authorizedRequestBuilder(url: String, adminKey: String): Request.Builder {
+    private fun authorizedRequestBuilder(
+        url: String,
+        adminKey: String,
+        acceptHeader: String = "application/json"
+    ): Request.Builder {
         val cleanKey = adminKey.trim()
         if (cleanKey.isBlank()) {
             throw BotServerApiException(
@@ -255,27 +580,16 @@ class BotServerApiClient(
         return Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $cleanKey")
-            .header("Accept", "application/json")
+            .header("Accept", acceptHeader)
             .header("User-Agent", "Bazoyar-Android/17.0")
     }
 
     private fun executeForBody(request: Request): Result<String> {
         return try {
             httpClient.newCall(request).execute().use { response ->
-                val rawBody = readLimitedBody(response)
+                val rawBody = readLimitedString(response)
                 if (!response.isSuccessful) {
-                    val code = response.code
-                    val isTransient = code == 408 || code == 429 || code in 500..599
-                    val msg = when (code) {
-                        400 -> "درخواست نامعتبر به سرور (۴۰۰)."
-                        401 -> "احراز هویت سرور ناموفق است (۴۰۱). کلید مدیر را بررسی کنید."
-                        403 -> "دسترسی کلید مدیر به سرور رد شد (۴۰۳)."
-                        404 -> "مسیر API در سرور پیدا نشد (۴۰۴)."
-                        408, 429 -> "پاسخگویی سرور موقتاً کند یا شلوغ است ($code)؛ دوباره تلاش می‌شود."
-                        in 500..599 -> "خطای داخلی سرور ($code)؛ در صف ماند تا دوباره ارسال شود."
-                        else -> "خطای سرور (کد $code)."
-                    }
-                    return Result.failure(BotServerApiException(httpCode = code, isTransient = isTransient, userMessageFa = msg))
+                    return Result.failure(buildHttpException(response.code, rawBody))
                 }
                 Result.success(rawBody)
             }
@@ -301,9 +615,75 @@ class BotServerApiClient(
         }
     }
 
-    private fun readLimitedBody(response: okhttp3.Response): String {
-        val body = response.body ?: return ""
-        val bytes = body.byteStream().use { stream ->
+    private fun executeForBytes(request: Request): Result<ByteArray> {
+        return try {
+            httpClient.newCall(request).execute().use { response ->
+                val bytes = readLimitedBytes(response, MAX_MEDIA_BYTES)
+                if (!response.isSuccessful) {
+                    val bodyPreview = String(bytes, Charsets.UTF_8).trim()
+                    return Result.failure(buildHttpException(response.code, bodyPreview))
+                }
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                if (contentType.contains("application/json")) {
+                    val text = String(bytes, Charsets.UTF_8).trim()
+                    val obj = runCatching { JSONObject(text) }.getOrNull()
+                    if (obj != null && obj.has("ok") && !obj.optBoolean("ok", true)) {
+                        val err = SecretMasker.sanitizeForLog(obj.optString("error", "خطا در دریافت فایل از سرور"))
+                        return Result.failure(BotServerApiException(response.code, isTransient = false, userMessageFa = err))
+                    }
+                }
+                Result.success(bytes)
+            }
+        } catch (e: IOException) {
+            Result.failure(
+                BotServerApiException(
+                    httpCode = null,
+                    isTransient = true,
+                    userMessageFa = "عدم دسترسی موقت برای دانلود فایل: ${SecretMasker.safeMessage(e, "اینترنت قطع یا سرور در دسترس نیست.")}",
+                    cause = e
+                )
+            )
+        } catch (e: Exception) {
+            if (e is BotServerApiException) return Result.failure(e)
+            Result.failure(
+                BotServerApiException(
+                    httpCode = null,
+                    isTransient = false,
+                    userMessageFa = SecretMasker.safeMessage(e, "خطا در دریافت فایل رسانه."),
+                    cause = e
+                )
+            )
+        }
+    }
+
+    private fun buildHttpException(code: Int, rawBody: String): BotServerApiException {
+        val isTransient = code == 408 || code == 429 || code in 500..599
+        val serverErr = runCatching {
+            val o = JSONObject(rawBody)
+            SecretMasker.sanitizeForLog(o.optString("error", "").trim())
+        }.getOrNull().orEmpty().takeIf { it.isNotBlank() }
+
+        val msg = when (code) {
+            400 -> serverErr?.let { "درخواست نامعتبر (۴۰۰): $it" } ?: "درخواست نامعتبر به سرور (۴۰۰)."
+            401 -> "کلید مدیر سرور نادرست است (۴۰۱). کلید را در بخش اتصالات تنظیمات بررسی کنید."
+            403 -> "دسترسی کلید مدیر به سرور رد شد (۴۰۳)."
+            404 -> "مسیر API در سرور پیدا نشد (۴۰۴). نسخه سرور را به‌روزرسانی کنید."
+            413 -> "حجم فایل ارسالی بیش از سقف ۱۰ مگابایت است (۴۱۳)."
+            408, 429 -> "سرور موقتاً شلوغ است ($code)؛ درخواست در صف ماند و دوباره ارسال می‌شود."
+            in 500..599 -> "خطای داخلی سرور ($code)؛ تغییرات در صف ماندند تا دوباره ارسال شوند."
+            else -> serverErr?.let { "خطای سرور ($code): $it" } ?: "خطای سرور (کد $code)."
+        }
+        return BotServerApiException(httpCode = code, isTransient = isTransient, userMessageFa = msg)
+    }
+
+    private fun readLimitedString(response: okhttp3.Response): String {
+        val bytes = readLimitedBytes(response, MAX_RESPONSE_BYTES)
+        return String(bytes, Charsets.UTF_8).trim()
+    }
+
+    private fun readLimitedBytes(response: okhttp3.Response, maxBytes: Int): ByteArray {
+        val body = response.body ?: return ByteArray(0)
+        return body.byteStream().use { stream ->
             val out = ByteArrayOutputStream()
             val buf = ByteArray(8192)
             var total = 0
@@ -311,7 +691,7 @@ class BotServerApiClient(
                 val read = stream.read(buf)
                 if (read == -1) break
                 total += read
-                if (total > MAX_RESPONSE_BYTES) {
+                if (total > maxBytes) {
                     throw BotServerApiException(
                         httpCode = response.code,
                         isTransient = false,
@@ -322,12 +702,79 @@ class BotServerApiClient(
             }
             out.toByteArray()
         }
-        return String(bytes, Charsets.UTF_8).trim()
     }
 
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
-        private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+        private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        const val MAX_MEDIA_BYTES = 10 * 1024 * 1024
+
+        /**
+         * Strict contract enforcement:
+         * A response succeeds ONLY if it parses as a JSON object AND has `"ok": true`.
+         */
+        internal fun requireOkJson(rawBody: String): JSONObject {
+            val trimmed = rawBody.trim()
+            if (trimmed.isBlank()) {
+                throw BotServerApiException(
+                    httpCode = null,
+                    isTransient = true,
+                    userMessageFa = "پاسخ سرور خالی بود (JSON معتبر دریافت نشد)."
+                )
+            }
+            val obj = runCatching { JSONObject(trimmed) }.getOrElse {
+                throw BotServerApiException(
+                    httpCode = null,
+                    isTransient = true,
+                    userMessageFa = "پاسخ سرور JSON معتبر نیست؛ مورد در صف باقی ماند."
+                )
+            }
+            if (!obj.has("ok") || !obj.optBoolean("ok", false)) {
+                val errDetail = SecretMasker.sanitizeForLog(obj.optString("error", "").trim())
+                val msg = if (errDetail.isNotBlank()) {
+                    "سرور عملیات را رد کرد: $errDetail"
+                } else {
+                    "پاسخ سرور فیلد \"ok\": true نداشت؛ برای اطمینان از عدم اتلاف داده در صف ماند."
+                }
+                throw BotServerApiException(
+                    httpCode = null,
+                    isTransient = true,
+                    userMessageFa = msg
+                )
+            }
+            return obj
+        }
+
+        internal fun rejectExplicitNotOk(rawBody: String) {
+            val trimmed = rawBody.trim()
+            if (trimmed.isBlank()) {
+                throw BotServerApiException(null, isTransient = true, userMessageFa = "پاسخ سرور خالی بود.")
+            }
+            if (trimmed.startsWith("{")) {
+                val obj = runCatching { JSONObject(trimmed) }.getOrElse {
+                    throw BotServerApiException(null, isTransient = true, userMessageFa = "پاسخ سرور JSON معتبر نیست.")
+                }
+                if (obj.has("ok") && !obj.optBoolean("ok", false)) {
+                    val err = SecretMasker.sanitizeForLog(obj.optString("error", "سرور وضعیت خطا برگرداند."))
+                    throw BotServerApiException(null, isTransient = true, userMessageFa = err)
+                }
+            } else if (!trimmed.startsWith("[")) {
+                throw BotServerApiException(null, isTransient = true, userMessageFa = "پاسخ سرور JSON معتبر نیست.")
+            }
+        }
+
+        internal fun parseBroadcastStatus(obj: JSONObject, fallbackId: String): ServerBroadcastStatusDto {
+            val id = obj.optString("id", fallbackId).ifBlank { fallbackId }
+            val status = obj.optString("status", "SENT").ifBlank { "SENT" }
+            return ServerBroadcastStatusDto(
+                id = id,
+                status = status,
+                recipientCount = obj.optLong("recipientCount", 0L),
+                deliveredCount = obj.optLong("deliveredCount", 0L),
+                failedCount = obj.optLong("failedCount", 0L),
+                error = SecretMasker.sanitizeForLog(obj.optString("error", ""))
+            )
+        }
 
         fun validateServerUrl(rawUrl: String, enforcePublicHttpsHost: Boolean = true): ServerUrlValidation {
             val cleaned = rawUrl.trim().trimEnd('/')
@@ -430,7 +877,7 @@ class BotServerApiClient(
                     val totalPrice = firstLong(obj, "totalPriceToman", "totalPrice", "total_price", "amountToman", "amount", "price", "total") ?: 0L
                     val status = firstNonBlank(obj, "status", "state", "orderStatus").ifBlank { "نامشخص" }
                     val createdAt = firstNonBlank(obj, "createdAt", "created_at", "updatedAt", "updated_at", "date")
-                    val note = SecretMasker.sanitizeForLog(firstNonBlank(obj, "note", "notes", "description"))
+                    val note = SecretMasker.sanitizeForLog(firstNonBlank(obj, "note", "notes", "description", "deliveryNote"))
                     add(
                         ServerOrderDto(
                             id = id,

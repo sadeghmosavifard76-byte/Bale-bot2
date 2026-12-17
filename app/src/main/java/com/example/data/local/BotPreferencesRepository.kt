@@ -17,6 +17,8 @@ import com.example.ai.TtsProvider
 import com.example.crm.FollowUpSettings
 import com.example.data.model.AiProvider
 import com.example.data.model.BotSettings
+import com.example.data.model.ResponderMode
+import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -111,6 +113,7 @@ class BotPreferencesRepository(
         val AUTO_PUBLISH_CHANNEL_PRODUCTS = booleanPreferencesKey("auto_publish_channel_products")
         val PUBLISH_TARGET_CHANNEL = stringPreferencesKey("publish_target_channel")
         val BOT_SERVER_URL = stringPreferencesKey("bot_server_url")
+        val RESPONDER_MODE = stringPreferencesKey("responder_mode")
     }
 
     init {
@@ -263,26 +266,48 @@ class BotPreferencesRepository(
                 ?: BotSettings.DEFAULT_GAPGPT_BASE_URL,
             gapGptModel = prefs[Keys.GAPGPT_MODEL]?.ifBlank { BotSettings.DEFAULT_GAPGPT_MODEL }
                 ?: BotSettings.DEFAULT_GAPGPT_MODEL,
-            ttsProvider = prefs[Keys.TTS_PROVIDER]?.takeIf { it.isNotBlank() } ?: TtsCatalog.inferInitialProvider(
-                aiProvider = AiProvider.fromRaw(prefs[Keys.AI_PROVIDER]),
-                hasGeminiKey = secrets.geminiApiKey.isNotBlank()
-            ).name,
-            ttsModel = prefs[Keys.TTS_MODEL]?.takeIf { it.isNotBlank() } ?: TtsCatalog.defaultModelFor(
-                TtsProvider.fromRaw(
-                    prefs[Keys.TTS_PROVIDER] ?: TtsCatalog.inferInitialProvider(
+            ttsProvider = run {
+                val firebaseReady = isFirebaseReady()
+                val storedRaw = prefs[Keys.TTS_PROVIDER]?.takeIf { it.isNotBlank() }
+                val storedProv = storedRaw?.let { TtsProvider.fromRaw(it) }
+                if (storedProv != null && !(storedProv == TtsProvider.FIREBASE_GEMINI && !firebaseReady)) {
+                    storedProv.name
+                } else {
+                    TtsCatalog.inferInitialProvider(
                         aiProvider = AiProvider.fromRaw(prefs[Keys.AI_PROVIDER]),
-                        hasGeminiKey = secrets.geminiApiKey.isNotBlank()
+                        hasGeminiKey = secrets.geminiApiKey.isNotBlank(),
+                        isFirebaseReady = firebaseReady
                     ).name
-                )
-            ),
-            ttsVoiceName = prefs[Keys.TTS_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: TtsCatalog.defaultVoiceFor(
-                TtsProvider.fromRaw(
-                    prefs[Keys.TTS_PROVIDER] ?: TtsCatalog.inferInitialProvider(
+                }
+            },
+            ttsModel = run {
+                val firebaseReady = isFirebaseReady()
+                val storedProv = prefs[Keys.TTS_PROVIDER]?.takeIf { it.isNotBlank() }?.let { TtsProvider.fromRaw(it) }
+                val resolvedProv = if (storedProv != null && !(storedProv == TtsProvider.FIREBASE_GEMINI && !firebaseReady)) {
+                    storedProv
+                } else {
+                    TtsCatalog.inferInitialProvider(
                         aiProvider = AiProvider.fromRaw(prefs[Keys.AI_PROVIDER]),
-                        hasGeminiKey = secrets.geminiApiKey.isNotBlank()
-                    ).name
-                )
-            ),
+                        hasGeminiKey = secrets.geminiApiKey.isNotBlank(),
+                        isFirebaseReady = firebaseReady
+                    )
+                }
+                prefs[Keys.TTS_MODEL]?.takeIf { it.isNotBlank() } ?: TtsCatalog.defaultModelFor(resolvedProv)
+            },
+            ttsVoiceName = run {
+                val firebaseReady = isFirebaseReady()
+                val storedProv = prefs[Keys.TTS_PROVIDER]?.takeIf { it.isNotBlank() }?.let { TtsProvider.fromRaw(it) }
+                val resolvedProv = if (storedProv != null && !(storedProv == TtsProvider.FIREBASE_GEMINI && !firebaseReady)) {
+                    storedProv
+                } else {
+                    TtsCatalog.inferInitialProvider(
+                        aiProvider = AiProvider.fromRaw(prefs[Keys.AI_PROVIDER]),
+                        hasGeminiKey = secrets.geminiApiKey.isNotBlank(),
+                        isFirebaseReady = firebaseReady
+                    )
+                }
+                prefs[Keys.TTS_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: TtsCatalog.defaultVoiceFor(resolvedProv)
+            },
             ttsStyleInstruction = prefs[Keys.TTS_STYLE_INSTRUCTION]?.takeIf { it.isNotBlank() }
                 ?: TtsCatalog.DEFAULT_STYLE_INSTRUCTION,
             ttsSpeed = (prefs[Keys.TTS_SPEED] ?: TtsCatalog.DEFAULT_SPEED)
@@ -309,7 +334,8 @@ class BotPreferencesRepository(
             autoPublishChannelProductsEnabled = prefs[Keys.AUTO_PUBLISH_CHANNEL_PRODUCTS] ?: false,
             publishTargetChannel = prefs[Keys.PUBLISH_TARGET_CHANNEL].orEmpty(),
             botServerUrl = prefs[Keys.BOT_SERVER_URL].orEmpty(),
-            serverAdminKey = secrets.serverAdminKey
+            serverAdminKey = secrets.serverAdminKey,
+            responderMode = ResponderMode.fromRaw(prefs[Keys.RESPONDER_MODE]).name
         )
     }
 
@@ -418,8 +444,20 @@ class BotPreferencesRepository(
             prefs[Keys.AUTO_PUBLISH_CHANNEL_PRODUCTS] = settings.autoPublishChannelProductsEnabled
             prefs[Keys.PUBLISH_TARGET_CHANNEL] = settings.publishTargetChannel.trim()
             prefs[Keys.BOT_SERVER_URL] = settings.botServerUrl.trim().trimEnd('/')
+            prefs[Keys.RESPONDER_MODE] = settings.responderModeEnum().name
         }
     }
+
+    suspend fun saveResponderMode(mode: ResponderMode) {
+        context.applicationContext.botSettingsDataStore.edit { prefs ->
+            prefs[Keys.RESPONDER_MODE] = mode.name
+            prefs[Keys.LIVE_AUTO_POLLING] = (mode == ResponderMode.PHONE)
+        }
+    }
+
+    private fun isFirebaseReady(): Boolean = runCatching {
+        FirebaseApp.getApps(context.applicationContext).isNotEmpty()
+    }.getOrDefault(false)
 
     /** Saves ONLY the channel post button template, target channel, and explicit auto-publish switch. */
     suspend fun saveChannelPostTemplateConfig(config: com.example.data.remote.ChannelPostTemplateConfig) {

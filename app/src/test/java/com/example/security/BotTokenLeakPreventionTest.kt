@@ -418,7 +418,8 @@ class BotTokenLeakPreventionTest {
                 CharmYarDatabase.MIGRATION_6_7,
                 CharmYarDatabase.MIGRATION_7_8,
                 CharmYarDatabase.MIGRATION_8_9,
-                CharmYarDatabase.MIGRATION_9_10
+                CharmYarDatabase.MIGRATION_9_10,
+                CharmYarDatabase.MIGRATION_10_11
             )
             .allowMainThreadQueries()
             .build()

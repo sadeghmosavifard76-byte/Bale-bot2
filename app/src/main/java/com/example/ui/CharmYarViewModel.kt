@@ -36,6 +36,10 @@ import com.example.data.local.database.entities.FollowUpScheduleEntity
 import com.example.data.local.database.entities.KnowledgeFolderEntity
 import com.example.data.local.database.entities.KnowledgeItemEntity
 import com.example.data.local.database.entities.OrderEntity
+import com.example.data.local.database.entities.SyncConflictEntity
+import com.example.data.local.database.entities.SyncStateEntity
+import com.example.data.model.ActiveResponderBannerInfo
+import com.example.data.model.ActiveResponderStatus
 import com.example.data.model.AiProvider
 import com.example.data.model.AiTrainingItem
 import com.example.data.model.AutoReplyRule
@@ -58,6 +62,7 @@ import com.example.data.model.MessageTemplate
 import com.example.data.model.ContentDraft
 import com.example.data.model.PaymentLink
 import com.example.data.model.PaymentStatus
+import com.example.data.model.ResponderMode
 import com.example.data.model.RuleCategory
 import com.example.data.model.formatToman
 import com.example.data.remote.BaleBotService
@@ -78,6 +83,12 @@ import com.example.service.BroadcastRecipientResolver
 import com.example.service.BroadcastRequest
 import com.example.service.PollingServiceState
 import com.example.service.ScheduledChannelPublishWorker
+import com.example.service.ServerBroadcastDispatchOutcome
+import com.example.service.ServerMessageDispatchOutcome
+import com.example.service.ServerSyncCoordinator
+import com.example.service.ServerSyncWorker
+import com.example.service.SyncCollection
+import com.example.service.SyncRunSummary
 import com.example.studio.ContentPolicyGuard
 import com.example.studio.PostTemplate
 import com.example.studio.PostTone
@@ -318,6 +329,36 @@ class CharmYarViewModel(
     private val _serverOrdersState = MutableStateFlow<ServerOrdersUiState>(ServerOrdersUiState.Idle)
     val serverOrdersState: StateFlow<ServerOrdersUiState> = _serverOrdersState.asStateFlow()
 
+    val serverSyncState: StateFlow<SyncStateEntity> = appContainer.serverSyncCoordinator
+        .observeSyncState()
+        .map { it ?: SyncStateEntity() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = SyncStateEntity()
+        )
+
+    val syncOutboxPendingCount: StateFlow<Int> = appContainer.serverSyncCoordinator
+        .observePendingCount()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = 0
+        )
+
+    val unresolvedSyncConflicts: StateFlow<List<SyncConflictEntity>> = appContainer.serverSyncCoordinator
+        .observeUnresolvedConflicts()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
+    val isServerSyncing: StateFlow<Boolean> = appContainer.serverSyncCoordinator.isSyncing
+
+    private val _lastServerSyncSummary = MutableStateFlow<SyncRunSummary?>(null)
+    val lastServerSyncSummary: StateFlow<SyncRunSummary?> = _lastServerSyncSummary.asStateFlow()
+
     val channelStatuses: StateFlow<List<ChannelMonitorStatus>> =
         appContainer.pendingChannelProductStore.channelStatuses
 
@@ -379,13 +420,25 @@ class CharmYarViewModel(
 
     val isLiveAutoResponderActive: StateFlow<Boolean> = combine(
         BalePollingService.isRunning,
-        preferencesRepository.settingsFlow
-    ) { running, settings ->
-        running || (settings.liveAutoPollingEnabled && settings.botToken.isNotBlank())
+        preferencesRepository.settingsFlow,
+        serverSyncState
+    ) { running, settings, syncSt ->
+        running || settings.isPhonePollingPermitted(syncSt.phoneFailoverActive)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
         initialValue = BalePollingService.isRunning.value
+    )
+
+    val activeResponderBanner: StateFlow<ActiveResponderBannerInfo> = combine(
+        preferencesRepository.settingsFlow,
+        serverSyncState
+    ) { settings, syncSt ->
+        settings.resolveActiveResponderBanner(syncSt.phoneFailoverActive)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = BotSettings().resolveActiveResponderBanner(false)
     )
 
     val pollingServiceState: StateFlow<PollingServiceState> = combine(
@@ -420,7 +473,19 @@ class CharmYarViewModel(
         crmStore = crmStore,
         recordVoiceDispatch = { appContainer.recordVoiceDispatch(it) },
         setBusy = { _isBusyAction.value = it },
-        showNotice = { showNotice(it) }
+        showNotice = { showNotice(it) },
+        dispatchViaServer = { targetChatId, captionText, mediaPath, asVoice ->
+            appContainer.serverSyncCoordinator.dispatchMessageViaServer(
+                settings = botSettings.value,
+                chatId = targetChatId,
+                text = captionText,
+                localMediaPath = mediaPath,
+                asVoice = asVoice
+            )
+        },
+        onOutgoingMessageRecorded = { msg ->
+            enqueueAndTriggerSync { enqueueMessageUpsert(msg) }
+        }
     )
 
     private val gatewayWebhookCoordinator = GatewayAndWebhookCoordinator(
@@ -496,15 +561,27 @@ class CharmYarViewModel(
 
     init {
         viewModelScope.launch {
-            preferencesRepository.settingsFlow
-                .map { it.liveAutoPollingEnabled && it.botToken.isNotBlank() }
+            var previousFailover = false
+            combine(
+                preferencesRepository.settingsFlow,
+                serverSyncState
+            ) { settings, syncSt ->
+                val failover = syncSt.phoneFailoverActive
+                settings.isPhonePollingPermitted(failover) to failover
+            }
                 .distinctUntilChanged()
-                .collectLatest { shouldRun ->
+                .collectLatest { (shouldRun, failoverActive) ->
                     if (shouldRun) {
                         BalePollingService.start(appContext)
                     } else if (BalePollingService.isRunning.value) {
                         BalePollingService.stop(appContext)
                     }
+                    if (previousFailover && !failoverActive) {
+                        // Server recovered from failover -> immediately sync any phone-collected updates to server
+                        val res = runCatching { appContainer.serverSyncCoordinator.syncNow() }.getOrNull()
+                        if (res != null) _lastServerSyncSummary.value = res
+                    }
+                    previousFailover = failoverActive
                 }
         }
         viewModelScope.launch {
@@ -516,12 +593,23 @@ class CharmYarViewModel(
             appContainer.connectivityMonitor.isOnline
                 .collectLatest { online ->
                     if (online) {
-                        val flushed = runCatching {
-                            appContainer.knowledgeServerSyncCoordinator.flushPendingQueue()
-                        }.getOrNull()
-                        if (flushed != null && flushed.sentCount > 0) {
-                            _knowledgeLastStatus.value = flushed.summaryFa
-                            showNotice("اتصال برقرار شد: ${flushed.sentCount} مورد آموزش به سرور ارسال شد.")
+                        val settings = preferencesRepository.settingsFlow.firstOrNull() ?: BotSettings()
+                        runCatching { appContainer.flushOfflineOutboundQueue(settings) }
+                        if (settings.isServerConfigured) {
+                            val syncRes = runCatching {
+                                appContainer.serverSyncCoordinator.syncNow(settings)
+                            }.getOrNull()
+                            if (syncRes != null) {
+                                _lastServerSyncSummary.value = syncRes
+                            }
+                        } else {
+                            val flushed = runCatching {
+                                appContainer.knowledgeServerSyncCoordinator.flushPendingQueue()
+                            }.getOrNull()
+                            if (flushed != null && flushed.sentCount > 0) {
+                                _knowledgeLastStatus.value = flushed.summaryFa
+                                showNotice("اتصال برقرار شد: ${flushed.sentCount} مورد آموزش به سرور ارسال شد.")
+                            }
                         }
                     }
                 }
@@ -532,7 +620,11 @@ class CharmYarViewModel(
                 .distinctUntilChanged()
                 .collectLatest { (configured, _) ->
                     if (configured) {
-                        runCatching { appContainer.knowledgeServerSyncCoordinator.flushPendingQueue() }
+                        runCatching { ServerSyncWorker.enqueueImmediate(appContext) }
+                        val summary = runCatching { appContainer.serverSyncCoordinator.syncNow() }.getOrNull()
+                        if (summary != null) {
+                            _lastServerSyncSummary.value = summary
+                        }
                         refreshServerStatsAndOrders(silent = true)
                     } else {
                         _serverStatsState.value = ServerStatsUiState.NotConfigured
@@ -542,33 +634,119 @@ class CharmYarViewModel(
         }
     }
 
+    private fun enqueueAndTriggerSync(block: suspend ServerSyncCoordinator.() -> Unit) {
+        viewModelScope.launch {
+            runCatching { appContainer.serverSyncCoordinator.block() }
+            val currentSettings = preferencesRepository.settingsFlow.firstOrNull() ?: botSettings.value
+            if (currentSettings.isServerConfigured && appContainer.connectivityMonitor.refreshNow()) {
+                val res = runCatching { appContainer.serverSyncCoordinator.syncNow(currentSettings) }.getOrNull()
+                if (res != null) {
+                    _lastServerSyncSummary.value = res
+                }
+            }
+        }
+    }
+
+    fun syncServerNow() {
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            try {
+                val summary = appContainer.serverSyncCoordinator.syncNow()
+                _lastServerSyncSummary.value = summary
+                showNotice(summary.summaryFa)
+                if (botSettings.value.isServerConfigured) {
+                    refreshServerStatsAndOrders(silent = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showNotice("خطا در همگام‌سازی: ${SecretMasker.safeMessage(e)}")
+            } finally {
+                _isBusyAction.value = false
+            }
+        }
+    }
+
+    fun syncAllSnapshotToServer() {
+        viewModelScope.launch {
+            _isBusyAction.value = true
+            try {
+                val summary = appContainer.serverSyncCoordinator.enqueueFullSnapshotAndSync()
+                _lastServerSyncSummary.value = summary
+                showNotice(summary.summaryFa)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showNotice("خطا در همگام‌سازی کامل داده‌ها: ${SecretMasker.safeMessage(e)}")
+            } finally {
+                _isBusyAction.value = false
+            }
+        }
+    }
+
+    fun resolveConflictKeepPhone(conflictId: String) {
+        viewModelScope.launch {
+            appContainer.serverSyncCoordinator.resolveConflictKeepPhone(conflictId)
+                .onSuccess {
+                    val summary = runCatching { appContainer.serverSyncCoordinator.syncNow() }.getOrNull()
+                    if (summary != null) _lastServerSyncSummary.value = summary
+                    showNotice("نسخه گوشی برای ارسال به سرور انتخاب شد.")
+                }
+                .onFailure { showNotice("خطا در رفع تعارض: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
+    fun resolveConflictUseServer(conflictId: String) {
+        viewModelScope.launch {
+            appContainer.serverSyncCoordinator.resolveConflictUseServer(conflictId)
+                .onSuccess { showNotice("نسخه سرور روی گوشی اعمال شد.") }
+                .onFailure { showNotice("خطا در اعمال نسخه سرور: ${SecretMasker.safeMessage(it)}") }
+        }
+    }
+
     override fun onCleared() {
         voiceCoordinator.onCleared()
         super.onCleared()
     }
 
-    fun setLiveAutoPolling(enabled: Boolean) {
+    fun setResponderMode(mode: ResponderMode) {
         viewModelScope.launch {
             val current = botSettings.value
-            if (enabled && current.botToken.isBlank()) {
-                showNotice("برای روشن کردن پاسخگوی خودکار، ابتدا توکن ربات بله را در تنظیمات (⚙️) ذخیره کنید.")
+            if (mode == ResponderMode.PHONE && current.botToken.isBlank()) {
+                showNotice("برای پاسخ‌گویی دستی از گوشی، ابتدا توکن ربات بله را در بخش اتصالات وارد کنید.")
                 return@launch
             }
+            if (mode == ResponderMode.AUTO_FAILOVER && (current.botToken.isBlank() || !current.isServerConfigured)) {
+                showNotice("برای پشتیبانی خودکار ۳ دقیقه‌ای، هم سرور و هم توکن ربات بله باید تنظیم شده باشند.")
+                return@launch
+            }
+            preferencesRepository.saveResponderMode(mode)
             val updated = current.copy(
-                liveAutoPollingEnabled = enabled,
-                aiAutoAssistEnabled = if (enabled) true else current.aiAutoAssistEnabled
+                responderMode = mode.name,
+                liveAutoPollingEnabled = mode == ResponderMode.PHONE,
+                aiAutoAssistEnabled = if (mode == ResponderMode.PHONE) true else current.aiAutoAssistEnabled
             )
             preferencesRepository.saveSettings(updated)
-            if (enabled) {
-                preferencesRepository.savePollingStatusNote("")
+            preferencesRepository.savePollingStatusNote("")
+            enqueueAndTriggerSync { enqueueSettingsCollections(updated) }
+
+            val failover = serverSyncState.value.phoneFailoverActive
+            if (updated.isPhonePollingPermitted(failover)) {
                 BalePollingService.start(appContext)
-                showNotice("سرویس پس‌زمینه پاسخگوی خودکار AI روشن شد! (در اندروید ۱۵ پس از سقف ۶ ساعته dataSync، ادامه پایش خودکار به WorkManager سپرده می‌شود).")
             } else {
-                preferencesRepository.savePollingStatusNote("")
                 BalePollingService.stop(appContext)
-                showNotice("سرویس پس‌زمینه پاسخگوی خودکار متوقف شد.")
             }
+            val msg = when (mode) {
+                ResponderMode.SERVER -> "حالت سرور (پیش‌فرض) فعال شد؛ پاسخ‌گویی با سرور است و پایش مستقیم گوشی خاموش شد."
+                ResponderMode.PHONE -> "حالت پاسخ‌گوی دستی گوشی روشن شد (مراقب پاسخ تکراری در صورت روشن بودن سرور باشید)."
+                ResponderMode.AUTO_FAILOVER -> "حالت پشتیبانی خودکار (قطع بیش از ۳ دقیقه سرور) فعال شد."
+            }
+            showNotice(msg)
         }
+    }
+
+    fun setLiveAutoPolling(enabled: Boolean) {
+        setResponderMode(if (enabled) ResponderMode.PHONE else ResponderMode.SERVER)
     }
 
     // --- CRM Thread Star / Read / Unread ---
@@ -623,8 +801,14 @@ class CharmYarViewModel(
     fun saveProduct(product: LeatherProduct) {
         viewModelScope.launch {
             val isNewProduct = product.id.isBlank()
-            shopRepository.saveProduct(product)
+            val effectiveProduct = if (isNewProduct) {
+                product.copy(id = UUID.randomUUID().toString())
+            } else {
+                product
+            }
+            shopRepository.saveProduct(effectiveProduct)
                 .onSuccess {
+                    enqueueAndTriggerSync { enqueueProductUpsert(effectiveProduct) }
                     val settings = botSettings.value
                     val template = settings.channelPostTemplateConfig()
                     if (isNewProduct &&
@@ -632,9 +816,9 @@ class CharmYarViewModel(
                         settings.botToken.isNotBlank() &&
                         template.defaultTargetChannel.isNotBlank()
                     ) {
-                        val caption = ChannelPostTemplateConfig.buildDefaultPostText(product, settings.shopName)
+                        val caption = ChannelPostTemplateConfig.buildDefaultPostText(effectiveProduct, settings.shopName)
                         val outcome = appContainer.channelProductPublisher.publishProductPost(
-                            product = product,
+                            product = effectiveProduct,
                             channelTarget = template.defaultTargetChannel,
                             captionText = caption,
                             buttons = template.orderedButtons(),
@@ -722,6 +906,8 @@ class CharmYarViewModel(
     fun saveChannelPostTemplateConfig(config: ChannelPostTemplateConfig) {
         viewModelScope.launch {
             preferencesRepository.saveChannelPostTemplateConfig(config)
+            val saved = preferencesRepository.settingsFlow.firstOrNull() ?: botSettings.value
+            enqueueAndTriggerSync { enqueueSettingsCollections(saved) }
             val autoLabel = if (config.autoPublishNewProductsEnabled) "روشن" else "خاموش"
             showNotice("تنظیمات انتشار کانال و دکمه‌های شیشه‌ای ذخیره شد (ارسال خودکار: $autoLabel).")
         }
@@ -747,6 +933,7 @@ class CharmYarViewModel(
             isAuthorizedTeamGroup = isAuthorizedTeamGroup,
             conversationLearningEnabled = conversationLearningEnabled
         )
+        enqueueAndTriggerSync { enqueueGroupConfigsSync() }
         showNotice("تنظیمات گروه «${saved.chatTitle}» ذخیره شد (حالت: ${saved.mode.faLabel}).")
     }
 
@@ -756,6 +943,7 @@ class CharmYarViewModel(
             mode = mode,
             isAuthorizedTeamGroup = isAuthorizedTeamGroup
         )
+        enqueueAndTriggerSync { enqueueGroupConfigsSync() }
         val label = if (isAuthorizedTeamGroup && mode == GroupBotMode.TEAM_ASSISTANT) {
             "دستیار تیم (مجاز)"
         } else {
@@ -766,6 +954,7 @@ class CharmYarViewModel(
 
     fun setManagedGroupLearningEnabled(chatId: String, enabled: Boolean) {
         appContainer.groupManagementStore.setGroupConversationLearning(chatId, enabled)
+        enqueueAndTriggerSync { enqueueGroupConfigsSync() }
         showNotice(
             if (enabled) "یادگیری از مکالمه گروه (با پاک‌سازی اطلاعات شخصی و تأیید مدیر) روشن شد."
             else "یادگیری از مکالمه گروه خاموش شد."
@@ -774,12 +963,14 @@ class CharmYarViewModel(
 
     fun removeManagedGroup(chatId: String) {
         appContainer.groupManagementStore.removeGroup(chatId)
+        enqueueAndTriggerSync { enqueueDelete(SyncCollection.CHANNELS, "group_$chatId") }
         showNotice("گروه از فهرست حذف شد.")
     }
 
     fun addDefinedGroupAdmin(identifier: String, displayName: String) {
         val added = appContainer.groupManagementStore.addAdmin(identifier, displayName)
         if (added != null) {
+            enqueueAndTriggerSync { enqueueGroupConfigsSync() }
             showNotice("ادمین «${added.displayName}» با مجوز دستور و آموزش به ربات اضافه شد.")
         } else {
             showNotice("شناسه کاربری یا @آیدی ادمین را وارد کنید.")
@@ -788,6 +979,7 @@ class CharmYarViewModel(
 
     fun removeDefinedGroupAdmin(adminId: String) {
         appContainer.groupManagementStore.removeAdmin(adminId)
+        enqueueAndTriggerSync { enqueueGroupConfigsSync() }
         showNotice("ادمین از فهرست مجاز حذف شد.")
     }
 
@@ -818,7 +1010,10 @@ class CharmYarViewModel(
     fun deleteProduct(productId: String) {
         viewModelScope.launch {
             shopRepository.deleteProduct(productId)
-                .onSuccess { showNotice("محصول از کاتالوگ حذف شد.") }
+                .onSuccess {
+                    enqueueAndTriggerSync { enqueueProductDelete(productId) }
+                    showNotice("محصول از کاتالوگ حذف شد.")
+                }
                 .onFailure { showNotice("خطا در حذف محصول: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -827,7 +1022,13 @@ class CharmYarViewModel(
         viewModelScope.launch {
             _isBusyAction.value = true
             shopRepository.seedStarterLeatherTemplates()
-                .onSuccess { showNotice("۲۰ مدل نمونه محصول چرم و ۴ قانون پاسخ خودکار به کاتالوگ اضافه شد.") }
+                .onSuccess {
+                    enqueueAndTriggerSync {
+                        appContainer.database.leatherProductDao().getAllOnce().forEach { enqueueProductUpsert(it.toDomain()) }
+                        appContainer.database.autoReplyRuleDao().getAllOnce().forEach { enqueueAutoRuleUpsert(it.toDomain()) }
+                    }
+                    showNotice("۲۰ مدل نمونه محصول چرم و ۴ قانون پاسخ خودکار به کاتالوگ اضافه شد.")
+                }
                 .onFailure { showNotice("خطا در بارگذاری نمونه: ${SecretMasker.safeMessage(it)}") }
             _isBusyAction.value = false
         }
@@ -866,9 +1067,11 @@ class CharmYarViewModel(
 
     fun sendProductCardToBale(product: LeatherProduct, chatId: String) {
         viewModelScope.launch {
-            val token = botSettings.value.botToken
-            if (token.isBlank()) {
-                showNotice("ابتدا توکن ربات بله را در تنظیمات ربات وارد کنید.")
+            val settings = botSettings.value
+            val token = settings.botToken
+            val preferServer = settings.responderModeEnum() == ResponderMode.SERVER && settings.isServerConfigured
+            if (!preferServer && token.isBlank()) {
+                showNotice("ابتدا توکن ربات بله یا سرور را در تنظیمات وارد کنید.")
                 return@launch
             }
             val resolvedChatId = BroadcastRecipientResolver.normalizeSingleTarget(
@@ -884,8 +1087,43 @@ class CharmYarViewModel(
                 if (product.colors.isNotBlank()) append("🎨 رنگ: ${product.colors}\n")
                 if (product.description.isNotBlank()) append("\n${product.description}")
             }
-            val payUrl = product.paymentUrl?.takeIf { it.isNotBlank() }
             val img = product.imageUrl?.trim().orEmpty()
+            val localMediaPath = if (img.startsWith("file://") || img.startsWith("content://") || (img.isNotBlank() && File(img).exists())) img else ""
+            if (preferServer) {
+                when (val srvOut = appContainer.serverSyncCoordinator.dispatchMessageViaServer(
+                    settings = settings,
+                    chatId = resolvedChatId,
+                    text = caption,
+                    localMediaPath = localMediaPath,
+                    asVoice = false
+                )) {
+                    is ServerMessageDispatchOutcome.Sent -> {
+                        val msg = crmStore.appendOutgoing(
+                            chatId = resolvedChatId,
+                            customerName = "مشتری $resolvedChatId",
+                            customerUsername = "",
+                            text = caption,
+                            replySource = "SELLER_MANUAL",
+                            photoUrl = product.imageUrl
+                        )
+                        enqueueAndTriggerSync { enqueueMessageUpsert(msg) }
+                        showNotice("کارت محصول از طریق سرور به چت $resolvedChatId ارسال شد.")
+                        return@launch
+                    }
+                    is ServerMessageDispatchOutcome.FeatureUnsupported -> {
+                        if (token.isBlank()) {
+                            showNotice(srvOut.messageFa)
+                            return@launch
+                        }
+                        showNotice("${srvOut.messageFa} ارسال مستقیم از گوشی انجام می‌شود…")
+                    }
+                    is ServerMessageDispatchOutcome.Failed -> {
+                        showNotice(srvOut.messageFa)
+                        return@launch
+                    }
+                }
+            }
+            val payUrl = product.paymentUrl?.takeIf { it.isNotBlank() }
             val result = when {
                 img.startsWith("file://", ignoreCase = true) || img.startsWith("content://", ignoreCase = true) -> {
                     baleService.sendPhotoByUri(
@@ -920,7 +1158,7 @@ class CharmYarViewModel(
             }
             result
                 .onSuccess {
-                    crmStore.appendOutgoing(
+                    val msg = crmStore.appendOutgoing(
                         chatId = resolvedChatId,
                         customerName = "مشتری $resolvedChatId",
                         customerUsername = "",
@@ -928,6 +1166,7 @@ class CharmYarViewModel(
                         replySource = "SELLER_MANUAL",
                         photoUrl = product.imageUrl
                     )
+                    enqueueAndTriggerSync { enqueueMessageUpsert(msg) }
                     showNotice("کارت محصول با موفقیت به چت $resolvedChatId در بله ارسال شد.")
                 }
                 .onFailure { showNotice("خطا در ارسال به بله: ${SecretMasker.safeMessage(it)}") }
@@ -937,8 +1176,16 @@ class CharmYarViewModel(
     // --- Auto-Replies ---
     fun saveAutoReply(rule: AutoReplyRule) {
         viewModelScope.launch {
-            shopRepository.saveAutoReply(rule)
-                .onSuccess { showNotice("قانون پاسخ خودکار ذخیره شد.") }
+            val effectiveRule = if (rule.id.isBlank()) {
+                rule.copy(id = UUID.randomUUID().toString())
+            } else {
+                rule
+            }
+            shopRepository.saveAutoReply(effectiveRule)
+                .onSuccess {
+                    enqueueAndTriggerSync { enqueueAutoRuleUpsert(effectiveRule) }
+                    showNotice("قانون پاسخ خودکار ذخیره شد.")
+                }
                 .onFailure { showNotice("خطا در ذخیره قانون: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -946,6 +1193,11 @@ class CharmYarViewModel(
     fun toggleAutoReply(ruleId: String, active: Boolean) {
         viewModelScope.launch {
             shopRepository.toggleAutoReply(ruleId, active)
+                .onSuccess {
+                    currentAutoReplies().firstOrNull { it.id == ruleId }?.let { rule ->
+                        enqueueAndTriggerSync { enqueueAutoRuleUpsert(rule.copy(active = active)) }
+                    }
+                }
                 .onFailure { showNotice("خطا در تغییر وضعیت: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -953,7 +1205,10 @@ class CharmYarViewModel(
     fun deleteAutoReply(ruleId: String) {
         viewModelScope.launch {
             shopRepository.deleteAutoReply(ruleId)
-                .onSuccess { showNotice("قانون پاسخ خودکار حذف شد.") }
+                .onSuccess {
+                    enqueueAndTriggerSync { enqueueAutoRuleDelete(ruleId) }
+                    showNotice("قانون پاسخ خودکار حذف شد.")
+                }
                 .onFailure { showNotice("خطا در حذف قانون: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -972,7 +1227,12 @@ class CharmYarViewModel(
     fun createPaymentLink(link: PaymentLink) {
         viewModelScope.launch {
             shopRepository.createPaymentLink(link)
-                .onSuccess { showNotice("فاکتور و روش پرداخت با موفقیت ثبت شد.") }
+                .onSuccess { createdId ->
+                    appContainer.database.paymentLinkDao().findById(createdId)?.toDomain()?.let { saved ->
+                        enqueueAndTriggerSync { enqueuePaymentLinkUpsert(saved) }
+                    }
+                    showNotice("فاکتور و روش پرداخت با موفقیت ثبت شد.")
+                }
                 .onFailure { showNotice("خطا در ثبت لینک پرداخت: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -981,6 +1241,9 @@ class CharmYarViewModel(
         viewModelScope.launch {
             shopRepository.updatePaymentStatus(linkId, status)
                 .onSuccess {
+                    appContainer.database.paymentLinkDao().findById(linkId)?.toDomain()?.let { saved ->
+                        enqueueAndTriggerSync { enqueuePaymentLinkUpsert(saved) }
+                    }
                     if (status == PaymentStatus.PAID) {
                         val links = (paymentLinksState.value as? DataState.Success)?.data.orEmpty()
                         links.firstOrNull { it.id == linkId }?.let { recordPaidLifecycleHook(it) }
@@ -1014,6 +1277,9 @@ class CharmYarViewModel(
                 _isBusyAction.value = false
                 showNotice("خطا در به‌روزرسانی وضعیت سفارش: ${SecretMasker.safeMessage(updateRes.exceptionOrNull())}")
                 return@launch
+            }
+            appContainer.database.paymentLinkDao().findById(order.id)?.toDomain()?.let { saved ->
+                enqueueAndTriggerSync { enqueuePaymentLinkUpsert(saved) }
             }
             if (targetStatus == PaymentStatus.PAID) {
                 recordPaidLifecycleHook(order)
@@ -1052,7 +1318,10 @@ class CharmYarViewModel(
     fun deletePaymentLink(linkId: String) {
         viewModelScope.launch {
             shopRepository.deletePaymentLink(linkId)
-                .onSuccess { showNotice("رکورد لینک پرداخت حذف شد.") }
+                .onSuccess {
+                    enqueueAndTriggerSync { enqueuePaymentLinkDelete(linkId) }
+                    showNotice("رکورد لینک پرداخت حذف شد.")
+                }
                 .onFailure { showNotice("خطا در حذف: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -1080,16 +1349,47 @@ class CharmYarViewModel(
     // --- Contacts & Broadcasts ---
     fun addContact(contact: BotContact) {
         viewModelScope.launch {
-            shopRepository.addContact(contact)
-                .onSuccess { showNotice("مخاطب/کانال بله ذخیره شد.") }
+            val effectiveContact = if (contact.id.isBlank()) {
+                contact.copy(id = contact.chatId.trim().ifBlank { UUID.randomUUID().toString() })
+            } else {
+                contact
+            }
+            shopRepository.addContact(effectiveContact)
+                .onSuccess {
+                    enqueueAndTriggerSync {
+                        val existingCust = appContainer.database.customerDao().getByChatId(effectiveContact.chatId.trim())
+                        if (existingCust != null) {
+                            enqueueCustomerUpsert(
+                                customer = existingCust,
+                                meta = appContainer.database.crmCustomerMetaDao().getByChatId(existingCust.chatId),
+                                segment = effectiveContact.segment
+                            )
+                        } else {
+                            val payload = org.json.JSONObject().apply {
+                                put("chatId", effectiveContact.chatId.trim())
+                                put("fullName", effectiveContact.displayName.trim())
+                                put("baleUsername", effectiveContact.username.trim())
+                                put("segment", effectiveContact.segment)
+                                put("managerNotes", effectiveContact.notes.trim())
+                            }
+                            enqueuePut(SyncCollection.CUSTOMERS, effectiveContact.chatId.trim(), payload)
+                        }
+                    }
+                    showNotice("مخاطب/کانال بله ذخیره شد.")
+                }
                 .onFailure { showNotice("خطا در ذخیره مخاطب: ${SecretMasker.safeMessage(it)}") }
         }
     }
 
     fun deleteContact(contactId: String) {
         viewModelScope.launch {
+            val existing = currentContacts().firstOrNull { it.id == contactId }
             shopRepository.deleteContact(contactId)
-                .onSuccess { showNotice("مخاطب حذف شد.") }
+                .onSuccess {
+                    val syncId = existing?.chatId?.ifBlank { contactId } ?: contactId
+                    enqueueAndTriggerSync { enqueueDelete(SyncCollection.CUSTOMERS, syncId) }
+                    showNotice("مخاطب حذف شد.")
+                }
                 .onFailure { showNotice("خطا در حذف مخاطب: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -1119,10 +1419,66 @@ class CharmYarViewModel(
         rateLimitDelayMs: Long = botSettings.value.broadcastRateLimitMs
     ) {
         viewModelScope.launch {
-            val token = botSettings.value.botToken
-            if (token.isBlank()) {
-                showNotice("برای ارسال پیام انبوه واقعی در بله، ابتدا توکن ربات را در تنظیمات وارد کنید.")
+            val settings = botSettings.value
+            val token = settings.botToken
+            val preferServer = settings.responderModeEnum() == ResponderMode.SERVER && settings.isServerConfigured
+            if (!preferServer && token.isBlank()) {
+                showNotice("برای ارسال پیام انبوه واقعی در بله، ابتدا توکن ربات یا سرور را در تنظیمات وارد کنید.")
                 return@launch
+            }
+
+            preferencesRepository.saveBroadcastRateLimitMs(rateLimitDelayMs)
+            val resolvedCategory = segmentFilter?.name ?: "ALL"
+            val campaignTitle = title.ifBlank { "کمپین پیام انبوه بله" }
+            val localMediaPath = selectedPhotoUri?.toString()
+                ?: voiceFile?.absolutePath
+                ?: ""
+
+            if (preferServer) {
+                _isBusyAction.value = true
+                val srvRes = appContainer.serverSyncCoordinator.dispatchBroadcastViaServer(
+                    settings = settings,
+                    title = campaignTitle,
+                    messageText = messageText,
+                    category = resolvedCategory,
+                    localMediaPath = localMediaPath,
+                    paymentUrl = paymentUrl,
+                    rateLimitMs = rateLimitDelayMs.coerceIn(150L, 5_000L)
+                )
+                _isBusyAction.value = false
+                when (srvRes) {
+                    is ServerBroadcastDispatchOutcome.Dispatched -> {
+                        val st = srvRes.status
+                        val campaign = BroadcastCampaign(
+                            id = st.id.ifBlank { UUID.randomUUID().toString() },
+                            title = campaignTitle,
+                            messageText = messageText,
+                            category = segmentFilter?.faLabel ?: "همه مخاطبین",
+                            hasPhoto = localMediaPath.isNotBlank() || photoUrlFallback.isNotBlank(),
+                            paymentUrl = paymentUrl,
+                            recipientCount = st.recipientCount,
+                            deliveredCount = st.deliveredCount,
+                            failedCount = st.failedCount,
+                            status = st.status
+                        )
+                        shopRepository.logBroadcastCampaign(campaign)
+                        enqueueAndTriggerSync { enqueueBroadcastUpsert(campaign) }
+                        voiceCoordinator.consumePreviewIfMatches(voiceFile)
+                        showNotice("ارسال گروهی در سرور ثبت شد (${st.deliveredCount} از ${st.recipientCount} تحویل‌شده).")
+                        return@launch
+                    }
+                    is ServerBroadcastDispatchOutcome.FeatureUnsupported -> {
+                        if (token.isBlank()) {
+                            showNotice(srvRes.messageFa)
+                            return@launch
+                        }
+                        showNotice("${srvRes.messageFa} ارسال گروهی از گوشی ادامه می‌یابد…")
+                    }
+                    is ServerBroadcastDispatchOutcome.Failed -> {
+                        showNotice(srvRes.messageFa)
+                        return@launch
+                    }
+                }
             }
 
             val savedIds = currentContacts()
@@ -1142,9 +1498,8 @@ class CharmYarViewModel(
                 return@launch
             }
 
-            preferencesRepository.saveBroadcastRateLimitMs(rateLimitDelayMs)
             val request = BroadcastRequest(
-                title = title.ifBlank { "کمپین پیام انبوه بله" },
+                title = campaignTitle,
                 messageText = messageText,
                 segmentLabel = segmentFilter?.faLabel ?: "همه مخاطبین",
                 recipients = recipients,
@@ -1156,12 +1511,18 @@ class CharmYarViewModel(
             )
             val outcome = appContainer.broadcastEngine.startNewCampaign(request)
             if (outcome.completed && outcome.campaignLog != null) {
-                shopRepository.logBroadcastCampaign(outcome.campaignLog)
+                val effectiveCampaign = if (outcome.campaignLog.id.isBlank()) {
+                    outcome.campaignLog.copy(id = UUID.randomUUID().toString())
+                } else {
+                    outcome.campaignLog
+                }
+                shopRepository.logBroadcastCampaign(effectiveCampaign)
+                enqueueAndTriggerSync { enqueueBroadcastUpsert(effectiveCampaign) }
                 voiceCoordinator.consumePreviewIfMatches(voiceFile)
                 val failHint = outcome.failureReasons.entries.firstOrNull()?.let { (id, reason) ->
                     " | علت ($id): $reason"
                 }.orEmpty()
-                showNotice("ارسال انبوه پایان یافت: ${outcome.campaignLog.deliveredCount} موفق، ${outcome.campaignLog.failedCount} ناموفق.$failHint")
+                showNotice("ارسال انبوه پایان یافت: ${effectiveCampaign.deliveredCount} موفق، ${effectiveCampaign.failedCount} ناموفق.$failHint")
             } else if (outcome.paused) {
                 showNotice("ارسال انبوه موقتاً متوقف شد. هر زمان خواستید دکمه «ادامه ارسال» را بزنید.")
             }
@@ -1176,11 +1537,17 @@ class CharmYarViewModel(
         viewModelScope.launch {
             val outcome = appContainer.broadcastEngine.resumeCampaign(botSettings.value.broadcastRateLimitMs)
             if (outcome.completed && outcome.campaignLog != null) {
-                shopRepository.logBroadcastCampaign(outcome.campaignLog)
+                val effectiveCampaign = if (outcome.campaignLog.id.isBlank()) {
+                    outcome.campaignLog.copy(id = UUID.randomUUID().toString())
+                } else {
+                    outcome.campaignLog
+                }
+                shopRepository.logBroadcastCampaign(effectiveCampaign)
+                enqueueAndTriggerSync { enqueueBroadcastUpsert(effectiveCampaign) }
                 val failHint = outcome.failureReasons.entries.firstOrNull()?.let { (id, reason) ->
                     " | علت ($id): $reason"
                 }.orEmpty()
-                showNotice("ادامه ارسال انبوه تکمیل شد: ${outcome.campaignLog.deliveredCount} موفق، ${outcome.campaignLog.failedCount} ناموفق.$failHint")
+                showNotice("ادامه ارسال انبوه تکمیل شد: ${effectiveCampaign.deliveredCount} موفق، ${effectiveCampaign.failedCount} ناموفق.$failHint")
             }
         }
     }
@@ -1244,9 +1611,11 @@ class CharmYarViewModel(
         matchedRuleId: String? = null
     ) {
         viewModelScope.launch {
-            val token = botSettings.value.botToken
-            if (token.isBlank()) {
-                showNotice("توکن ربات بله تنظیم نشده است.")
+            val settings = botSettings.value
+            val token = settings.botToken
+            val preferServer = settings.responderModeEnum() == ResponderMode.SERVER && settings.isServerConfigured
+            if (!preferServer && token.isBlank()) {
+                showNotice("توکن ربات بله یا سرور تنظیم نشده است.")
                 return@launch
             }
             val cleanText = replyText.trim()
@@ -1269,6 +1638,51 @@ class CharmYarViewModel(
 
             _isBusyAction.value = true
             val prodImg = product?.imageUrl?.trim().orEmpty()
+            val localMediaPath = galleryUri?.toString()
+                ?: if (prodImg.startsWith("file://") || prodImg.startsWith("content://") || (prodImg.isNotBlank() && File(prodImg).exists())) prodImg else ""
+
+            if (preferServer) {
+                val srvOut = appContainer.serverSyncCoordinator.dispatchMessageViaServer(
+                    settings = settings,
+                    chatId = chatId,
+                    text = finalCaption,
+                    localMediaPath = localMediaPath,
+                    asVoice = false
+                )
+                when (srvOut) {
+                    is ServerMessageDispatchOutcome.Sent -> {
+                        _isBusyAction.value = false
+                        if (!matchedRuleId.isNullOrBlank()) {
+                            shopRepository.incrementAutoReplyCount(matchedRuleId)
+                        }
+                        val msg = crmStore.appendOutgoing(
+                            chatId = chatId,
+                            customerName = customerName,
+                            customerUsername = customerUsername,
+                            text = finalCaption,
+                            replySource = "SELLER_MANUAL",
+                            photoUrl = product?.imageUrl ?: galleryUri?.toString()
+                        )
+                        enqueueAndTriggerSync { enqueueMessageUpsert(msg) }
+                        showNotice("پیام از طریق سرور برای مشتری ارسال شد.")
+                        return@launch
+                    }
+                    is ServerMessageDispatchOutcome.FeatureUnsupported -> {
+                        if (token.isBlank()) {
+                            _isBusyAction.value = false
+                            showNotice(srvOut.messageFa)
+                            return@launch
+                        }
+                        showNotice("${srvOut.messageFa} ارسال مستقیم از گوشی انجام می‌شود…")
+                    }
+                    is ServerMessageDispatchOutcome.Failed -> {
+                        _isBusyAction.value = false
+                        showNotice(srvOut.messageFa)
+                        return@launch
+                    }
+                }
+            }
+
             val result = when {
                 galleryUri != null -> baleService.sendPhotoByUri(
                     context = appContext,
@@ -1313,7 +1727,7 @@ class CharmYarViewModel(
                     if (!matchedRuleId.isNullOrBlank()) {
                         shopRepository.incrementAutoReplyCount(matchedRuleId)
                     }
-                    crmStore.appendOutgoing(
+                    val msg = crmStore.appendOutgoing(
                         chatId = chatId,
                         customerName = customerName,
                         customerUsername = customerUsername,
@@ -1321,6 +1735,7 @@ class CharmYarViewModel(
                         replySource = "SELLER_MANUAL",
                         photoUrl = product?.imageUrl ?: galleryUri?.toString()
                     )
+                    enqueueAndTriggerSync { enqueueMessageUpsert(msg) }
                     showNotice("پیام${if (galleryUri != null || !product?.imageUrl.isNullOrBlank()) " همراه با عکس" else ""} به مشتری ارسال شد.")
                 }
                 .onFailure { showNotice("خطا در ارسال پاسخ: ${SecretMasker.safeMessage(it)}") }
@@ -1385,7 +1800,13 @@ class CharmYarViewModel(
         onStatus = onStatus
     )
 
-    fun saveDefaultTtsConfig(config: TtsConfig) = voiceCoordinator.saveDefaultTtsConfig(config)
+    fun saveDefaultTtsConfig(config: TtsConfig) {
+        voiceCoordinator.saveDefaultTtsConfig(config)
+        enqueueAndTriggerSync {
+            val saved = preferencesRepository.settingsFlow.firstOrNull() ?: botSettings.value
+            enqueueSettingsCollections(saved)
+        }
+    }
 
     fun speakAiText(text: String) = voiceCoordinator.speakAiText(text)
 
@@ -1473,6 +1894,22 @@ class CharmYarViewModel(
             }
             offlineShopRepository.saveAiKnowledge(effectiveItem)
                 .onSuccess {
+                    enqueueAndTriggerSync {
+                        val folderId = KnowledgeFolderEntity.mapCategoryToDefaultFolderId(
+                            "${effectiveItem.category} ${effectiveItem.title}"
+                        )
+                        enqueueKnowledgeItemUpsert(
+                            KnowledgeItemEntity(
+                                id = effectiveItem.id,
+                                folderId = folderId,
+                                title = effectiveItem.title,
+                                content = effectiveItem.content,
+                                sourceType = KnowledgeItemEntity.SOURCE_TEXT,
+                                enabled = effectiveItem.enabled
+                            ),
+                            folderSlug = effectiveItem.category
+                        )
+                    }
                     appContainer.knowledgeServerSyncCoordinator.syncLegacyItemUpsert(effectiveItem)
                     showNotice("دانش جدید در دیتابیس محلی و صف همگام‌سازی سرور ثبت شد.")
                 }
@@ -1486,9 +1923,23 @@ class CharmYarViewModel(
                 .onSuccess {
                     val existing = aiTrainingItems.value.firstOrNull { it.id == itemId }
                     if (existing != null) {
-                        appContainer.knowledgeServerSyncCoordinator.syncLegacyItemUpsert(
-                            existing.copy(enabled = enabled)
-                        )
+                        val toggled = existing.copy(enabled = enabled)
+                        enqueueAndTriggerSync {
+                            enqueueKnowledgeItemUpsert(
+                                KnowledgeItemEntity(
+                                    id = toggled.id,
+                                    folderId = KnowledgeFolderEntity.mapCategoryToDefaultFolderId(
+                                        "${toggled.category} ${toggled.title}"
+                                    ),
+                                    title = toggled.title,
+                                    content = toggled.content,
+                                    sourceType = KnowledgeItemEntity.SOURCE_TEXT,
+                                    enabled = toggled.enabled
+                                ),
+                                folderSlug = toggled.category
+                            )
+                        }
+                        appContainer.knowledgeServerSyncCoordinator.syncLegacyItemUpsert(toggled)
                     }
                 }
         }
@@ -1498,6 +1949,7 @@ class CharmYarViewModel(
         viewModelScope.launch {
             offlineShopRepository.deleteAiKnowledge(itemId)
                 .onSuccess {
+                    enqueueAndTriggerSync { enqueueKnowledgeItemDelete(itemId) }
                     appContainer.knowledgeServerSyncCoordinator.syncItemDelete(itemId)
                     showNotice("مورد آموزشی حذف شد.")
                 }
@@ -1508,8 +1960,16 @@ class CharmYarViewModel(
     // --- Message Templates CRUD (Room table: message_templates) ---
     fun saveMessageTemplate(template: MessageTemplate) {
         viewModelScope.launch {
-            offlineShopRepository.saveMessageTemplate(template)
-                .onSuccess { showNotice("قالب پیام جدید ذخیره شد.") }
+            val effective = if (template.id.isBlank()) {
+                template.copy(id = "tpl_${UUID.randomUUID().toString().take(8)}")
+            } else {
+                template
+            }
+            offlineShopRepository.saveMessageTemplate(effective)
+                .onSuccess {
+                    enqueueAndTriggerSync { enqueueTemplateUpsert(effective) }
+                    showNotice("قالب پیام جدید ذخیره شد.")
+                }
                 .onFailure { showNotice("خطا در ذخیره قالب پیام: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -1517,7 +1977,10 @@ class CharmYarViewModel(
     fun deleteMessageTemplate(templateId: String) {
         viewModelScope.launch {
             offlineShopRepository.deleteMessageTemplate(templateId)
-                .onSuccess { showNotice("قالب پیام حذف شد.") }
+                .onSuccess {
+                    enqueueAndTriggerSync { enqueueTemplateDelete(templateId) }
+                    showNotice("قالب پیام حذف شد.")
+                }
                 .onFailure { showNotice("خطا در حذف قالب پیام: ${SecretMasker.safeMessage(it)}") }
         }
     }
@@ -1793,6 +2256,7 @@ class CharmYarViewModel(
             }
             preferencesRepository.saveSettings(sanitizedSettings, explicitlyClearedSecrets)
             val savedSettings = preferencesRepository.settingsFlow.firstOrNull() ?: sanitizedSettings
+            enqueueAndTriggerSync { enqueueSettingsCollections(savedSettings) }
             if (savedSettings.isServerConfigured) {
                 viewModelScope.launch {
                     runCatching { appContainer.knowledgeServerSyncCoordinator.flushPendingQueue() }
@@ -2108,8 +2572,12 @@ class CharmYarViewModel(
                     is com.example.data.network.WebsiteSyncResult.Success -> {
                         var imported = 0
                         for (product in result.products) {
-                            val saveRes = shopRepository.saveProduct(product)
-                            if (saveRes.isSuccess) imported++
+                            val effective = if (product.id.isBlank()) product.copy(id = UUID.randomUUID().toString()) else product
+                            val saveRes = shopRepository.saveProduct(effective)
+                            if (saveRes.isSuccess) {
+                                enqueueAndTriggerSync { enqueueProductUpsert(effective) }
+                                imported++
+                            }
                         }
                         _snackbarMessage.value = "$imported محصول با موفقیت از API سایت دریافت و ذخیره شد."
                     }
@@ -2138,9 +2606,11 @@ class CharmYarViewModel(
                     )
                 }
                 if (savedFile != null) {
-                    val res = shopRepository.saveProduct(
-                        product.copy(imageUrl = Uri.fromFile(savedFile).toString())
-                    )
+                    val updatedProduct = product.copy(imageUrl = Uri.fromFile(savedFile).toString())
+                    val res = shopRepository.saveProduct(updatedProduct)
+                    if (res.isSuccess) {
+                        enqueueAndTriggerSync { enqueueProductUpsert(updatedProduct) }
+                    }
                     _snackbarMessage.value = if (res.isSuccess) {
                         "عکس محصول ذخیره شد."
                     } else {
@@ -2164,14 +2634,14 @@ class CharmYarViewModel(
     ) {
         viewModelScope.launch {
             val current = botSettings.value
-            preferencesRepository.saveSettings(
-                current.copy(
-                    customRulesEnabled = customRulesEnabled ?: current.customRulesEnabled,
-                    smartCatalogPhotoReplyEnabled = smartCatalogPhotoReplyEnabled ?: current.smartCatalogPhotoReplyEnabled,
-                    inlineButtonsEnabled = inlineButtonsEnabled ?: current.inlineButtonsEnabled,
-                    autoSendPaymentInfoEnabled = autoSendPaymentInfoEnabled ?: current.autoSendPaymentInfoEnabled
-                )
+            val updated = current.copy(
+                customRulesEnabled = customRulesEnabled ?: current.customRulesEnabled,
+                smartCatalogPhotoReplyEnabled = smartCatalogPhotoReplyEnabled ?: current.smartCatalogPhotoReplyEnabled,
+                inlineButtonsEnabled = inlineButtonsEnabled ?: current.inlineButtonsEnabled,
+                autoSendPaymentInfoEnabled = autoSendPaymentInfoEnabled ?: current.autoSendPaymentInfoEnabled
             )
+            preferencesRepository.saveSettings(updated)
+            enqueueAndTriggerSync { enqueueSettingsCollections(updated) }
         }
     }
 
@@ -2187,17 +2657,17 @@ class CharmYarViewModel(
     ) {
         viewModelScope.launch {
             val current = botSettings.value
-            preferencesRepository.saveSettings(
-                current.copy(
-                    aiAutoAssistEnabled = aiAutoAssistEnabled ?: current.aiAutoAssistEnabled,
-                    autoVoiceReplyEnabled = autoVoiceReplyEnabled ?: current.autoVoiceReplyEnabled,
-                    customRulesEnabled = customRulesEnabled ?: current.customRulesEnabled,
-                    smartCatalogPhotoReplyEnabled = smartCatalogPhotoReplyEnabled ?: current.smartCatalogPhotoReplyEnabled,
-                    inlineButtonsEnabled = inlineButtonsEnabled ?: current.inlineButtonsEnabled,
-                    autoSendPaymentInfoEnabled = autoSendPaymentInfoEnabled ?: current.autoSendPaymentInfoEnabled,
-                    autoImportChannelProductsEnabled = autoImportChannelProductsEnabled ?: current.autoImportChannelProductsEnabled
-                )
+            val updated = current.copy(
+                aiAutoAssistEnabled = aiAutoAssistEnabled ?: current.aiAutoAssistEnabled,
+                autoVoiceReplyEnabled = autoVoiceReplyEnabled ?: current.autoVoiceReplyEnabled,
+                customRulesEnabled = customRulesEnabled ?: current.customRulesEnabled,
+                smartCatalogPhotoReplyEnabled = smartCatalogPhotoReplyEnabled ?: current.smartCatalogPhotoReplyEnabled,
+                inlineButtonsEnabled = inlineButtonsEnabled ?: current.inlineButtonsEnabled,
+                autoSendPaymentInfoEnabled = autoSendPaymentInfoEnabled ?: current.autoSendPaymentInfoEnabled,
+                autoImportChannelProductsEnabled = autoImportChannelProductsEnabled ?: current.autoImportChannelProductsEnabled
             )
+            preferencesRepository.saveSettings(updated)
+            enqueueAndTriggerSync { enqueueSettingsCollections(updated) }
         }
     }
 
@@ -2206,12 +2676,12 @@ class CharmYarViewModel(
         viewModelScope.launch {
             val current = botSettings.value
             val normalized = rawChannels.trim()
-            preferencesRepository.saveSettings(
-                current.copy(
-                    productSourceChannels = normalized,
-                    autoImportChannelProductsEnabled = autoImportEnabled
-                )
+            val updated = current.copy(
+                productSourceChannels = normalized,
+                autoImportChannelProductsEnabled = autoImportEnabled
             )
+            preferencesRepository.saveSettings(updated)
+            enqueueAndTriggerSync { enqueueSettingsCollections(updated) }
             val count = current.copy(productSourceChannels = normalized).sourceChannelList().size
             showNotice(
                 if (count > 0) {
@@ -2428,10 +2898,12 @@ class CharmYarViewModel(
         viewModelScope.launch {
             _isBusyAction.value = true
             try {
-                val productToSave = editedProduct ?: draft.toLeatherProduct()
+                val baseProduct = editedProduct ?: draft.toLeatherProduct()
+                val productToSave = if (baseProduct.id.isBlank()) baseProduct.copy(id = UUID.randomUUID().toString()) else baseProduct
                 shopRepository.saveProduct(productToSave)
                     .onSuccess {
                         appContainer.pendingChannelProductStore.removePending(draft.id)
+                        enqueueAndTriggerSync { enqueueProductUpsert(productToSave) }
                         showNotice("محصول «${productToSave.title}» تایید و به کاتالوگ اضافه شد.")
                     }
                     .onFailure { err ->
@@ -2451,9 +2923,12 @@ class CharmYarViewModel(
             try {
                 var added = 0
                 for (draft in pending) {
-                    val res = shopRepository.saveProduct(draft.toLeatherProduct())
+                    val raw = draft.toLeatherProduct()
+                    val effective = if (raw.id.isBlank()) raw.copy(id = UUID.randomUUID().toString()) else raw
+                    val res = shopRepository.saveProduct(effective)
                     if (res.isSuccess) {
                         appContainer.pendingChannelProductStore.removePending(draft.id)
+                        enqueueAndTriggerSync { enqueueProductUpsert(effective) }
                         added++
                     }
                 }
@@ -2537,6 +3012,8 @@ class CharmYarViewModel(
     fun saveNeedsDiscoverySettings(config: NeedsDiscoverySettings) {
         viewModelScope.launch {
             preferencesRepository.saveNeedsDiscoverySettings(config)
+            val saved = preferencesRepository.settingsFlow.firstOrNull() ?: botSettings.value
+            enqueueAndTriggerSync { enqueueSettingsCollections(saved) }
             val statusLabel = if (config.enabled) "فعال (حداکثر ${config.effectiveMaxQuestions()} سؤال)" else "غیرفعال"
             showNotice("تنظیمات نیازسنجی مشتری ذخیره شد: $statusLabel")
         }
@@ -2571,6 +3048,13 @@ class CharmYarViewModel(
                 forceStage = true
             )
             appContainer.followUpEngine.stopOnPurchaseCompleted(order.customerChatId)
+            appContainer.database.customerDao().getByChatId(order.customerChatId)?.let { cEnt ->
+                val meta = appContainer.database.crmCustomerMetaDao().getByChatId(cEnt.chatId)
+                appContainer.serverSyncCoordinator.enqueueCustomerUpsert(cEnt, meta)
+            }
+            appContainer.database.followUpScheduleDao().getByChatId(order.customerChatId)?.let { fEnt ->
+                appContainer.serverSyncCoordinator.enqueueFollowUpUpsert(fEnt)
+            }
         }
     }
 
@@ -2588,6 +3072,14 @@ class CharmYarViewModel(
                             hotnessScore = 100,
                             forceStage = true
                         )
+                        enqueueAndTriggerSync {
+                            appContainer.database.customerDao().getByChatId(event.chatId)?.let { c ->
+                                enqueueCustomerUpsert(c, appContainer.database.crmCustomerMetaDao().getByChatId(event.chatId))
+                            }
+                            appContainer.database.followUpScheduleDao().getByChatId(event.chatId)?.let { f ->
+                                enqueueFollowUpUpsert(f)
+                            }
+                        }
                     }
                 }
             }.onSuccess {
@@ -2620,6 +3112,22 @@ class CharmYarViewModel(
                 notifyCustomerInBale = notifyCustomerInBale
             ).onSuccess {
                 _isBusyAction.value = false
+                if (event.chatId.isNotBlank()) {
+                    enqueueAndTriggerSync {
+                        appContainer.database.orderDao().getAllOnce()
+                            .filter { it.chatId == event.chatId }
+                            .forEach { enqueueOrderUpsert(it) }
+                        appContainer.database.paymentLinkDao().getAllOnce()
+                            .filter { it.customerChatId == event.chatId }
+                            .forEach { enqueuePaymentLinkUpsert(it.toDomain()) }
+                        appContainer.database.customerDao().getByChatId(event.chatId)?.let { c ->
+                            enqueueCustomerUpsert(c, appContainer.database.crmCustomerMetaDao().getByChatId(c.chatId))
+                        }
+                        appContainer.database.followUpScheduleDao().getByChatId(event.chatId)?.let { f ->
+                            enqueueFollowUpUpsert(f)
+                        }
+                    }
+                }
                 showNotice("واریزی تأیید شد، وضعیت «پرداخت‌شده» ثبت گردید و پیام به مشتری ارسال شد.")
             }.onFailure { err ->
                 _isBusyAction.value = false
@@ -2642,6 +3150,13 @@ class CharmYarViewModel(
                 notifyCustomerInBale = notifyCustomerInBale
             ).onSuccess {
                 _isBusyAction.value = false
+                if (event.chatId.isNotBlank()) {
+                    enqueueAndTriggerSync {
+                        appContainer.database.customerDao().getByChatId(event.chatId)?.let { c ->
+                            enqueueCustomerUpsert(c, appContainer.database.crmCustomerMetaDao().getByChatId(c.chatId))
+                        }
+                    }
+                }
                 showNotice("رسید رد شد و دلیل آن برای مشتری ارسال گردید.")
             }.onFailure { err ->
                 _isBusyAction.value = false
@@ -2667,6 +3182,21 @@ class CharmYarViewModel(
                     birthdayOptIn = birthdayOptIn
                 )
             }.onSuccess {
+                enqueueAndTriggerSync {
+                    val c = appContainer.database.customerDao().getByChatId(chatId)
+                    val meta = appContainer.database.crmCustomerMetaDao().getByChatId(chatId)
+                    if (c != null) {
+                        enqueueCustomerUpsert(c, meta)
+                    } else if (meta != null) {
+                        val json = org.json.JSONObject()
+                            .put("chatId", chatId)
+                            .put("funnelStage", meta.funnelStage)
+                            .put("hotnessScore", meta.hotnessScore)
+                            .put("managerNotes", meta.managerNotes)
+                            .put("birthdayOptIn", meta.birthdayOptIn)
+                        enqueuePut(SyncCollection.CUSTOMERS, chatId, json)
+                    }
+                }
                 showNotice("پروفایل CRM، مرحله قیف و یادداشت مدیر ذخیره شد.")
             }.onFailure { err ->
                 showNotice("خطا در ذخیره پروفایل CRM: ${SecretMasker.safeMessage(err)}")
@@ -2679,6 +3209,11 @@ class CharmYarViewModel(
             runCatching {
                 appContainer.followUpEngine.stopManually(chatId)
             }.onSuccess {
+                enqueueAndTriggerSync {
+                    appContainer.database.followUpScheduleDao().getByChatId(chatId)?.let { f ->
+                        enqueueFollowUpUpsert(f)
+                    }
+                }
                 showNotice("پیگیری خودکار برای این مشتری متوقف شد.")
             }.onFailure { err ->
                 showNotice("خطا در توقف پیگیری: ${SecretMasker.safeMessage(err)}")
@@ -2689,6 +3224,8 @@ class CharmYarViewModel(
     fun saveFollowUpSettings(config: FollowUpSettings) {
         viewModelScope.launch {
             preferencesRepository.saveFollowUpSettings(config)
+            val saved = preferencesRepository.settingsFlow.firstOrNull() ?: botSettings.value
+            enqueueAndTriggerSync { enqueueSettingsCollections(saved) }
             if (!config.enabled) {
                 com.example.service.FollowUpWorker.cancelPending(appContext)
             } else {
@@ -2729,6 +3266,10 @@ class CharmYarViewModel(
                     preferredFolderId = preferredFolderId,
                     aiConfig = AiRequestConfig.fromSettings(botSettings.value)
                 )
+                enqueueAndTriggerSync {
+                    enqueueKnowledgeFolderUpsert(outcome.folder)
+                    enqueueKnowledgeItemUpsert(outcome.item, outcome.folder.slug)
+                }
                 appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(
                     item = outcome.item,
                     folderSlug = outcome.folder.slug
@@ -2778,6 +3319,10 @@ class CharmYarViewModel(
                     preferredFolderId = preferredFolderId,
                     aiConfig = AiRequestConfig.fromSettings(botSettings.value)
                 )
+                enqueueAndTriggerSync {
+                    enqueueKnowledgeFolderUpsert(outcome.folder)
+                    enqueueKnowledgeItemUpsert(outcome.item, outcome.folder.slug)
+                }
                 appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(
                     item = outcome.item,
                     folderSlug = outcome.folder.slug
@@ -2803,6 +3348,7 @@ class CharmYarViewModel(
             runCatching {
                 appContainer.knowledgeBaseStore.createOrFindFolder(name)
             }.onSuccess { folder ->
+                enqueueAndTriggerSync { enqueueKnowledgeFolderUpsert(folder) }
                 val msg = "پوشه «${folder.name}» در پایگاه دانش آماده شد."
                 _knowledgeLastStatus.value = msg
                 showNotice(msg)
@@ -2824,6 +3370,7 @@ class CharmYarViewModel(
                 appContainer.knowledgeBaseStore.editItem(id, title, content, folderId, keywords)
             }.onSuccess { updated ->
                 if (updated != null) {
+                    enqueueAndTriggerSync { enqueueKnowledgeItemUpsert(updated) }
                     appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(updated)
                     val msg = "آیتم «${updated.title}» با نسخه v${updated.version} ذخیره و همگام‌سازی شد."
                     _knowledgeLastStatus.value = msg
@@ -2841,6 +3388,7 @@ class CharmYarViewModel(
                 appContainer.knowledgeBaseStore.moveItem(id, targetFolderId)
             }.onSuccess {
                 appContainer.knowledgeBaseStore.getItemById(id)?.let { moved ->
+                    enqueueAndTriggerSync { enqueueKnowledgeItemUpsert(moved) }
                     appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(moved)
                 }
                 showNotice("آیتم دانش به پوشه جدید منتقل و به سرور ارسال شد.")
@@ -2856,6 +3404,7 @@ class CharmYarViewModel(
                 appContainer.knowledgeBaseStore.toggleItem(id, enabled)
             }.onSuccess {
                 appContainer.knowledgeBaseStore.getItemById(id)?.let { toggled ->
+                    enqueueAndTriggerSync { enqueueKnowledgeItemUpsert(toggled) }
                     appContainer.knowledgeServerSyncCoordinator.syncFolderedItemUpsert(toggled)
                 }
             }
@@ -2867,6 +3416,7 @@ class CharmYarViewModel(
             runCatching {
                 appContainer.knowledgeBaseStore.deleteItem(id)
             }.onSuccess {
+                enqueueAndTriggerSync { enqueueKnowledgeItemDelete(id) }
                 appContainer.knowledgeServerSyncCoordinator.syncItemDelete(id)
                 showNotice("آیتم از پایگاه دانش حذف و به سرور اعلام شد.")
             }

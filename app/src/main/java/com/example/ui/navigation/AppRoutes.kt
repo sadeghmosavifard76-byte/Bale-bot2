@@ -2,19 +2,21 @@ package com.example.ui.navigation
 
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.R
 
 /**
- * Type-safe 5-tab navigation routes for Navigation Compose:
- * 1) Dashboard  2) Catalog  3) Messaging (Inbox, CRM, Broadcast)
- * 4) Intelligence & Content (Auto-reply, AI Training, Consultant, Templates, Studio)
- * 5) Finance & Settings (Payments, HTML export, SAF JSON backup, Bot Settings)
+ * Type-safe 5-tab bottom navigation routes:
+ * 1) خانه (Home)
+ * 2) گفتگوها (Chats, CRM, Broadcast, Contacts, AI Consultant)
+ * 3) محصولات و آموزش (Catalog, Knowledge Folders, Auto-Reply Rules, Templates & Studio)
+ * 4) سفارش‌ها (Server & Local Orders, Payments, Receipts)
+ * 5) تنظیمات (4 modular groups + collapsed Advanced settings)
  */
 sealed class AppRoute(
     val route: String,
@@ -23,56 +25,62 @@ sealed class AppRoute(
     val icon: ImageVector,
     val testTag: String
 ) {
-    data object Dashboard : AppRoute(
-        route = "route_dashboard",
-        labelRes = R.string.nav_dashboard,
+    data object Home : AppRoute(
+        route = "route_home",
+        labelRes = R.string.nav_home,
         topBarTitleRes = R.string.app_name,
-        icon = Icons.Default.Dashboard,
-        testTag = "nav_tab_dashboard"
+        icon = Icons.Default.Home,
+        testTag = "nav_tab_home"
     )
 
-    data object Catalog : AppRoute(
-        route = "route_catalog",
-        labelRes = R.string.nav_catalog,
-        topBarTitleRes = R.string.topbar_catalog,
-        icon = Icons.Default.Inventory2,
-        testTag = "nav_tab_catalog"
-    )
-
-    data object Messaging : AppRoute(
-        route = "route_messaging",
-        labelRes = R.string.nav_messaging,
-        topBarTitleRes = R.string.topbar_messaging,
+    data object Chats : AppRoute(
+        route = "route_chats",
+        labelRes = R.string.nav_chats,
+        topBarTitleRes = R.string.topbar_chats,
         icon = Icons.Default.Forum,
-        testTag = "nav_tab_messaging"
+        testTag = "nav_tab_chats"
     )
 
-    data object Intelligence : AppRoute(
-        route = "route_intelligence",
-        labelRes = R.string.nav_intelligence,
-        topBarTitleRes = R.string.topbar_intelligence,
-        icon = Icons.Default.AutoAwesome,
-        testTag = "nav_tab_intelligence"
+    data object CatalogKnowledge : AppRoute(
+        route = "route_catalog_knowledge",
+        labelRes = R.string.nav_catalog_knowledge,
+        topBarTitleRes = R.string.topbar_catalog_knowledge,
+        icon = Icons.Default.Inventory2,
+        testTag = "nav_tab_catalog_knowledge"
     )
 
-    data object FinanceSettings : AppRoute(
-        route = "route_finance_settings",
-        labelRes = R.string.nav_finance_settings,
-        topBarTitleRes = R.string.topbar_finance_settings,
-        icon = Icons.Default.AccountBalanceWallet,
-        testTag = "nav_tab_finance_settings"
+    data object Orders : AppRoute(
+        route = "route_orders",
+        labelRes = R.string.nav_orders,
+        topBarTitleRes = R.string.topbar_orders,
+        icon = Icons.Default.ReceiptLong,
+        testTag = "nav_tab_orders"
+    )
+
+    data object Settings : AppRoute(
+        route = "route_settings",
+        labelRes = R.string.nav_settings,
+        topBarTitleRes = R.string.topbar_settings,
+        icon = Icons.Default.Settings,
+        testTag = "nav_tab_settings"
     )
 
     companion object {
         val topLevelTabs: List<AppRoute> = listOf(
-            Dashboard,
-            Catalog,
-            Messaging,
-            Intelligence,
-            FinanceSettings
+            Home,
+            Chats,
+            CatalogKnowledge,
+            Orders,
+            Settings
         )
 
-        fun fromRoute(route: String?): AppRoute =
-            topLevelTabs.firstOrNull { it.route == route } ?: Dashboard
+        fun fromRoute(route: String?): AppRoute = when (route) {
+            Home.route, "route_dashboard" -> Home
+            Chats.route, "route_messaging" -> Chats
+            CatalogKnowledge.route, "route_catalog", "route_intelligence" -> CatalogKnowledge
+            Orders.route, "route_finance_settings" -> Orders
+            Settings.route -> Settings
+            else -> Home
+        }
     }
 }

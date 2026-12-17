@@ -173,7 +173,7 @@ internal class BaleVoiceReplyDispatcher(
         replyKey: String? = null,
         contextLabelFa: String = "ویس خودکار"
     ): VoiceDeliveryResult {
-        if (!voiceEnabled || voiceScript.isBlank()) return VoiceDeliveryResult()
+        if (!settings.autoVoiceReplyEnabled || !voiceEnabled || voiceScript.isBlank()) return VoiceDeliveryResult()
 
         val aiConfig = AiRequestConfig.fromSettings(settings)
         val ttsCfg = TtsConfig.fromSettings(settings)

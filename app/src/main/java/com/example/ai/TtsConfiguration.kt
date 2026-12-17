@@ -215,10 +215,15 @@ object TtsCatalog {
         return base
     }
 
-    fun inferInitialProvider(aiProvider: AiProvider, hasGeminiKey: Boolean): TtsProvider = when {
+    fun inferInitialProvider(
+        aiProvider: AiProvider,
+        hasGeminiKey: Boolean,
+        isFirebaseReady: Boolean = false
+    ): TtsProvider = when {
         aiProvider.usesExternalApi && aiProvider != AiProvider.ANTHROPIC_CLAUDE -> TtsProvider.OPENAI_COMPATIBLE
         hasGeminiKey -> TtsProvider.DIRECT_GEMINI
-        else -> TtsProvider.FIREBASE_GEMINI
+        isFirebaseReady -> TtsProvider.FIREBASE_GEMINI
+        else -> TtsProvider.OPENAI_COMPATIBLE
     }
 
     fun speedHintFa(speed: Float): String = when {

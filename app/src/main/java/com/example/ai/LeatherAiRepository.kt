@@ -1541,11 +1541,40 @@ class LeatherAiRepository(
         chunks: List<String>,
         normalizedText: String
     ): Result<TtsSynthesisResult> = when (provider) {
-        TtsProvider.FIREBASE_GEMINI -> synthesizeViaFirebaseGemini(
-            chunks = chunks,
-            normalizedText = normalizedText,
-            ttsConfig = ttsConfig.copy(provider = TtsProvider.FIREBASE_GEMINI)
-        )
+        TtsProvider.FIREBASE_GEMINI -> if (isFirebaseAppReady()) {
+            synthesizeViaFirebaseGemini(
+                chunks = chunks,
+                normalizedText = normalizedText,
+                ttsConfig = ttsConfig.copy(provider = TtsProvider.FIREBASE_GEMINI),
+                aiConfig = aiConfig
+            )
+        } else {
+            // Auto-route cleanly in local mode to custom Gemini relay or GapGPT/OpenAI
+            when {
+                aiConfig.customGeminiApiKey.isNotBlank() -> callDirectGeminiTtsApi(
+                    apiKey = aiConfig.customGeminiApiKey,
+                    chunks = chunks,
+                    normalizedText = normalizedText,
+                    ttsConfig = ttsConfig.copy(
+                        provider = TtsProvider.DIRECT_GEMINI,
+                        model = TtsCatalog.DEFAULT_DIRECT_GEMINI_TTS_MODEL
+                    ),
+                    baseUrlOverride = aiConfig.geminiApiBaseUrl
+                )
+                aiConfig.gapGptApiKey.isNotBlank() -> gapGptClient.generateSpeech(
+                    config = aiConfig,
+                    text = normalizedText,
+                    ttsOverride = ttsConfig.copy(
+                        provider = TtsProvider.OPENAI_COMPATIBLE,
+                        model = TtsCatalog.DEFAULT_OPENAI_TTS_MODEL,
+                        voiceName = TtsCatalog.DEFAULT_OPENAI_VOICE
+                    )
+                )
+                else -> Result.failure(
+                    IllegalStateException("برای تولید صدای فارسی بدون ورود با گوگل، کلید GapGPT یا کلید Gemini را در بخش «اتصالات» تنظیمات وارد کنید.")
+                )
+            }
+        }
         TtsProvider.DIRECT_GEMINI -> callDirectGeminiTtsApi(
             apiKey = aiConfig.customGeminiApiKey,
             chunks = chunks,
@@ -1571,12 +1600,34 @@ class LeatherAiRepository(
     private suspend fun synthesizeViaFirebaseGemini(
         chunks: List<String>,
         normalizedText: String,
-        ttsConfig: TtsConfig
+        ttsConfig: TtsConfig,
+        aiConfig: AiRequestConfig = AiRequestConfig()
     ): Result<TtsSynthesisResult> {
         if (!isFirebaseAppReady()) {
-            return Result.failure(
-                IllegalStateException("سرویس صوتی Firebase در حالت محلی فعال نیست. از GapGPT / OpenAI یا کلید Gemini با رله استفاده کنید.")
-            )
+            return when {
+                aiConfig.customGeminiApiKey.isNotBlank() -> callDirectGeminiTtsApi(
+                    apiKey = aiConfig.customGeminiApiKey,
+                    chunks = chunks,
+                    normalizedText = normalizedText,
+                    ttsConfig = ttsConfig.copy(
+                        provider = TtsProvider.DIRECT_GEMINI,
+                        model = TtsCatalog.DEFAULT_DIRECT_GEMINI_TTS_MODEL
+                    ),
+                    baseUrlOverride = aiConfig.geminiApiBaseUrl
+                )
+                aiConfig.gapGptApiKey.isNotBlank() -> gapGptClient.generateSpeech(
+                    config = aiConfig,
+                    text = normalizedText,
+                    ttsOverride = ttsConfig.copy(
+                        provider = TtsProvider.OPENAI_COMPATIBLE,
+                        model = TtsCatalog.DEFAULT_OPENAI_TTS_MODEL,
+                        voiceName = TtsCatalog.DEFAULT_OPENAI_VOICE
+                    )
+                )
+                else -> Result.failure(
+                    IllegalStateException("برای تولید صدای فارسی بدون ورود با گوگل، کلید GapGPT یا کلید Gemini را در بخش «اتصالات» تنظیمات وارد کنید.")
+                )
+            }
         }
         val selectedModel = ttsConfig.effectiveModel()
         val selectedVoice = ttsConfig.effectiveVoiceName()

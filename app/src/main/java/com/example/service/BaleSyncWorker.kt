@@ -36,7 +36,8 @@ class BaleSyncWorker(
         runCatching { container.voiceAudioHelper.cleanupOldMediaFiles() }
 
         val settings = container.preferencesRepository.settingsFlow.firstOrNull()
-        if (settings == null || !settings.liveAutoPollingEnabled || settings.botToken.isBlank()) {
+        val failoverActive = container.serverSyncCoordinator.currentState().phoneFailoverActive
+        if (settings == null || !settings.isPhonePollingPermitted(failoverActive)) {
             cancelAll(applicationContext)
             return Result.success()
         }

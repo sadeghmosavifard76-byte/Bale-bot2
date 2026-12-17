@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,16 +26,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,7 +57,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +74,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.crm.JalaliCalendarUtil
+import com.example.data.local.database.entities.SyncConflictEntity
+import com.example.data.local.database.entities.SyncStateEntity
+import com.example.data.model.ActiveResponderBannerInfo
+import com.example.data.model.ActiveResponderStatus
 import com.example.data.model.AutoReplyRule
 import com.example.data.model.BotContact
 import com.example.data.model.BotSettings
@@ -77,6 +96,10 @@ import com.example.ui.components.KpiCard
 import com.example.ui.components.leatherStitchBorder
 import com.example.ui.navigation.AppRoute
 import com.example.ui.theme.atelierColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 @Composable
 fun DashboardScreen(
@@ -107,7 +130,14 @@ fun DashboardScreen(
     onNavigateToRoute: (AppRoute) -> Unit,
     onSignOut: (() -> Unit)? = null,
     serverStatsState: ServerStatsUiState = ServerStatsUiState.Idle,
-    onRefreshServerStats: () -> Unit = {}
+    onRefreshServerStats: () -> Unit = {},
+    activeResponderBanner: ActiveResponderBannerInfo = settings.resolveActiveResponderBanner(false),
+    serverSyncState: SyncStateEntity = SyncStateEntity(),
+    syncOutboxPendingCount: Int = 0,
+    unresolvedConflicts: List<SyncConflictEntity> = emptyList(),
+    isServerSyncing: Boolean = false,
+    onSyncServerNow: () -> Unit = {},
+    onOpenConflictsDialog: () -> Unit = {}
 ) {
     val atelier = MaterialTheme.atelierColors
     val totalAutoReplyHits = autoReplies.sumOf { it.triggerCount }
@@ -115,12 +145,37 @@ fun DashboardScreen(
     val paidSum = paymentLinks.filter { it.statusEnum() == PaymentStatus.PAID }.sumOf { it.amountToman }
     val pendingLinks = paymentLinks.count { it.statusEnum() == PaymentStatus.PENDING }
     val hotLeads = crmThreads.count { it.leadStage == CrmLeadStage.HOT_LEAD }
+    var advancedHomeExpanded by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Persistent Top Card: "الان چه کسی پاسخ می‌دهد"
+        item(key = "home_responder_banner") {
+            ActiveResponderBannerCard(
+                banner = activeResponderBanner,
+                onOpenSettings = onOpenSettings
+            )
+        }
+
+        // Server Status, Sync Outbox, Last Sync, Errors & Conflicts Card
+        item(key = "home_server_sync_card") {
+            ServerHealthAndSyncHomeCard(
+                settings = settings,
+                syncState = serverSyncState,
+                pendingOutboxCount = syncOutboxPendingCount,
+                unresolvedConflictsCount = unresolvedConflicts.size,
+                isSyncing = isServerSyncing,
+                isStatsLoading = serverStatsState is ServerStatsUiState.Loading,
+                onSyncNow = onSyncServerNow,
+                onRefreshStats = onRefreshServerStats,
+                onOpenConflicts = onOpenConflictsDialog,
+                onOpenSettings = onOpenSettings
+            )
+        }
+
         // Bazoyar Emerald Circuit Hero Banner
         item {
             Box(
@@ -228,9 +283,7 @@ fun DashboardScreen(
                             ) {
                                 IconButton(
                                     onClick = onSignOut,
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .testTag("sign_out_btn")
+                                    modifier = Modifier.testTag("sign_out_btn")
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Logout,
@@ -285,7 +338,7 @@ fun DashboardScreen(
                         accent = MaterialTheme.colorScheme.tertiary,
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { onNavigateToRoute(AppRoute.Intelligence) }
+                            .clickable { onNavigateToRoute(AppRoute.CatalogKnowledge) }
                     )
                     KpiCard(
                         title = "محصولات چرم",
@@ -295,7 +348,7 @@ fun DashboardScreen(
                         accent = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { onNavigateToRoute(AppRoute.Catalog) }
+                            .clickable { onNavigateToRoute(AppRoute.CatalogKnowledge) }
                     )
                 }
                 Row(
@@ -303,24 +356,24 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     KpiCard(
-                        title = "فاکتور و پرداخت",
+                        title = "سفارش و پرداخت",
                         value = "${paymentLinks.size}",
                         subtitle = "$pendingLinks در انتظار واریز",
                         icon = Icons.Default.CreditCard,
                         accent = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { onNavigateToRoute(AppRoute.FinanceSettings) }
+                            .clickable { onNavigateToRoute(AppRoute.Orders) }
                     )
                     KpiCard(
-                        title = "مشتریان (CRM)",
+                        title = "گفتگوها (CRM)",
                         value = "${crmThreads.size}",
                         subtitle = if (hotLeads > 0) "$hotLeads مشتری داغ خرید" else "${contacts.size} مخاطب ذخیره‌شده",
                         icon = Icons.Default.Forum,
                         accent = atelier.success,
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { onNavigateToRoute(AppRoute.Messaging) }
+                            .clickable { onNavigateToRoute(AppRoute.Chats) }
                     )
                 }
             }
@@ -336,125 +389,164 @@ fun DashboardScreen(
             )
         }
 
-        // Bazoyar Live Bot Control Card (Manual Fetch + 24h Background Toggle)
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .leatherStitchBorder(
-                        cornerRadius = 18.dp,
-                        stitchColor = if (isLiveAutoResponderActive) {
-                            atelier.success.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        }
-                    ),
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-            ) {
-                Column(
+        // Advanced Home Controls & Detailed Module Statuses — collapsed by default so Home remains clean
+        item(key = "home_advanced_controls") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { advancedHomeExpanded = !advancedHomeExpanded }
+                        .testTag("home_advanced_modules_toggle")
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (isLiveAutoResponderActive) atelier.success.copy(alpha = 0.16f)
-                                    else MaterialTheme.colorScheme.primaryContainer
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SmartToy,
-                                contentDescription = null,
-                                tint = if (isLiveAutoResponderActive) atelier.success else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "کنترل زنده ربات بله",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = if (isLiveAutoResponderActive) {
-                                    "سرویس پاسخگوی خودکار روشن است و پیام‌های مشتریان بررسی می‌شوند."
-                                } else {
-                                    "پیام‌های جدید مشتریان را دستی بررسی کنید یا پاسخگویی ۲۴ ساعته را روشن نمایید."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Button(
-                        onClick = onFetchUpdatesNow,
-                        enabled = !isBusy,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("dashboard_fetch_updates_btn"),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("بررسی پیام‌ها و پاسخگویی الان", fontWeight = FontWeight.SemiBold)
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "پاسخگویی ۲۴ ساعته در پس‌زمینه (حتی وقتی نیستید)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
+                                text = "کنترل زنده گوشی و وضعیت ماژول‌ها (پیشرفته)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "پایش هوشمند پیام‌های بله + ارسال خودکار عکس محصول و لینک پرداخت",
+                                text = "بررسی دستی پیام‌های گوشی و روشن/خاموش کردن بخش‌های ربات",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Switch(
-                            checked = isLiveAutoResponderActive,
-                            onCheckedChange = onToggleLiveAutoResponder,
-                            modifier = Modifier.testTag("dashboard_live_auto_ai_switch")
+                        Icon(
+                            imageVector = if (advancedHomeExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (advancedHomeExpanded) "بستن بخش پیشرفته" else "باز کردن بخش پیشرفته"
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = advancedHomeExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .leatherStitchBorder(
+                                    cornerRadius = 18.dp,
+                                    stitchColor = if (isLiveAutoResponderActive) {
+                                        atelier.success.copy(alpha = 0.65f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                ),
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (isLiveAutoResponderActive) atelier.success.copy(alpha = 0.16f)
+                                                else MaterialTheme.colorScheme.primaryContainer
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SmartToy,
+                                            contentDescription = null,
+                                            tint = if (isLiveAutoResponderActive) atelier.success else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "کنترل مستقیم ربات بله روی گوشی",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (isLiveAutoResponderActive) {
+                                                "سرویس پاسخگوی گوشی هم‌اکنون فعال است."
+                                            } else {
+                                                "در حالت عادی سرور پاسخ می‌دهد؛ در صورت نیاز می‌توانید دستی بررسی کنید."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = onFetchUpdatesNow,
+                                    enabled = !isBusy,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("dashboard_fetch_updates_btn"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("بررسی پیام‌ها از گوشی الان", fontWeight = FontWeight.SemiBold)
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "پاسخگویی ۲۴ ساعته از گوشی (دستی)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "در صورت روشن بودن سرور از حالت پیش‌فرض سرور استفاده کنید",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Switch(
+                                        checked = isLiveAutoResponderActive,
+                                        onCheckedChange = onToggleLiveAutoResponder,
+                                        modifier = Modifier.testTag("dashboard_live_auto_ai_switch")
+                                    )
+                                }
+                            }
+                        }
+
+                        BotModulesStatusCard(
+                            settings = settings,
+                            isLiveAutoResponderActive = isLiveAutoResponderActive,
+                            activeRulesCount = activeRules,
+                            productsCount = products.size,
+                            pendingChannelProductsCount = pendingChannelProductsCount,
+                            onToggleLiveAutoResponder = onToggleLiveAutoResponder,
+                            onToggleBotModule = onToggleBotModule,
+                            onOpenSettings = onOpenSettings,
+                            onNavigateToCatalog = { onNavigateToRoute(AppRoute.CatalogKnowledge) }
                         )
                     }
                 }
             }
-        }
-
-        // Bot Active/Inactive Per-Module Status Overview
-        item {
-            BotModulesStatusCard(
-                settings = settings,
-                isLiveAutoResponderActive = isLiveAutoResponderActive,
-                activeRulesCount = activeRules,
-                productsCount = products.size,
-                pendingChannelProductsCount = pendingChannelProductsCount,
-                onToggleLiveAutoResponder = onToggleLiveAutoResponder,
-                onToggleBotModule = onToggleBotModule,
-                onOpenSettings = onOpenSettings,
-                onNavigateToCatalog = { onNavigateToRoute(AppRoute.Catalog) }
-            )
         }
 
         // @BotFather Quick Setup Guide Card when Bot Token is not configured yet
@@ -561,7 +653,7 @@ fun DashboardScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onNavigateToRoute(AppRoute.Intelligence) }
+                    .clickable { onNavigateToRoute(AppRoute.CatalogKnowledge) }
                     .leatherStitchBorder(cornerRadius = 18.dp)
                     .testTag("dashboard_ai_card"),
                 shape = MaterialTheme.shapes.medium,
@@ -1179,3 +1271,385 @@ private fun ServerStatsDashboardCard(
         }
     }
 }
+
+@Composable
+fun ActiveResponderBannerCard(
+    banner: ActiveResponderBannerInfo,
+    onOpenSettings: () -> Unit
+) {
+    val atelier = MaterialTheme.atelierColors
+    val (bgColor, accentColor, iconVec) = when (banner.status) {
+        ActiveResponderStatus.SERVER_ACTIVE -> Triple(
+            atelier.success.copy(alpha = 0.14f),
+            atelier.success,
+            Icons.Default.CloudDone
+        )
+        ActiveResponderStatus.PHONE_MANUAL -> Triple(
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+            MaterialTheme.colorScheme.tertiary,
+            Icons.Default.PhoneAndroid
+        )
+        ActiveResponderStatus.PHONE_AUTO_FAILOVER -> Triple(
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+            MaterialTheme.colorScheme.primary,
+            Icons.Default.PhoneAndroid
+        )
+        ActiveResponderStatus.UNCONFIGURED -> Triple(
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+            MaterialTheme.colorScheme.error,
+            Icons.Default.CloudOff
+        )
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = bgColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenSettings)
+            .testTag("home_responder_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = iconVec,
+                    contentDescription = "وضعیت پاسخگو",
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = banner.titleFa,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = banner.subtitleFa,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ServerHealthAndSyncHomeCard(
+    settings: BotSettings,
+    syncState: SyncStateEntity,
+    pendingOutboxCount: Int,
+    unresolvedConflictsCount: Int,
+    isSyncing: Boolean,
+    isStatsLoading: Boolean,
+    onSyncNow: () -> Unit,
+    onRefreshStats: () -> Unit,
+    onOpenConflicts: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val atelier = MaterialTheme.atelierColors
+    val expectedFeatures = listOf(
+        "sync" to "همگام‌سازی",
+        "media" to "رسانه",
+        "send" to "ارسال پیام",
+        "voice" to "ویس",
+        "broadcast" to "ارسال انبوه"
+    )
+    val advertisedFeatures = syncState.featuresSet()
+    val missingFeatures = if (syncState.lastHealthCheckEpochMs > 0L) {
+        expectedFeatures.filter { (key, _) -> key !in advertisedFeatures }
+    } else {
+        emptyList()
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .leatherStitchBorder(cornerRadius = 18.dp)
+            .testTag("home_server_sync_card"),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CloudSync,
+                        contentDescription = null,
+                        tint = if (syncState.serverReachable) atelier.success else MaterialTheme.colorScheme.primary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "وضعیت سرور و همگام‌سازی",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val versionNote = if (syncState.serverVersion.isNotBlank()) " • نسخه ${syncState.serverVersion}" else ""
+                        Text(
+                            text = when {
+                                !settings.isServerConfigured -> "سرور تنظیم نشده (ذخیره محلی Room فعال است)"
+                                syncState.serverReachable -> "سرور آنلاین و آماده$versionNote"
+                                syncState.lastHealthCheckEpochMs == 0L -> "آماده اتصال به سرور"
+                                else -> "عدم دسترسی به سرور (تغییرات در صف ذخیره می‌شوند)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (syncState.botRunning != null) {
+                    Surface(
+                        color = if (syncState.botRunning) atelier.success.copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(99.dp)
+                    ) {
+                        Text(
+                            text = if (syncState.botRunning) "ربات سرور روشن" else "ربات سرور متوقف",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (syncState.botRunning) atelier.success else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "در صف ارسال",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "$pendingOutboxCount مورد",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("home_outbox_count_text")
+                        )
+                    }
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "آخرین همگام‌سازی",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = formatSyncTimeFa(syncState.lastSyncEpochMs),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("home_last_sync_text")
+                        )
+                    }
+                }
+            }
+
+            if (missingFeatures.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "قابلیت‌های غیرفعال روی سرور:",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        missingFeatures.forEach { (_, faName) ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(99.dp)
+                            ) {
+                                Text(
+                                    text = "$faName: هنوز روی سرور فعال نیست",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (unresolvedConflictsCount > 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "$unresolvedConflictsCount تعارض بین گوشی و سرور نیاز به انتخاب دارد",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = "برای جلوگیری از حذف داده، نسخه گوشی یا سرور را انتخاب کنید.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                        TextButton(
+                            onClick = onOpenConflicts,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_open_conflicts_btn")
+                        ) {
+                            Text("حل تعارض")
+                        }
+                    }
+                }
+            }
+
+            if (syncState.lastSyncErrorFa.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_sync_error_box")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = syncState.lastSyncErrorFa,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = "راه‌حل: اتصال اینترنت و آدرس HTTPS/کلید مدیر را در تب تنظیمات ← اتصالات بررسی کنید و «همگام‌سازی الان» را بزنید.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (settings.isServerConfigured) {
+                    Button(
+                        onClick = onSyncNow,
+                        enabled = !isSyncing,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_sync_now_btn")
+                    ) {
+                        if (isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("همگام‌سازی الان")
+                    }
+                    OutlinedButton(
+                        onClick = onRefreshStats,
+                        enabled = !isStatsLoading,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_refresh_stats_btn")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("تازه‌سازی آمار")
+                    }
+                } else {
+                    Button(
+                        onClick = onOpenSettings,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("home_configure_server_btn")
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("تنظیم اتصال سرور")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSyncTimeFa(epochMs: Long): String {
+    if (epochMs <= 0L) return "هنوز انجام نشده"
+    val jalali = JalaliCalendarUtil.epochMsToJalali(epochMs).format()
+    val timeFormat = SimpleDateFormat("HH:mm", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("Asia/Tehran")
+    }
+    return "$jalali • ${timeFormat.format(Date(epochMs))}"
+}
+

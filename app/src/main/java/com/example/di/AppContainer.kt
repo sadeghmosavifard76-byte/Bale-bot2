@@ -31,6 +31,8 @@ import com.example.service.BaleGroupAssistantEngine
 import com.example.service.BirthdayReminderWorker
 import com.example.service.KnowledgeServerSyncCoordinator
 import com.example.service.NetworkConnectivityMonitor
+import com.example.service.ServerSyncCoordinator
+import com.example.service.ServerSyncWorker
 import com.example.util.PiiEncryptor
 import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.model.AutoReplyRule
@@ -261,6 +263,7 @@ class AppContainer(context: Context) {
 
     init {
         runCatching { BirthdayReminderWorker.schedulePeriodic(appContext) }
+        runCatching { ServerSyncWorker.schedulePeriodic(appContext) }
     }
 
     val knowledgeBaseStore: KnowledgeBaseStore by lazy {
@@ -297,6 +300,19 @@ class AppContainer(context: Context) {
         )
     }
 
+    val serverSyncCoordinator: ServerSyncCoordinator by lazy {
+        ServerSyncCoordinator(
+            appContext = appContext,
+            database = database,
+            apiClient = botServerApiClient,
+            preferencesRepository = preferencesRepository,
+            knowledgeBaseStore = knowledgeBaseStore,
+            groupManagementStore = groupManagementStore,
+            legacyKnowledgeCoordinator = knowledgeServerSyncCoordinator,
+            isOnlineProvider = { connectivityMonitor.refreshNow() }
+        )
+    }
+
     val knowledgeOrganizerEngine: KnowledgeOrganizerEngine by lazy {
         KnowledgeOrganizerEngine(
             store = knowledgeBaseStore,
@@ -315,6 +331,7 @@ class AppContainer(context: Context) {
             customerOrderStore = customerOrderStore,
             knowledgeBaseStore = knowledgeBaseStore,
             onKnowledgeItemUpserted = { item ->
+                serverSyncCoordinator.enqueueKnowledgeItemUpsert(item)
                 knowledgeServerSyncCoordinator.syncFolderedItemUpsert(item)
             }
         )

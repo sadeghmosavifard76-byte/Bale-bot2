@@ -77,18 +77,17 @@ import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutUser
 import com.example.ui.CharmYarViewModel
 import com.example.ui.DataState
-import com.example.ui.components.AtelierErrorState
-import com.example.ui.components.AtelierLoadingState
+import com.example.ui.components.ConflictResolutionDialog
 import com.example.ui.navigation.AppRoute
+import com.example.ui.screens.AiConsultantScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BackupRestoreErrorDialog
 import com.example.ui.screens.BackupRestorePreviewDialog
 import com.example.ui.screens.BroadcastMediaScreen
-import com.example.ui.screens.CatalogScreen
+import com.example.ui.screens.CatalogAndKnowledgeHubScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FinanceAndSettingsScreen
 import com.example.ui.screens.HtmlExportDialog
-import com.example.ui.screens.IntelligenceHubScreen
 import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.theme.CharmYarTheme
 import com.example.ui.theme.atelierColors
@@ -362,6 +361,11 @@ private fun AuthenticatedBotWorkspace(
     val pendingKnowledgeSyncCount by viewModel.pendingKnowledgeSyncCount.collectAsStateWithLifecycle()
     val serverStatsState by viewModel.serverStatsState.collectAsStateWithLifecycle()
     val serverOrdersState by viewModel.serverOrdersState.collectAsStateWithLifecycle()
+    val activeResponderBanner by viewModel.activeResponderBanner.collectAsStateWithLifecycle()
+    val serverSyncState by viewModel.serverSyncState.collectAsStateWithLifecycle()
+    val syncOutboxPendingCount by viewModel.syncOutboxPendingCount.collectAsStateWithLifecycle()
+    val unresolvedSyncConflicts by viewModel.unresolvedSyncConflicts.collectAsStateWithLifecycle()
+    val isServerSyncing by viewModel.isServerSyncing.collectAsStateWithLifecycle()
 
     val products = (productsState as? DataState.Success)?.data.orEmpty()
     val autoReplies = (autoRepliesState as? DataState.Success)?.data.orEmpty()
@@ -385,7 +389,7 @@ private fun AuthenticatedBotWorkspace(
         }
     }
 
-    var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
+    var showConflictDialog by rememberSaveable { mutableStateOf(false) }
     var showHtmlDialog by rememberSaveable { mutableStateOf(false) }
     var exportedHtml by remember { mutableStateOf("") }
 
@@ -411,16 +415,16 @@ private fun AuthenticatedBotWorkspace(
 
     val badgeCountFor: (AppRoute) -> Int = { route ->
         when (route) {
-            AppRoute.Dashboard -> 0
-            AppRoute.Catalog -> pendingChannelProducts.size.takeIf { it > 0 } ?: products.size
-            AppRoute.Messaging -> crmThreads.count { it.isUnread }.takeIf { it > 0 } ?: crmThreads.size
-            AppRoute.Intelligence -> autoReplies.count { it.active }
-            AppRoute.FinanceSettings -> {
+            AppRoute.Home -> unresolvedSyncConflicts.size
+            AppRoute.Chats -> crmThreads.count { it.isUnread }.takeIf { it > 0 } ?: crmThreads.size
+            AppRoute.CatalogKnowledge -> pendingChannelProducts.size.takeIf { it > 0 } ?: products.size
+            AppRoute.Orders -> {
                 val pendingReceipts = financialEvents.count {
                     it.financeStatus == FinancialEventEntity.STATUS_AWAITING_RECEIPT_APPROVAL
                 }
                 if (pendingReceipts > 0) pendingReceipts else paymentLinks.count { it.statusEnum() == PaymentStatus.PENDING }
             }
+            AppRoute.Settings -> 0
         }
     }
 
@@ -431,7 +435,7 @@ private fun AuthenticatedBotWorkspace(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        // Responsive Atelier Shell: Phone (<600dp) NavigationBar, Tablet/Foldable (>=600dp) NavigationRail + max 720dp pane
+        // Responsive Atelier Shell: Phone (<600dp) CompactBottomNavigationBar, Tablet/Foldable (>=600dp) NavigationRail + max 720dp pane
         val useNavRail = maxWidth >= 600.dp
 
         Scaffold(
@@ -441,7 +445,7 @@ private fun AuthenticatedBotWorkspace(
                 TopAppBar(
                     title = {
                         Text(
-                            text = if (activeRoute == AppRoute.Dashboard) {
+                            text = if (activeRoute == AppRoute.Home) {
                                 botSettings.shopName.ifBlank { stringResource(R.string.app_name) }
                             } else {
                                 stringResource(activeRoute.topBarTitleRes)
@@ -465,7 +469,7 @@ private fun AuthenticatedBotWorkspace(
                             Icon(Icons.Default.Code, contentDescription = stringResource(R.string.export_html))
                         }
                         IconButton(
-                            onClick = { showSettingsDialog = true },
+                            onClick = { navigateToTopLevel(AppRoute.Settings) },
                             modifier = Modifier.testTag("topbar_bot_settings_btn")
                         ) {
                             Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.bot_settings))
@@ -551,10 +555,10 @@ private fun AuthenticatedBotWorkspace(
 
                     NavHost(
                         navController = navController,
-                        startDestination = AppRoute.Dashboard.route,
+                        startDestination = AppRoute.Home.route,
                         modifier = paneModifier
                     ) {
-                        composable(AppRoute.Dashboard.route) {
+                        composable(AppRoute.Home.route) {
                             DashboardScreen(
                                 settings = botSettings,
                                 products = products,
@@ -579,7 +583,7 @@ private fun AuthenticatedBotWorkspace(
                                     )
                                 },
                                 onFetchUpdatesNow = { viewModel.fetchBaleUpdates(autoRespondMatches = true) },
-                                onOpenSettings = { showSettingsDialog = true },
+                                onOpenSettings = { navigateToTopLevel(AppRoute.Settings) },
                                 onOpenHtmlExport = {
                                     exportedHtml = viewModel.buildHtmlReport()
                                     showHtmlDialog = true
@@ -588,78 +592,18 @@ private fun AuthenticatedBotWorkspace(
                                 onNavigateToRoute = navigateToTopLevel,
                                 onSignOut = signOutAction,
                                 serverStatsState = serverStatsState,
-                                onRefreshServerStats = { viewModel.refreshServerStatsAndOrders() }
+                                onRefreshServerStats = { viewModel.refreshServerStatsAndOrders() },
+                                activeResponderBanner = activeResponderBanner,
+                                serverSyncState = serverSyncState,
+                                syncOutboxPendingCount = syncOutboxPendingCount,
+                                unresolvedConflicts = unresolvedSyncConflicts,
+                                isServerSyncing = isServerSyncing,
+                                onSyncServerNow = { viewModel.syncServerNow() },
+                                onOpenConflictsDialog = { showConflictDialog = true }
                             )
                         }
 
-                        composable(AppRoute.Catalog.route) {
-                            when (val state = productsState) {
-                                is DataState.Loading -> AtelierLoadingState(
-                                    message = stringResource(R.string.state_loading_default)
-                                )
-                                is DataState.Error -> AtelierErrorState(
-                                    message = state.message,
-                                    onRetry = { viewModel.seedStarterTemplates() }
-                                )
-                                is DataState.Success -> CatalogScreen(
-                                    products = state.data,
-                                    contacts = contacts,
-                                    pendingChannelProducts = pendingChannelProducts,
-                                    productSourceChannelsRaw = botSettings.productSourceChannels,
-                                    configuredSourceChannels = botSettings.sourceChannelList(),
-                                    autoImportChannelProductsEnabled = botSettings.autoImportChannelProductsEnabled,
-                                    generatedCaption = generatedCaption,
-                                    isBusy = isBusy,
-                                    websiteApiUrl = botSettings.websiteApiUrl,
-                                    hasWebsiteApiKey = botSettings.websiteApiKey.isNotBlank(),
-                                    onSaveProduct = { viewModel.saveProduct(it) },
-                                    onDeleteProduct = { viewModel.deleteProduct(it) },
-                                    onGenerateCaption = { viewModel.generateCaptionForProduct(it) },
-                                    onClearCaption = { viewModel.clearGeneratedCaption() },
-                                    onSendToBale = { prod, chatId -> viewModel.sendProductCardToBale(prod, chatId) },
-                                    onSyncWebsiteApi = { url, key, secret ->
-                                        viewModel.syncCatalogFromWebsiteApi(url, key, secret)
-                                    },
-                                    onAttachProductPhoto = { prod, uri ->
-                                        viewModel.attachProductPhotoFromUri(prod, uri)
-                                    },
-                                    onSeedSampleProducts = { viewModel.seedStarterTemplates() },
-                                    onSaveProductSourceChannels = { raw, enabled ->
-                                        viewModel.saveProductSourceChannels(raw, enabled)
-                                    },
-                                    onVerifyBaleChannel = { ch, cb ->
-                                        viewModel.verifyBaleChannelAccess(ch, cb)
-                                    },
-                                    onScanBaleChannelsNow = { viewModel.scanBaleChannelsForProducts() },
-                                    onRefreshChannelAdminStatuses = { viewModel.refreshChannelAdminStatuses() },
-                                    onExtractFromChannelPost = { ch, text, uri ->
-                                        viewModel.extractProductFromPastedChannelPost(ch, text, uri)
-                                    },
-                                    onApprovePendingProduct = { draft, edited ->
-                                        viewModel.approvePendingChannelProduct(draft, edited)
-                                    },
-                                    onApproveAllPendingProducts = { viewModel.approveAllPendingChannelProducts() },
-                                    onRejectPendingProduct = { viewModel.rejectPendingChannelProduct(it) },
-                                    channelStatuses = channelStatuses,
-                                    channelLogs = channelLogs,
-                                    shopName = botSettings.shopName,
-                                    channelPostTemplateConfig = botSettings.channelPostTemplateConfig(),
-                                    channelPublishLogs = channelPublishLogs,
-                                    scheduledChannelPosts = scheduledChannelPosts,
-                                    onPublishProductToChannel = { prod, channel, caption, btns ->
-                                        viewModel.publishProductToChannel(prod, channel, caption, btns)
-                                    },
-                                    onScheduleProductToChannel = { prod, channel, caption, btns, schedMs ->
-                                        viewModel.scheduleProductToChannel(prod, channel, caption, btns, schedMs)
-                                    },
-                                    onCancelScheduledChannelPost = { postId ->
-                                        viewModel.cancelScheduledChannelPost(postId)
-                                    }
-                                )
-                            }
-                        }
-
-                        composable(AppRoute.Messaging.route) {
+                        composable(AppRoute.Chats.route) {
                             BroadcastMediaScreen(
                                 contacts = contacts,
                                 broadcasts = broadcasts,
@@ -730,15 +674,66 @@ private fun AuthenticatedBotWorkspace(
                                 },
                                 onStopFollowUp = { chatId ->
                                     viewModel.stopFollowUpManually(chatId)
+                                },
+                                aiConsultantContent = {
+                                    AiConsultantScreen(
+                                        messages = aiMessages,
+                                        streamState = aiStreamState,
+                                        contacts = contacts,
+                                        crmThreads = crmThreads,
+                                        products = products,
+                                        trainingItems = aiTrainingItems,
+                                        onSendPrompt = { prompt, uri -> viewModel.sendAiConsultationMessage(prompt, uri) },
+                                        onExpandResponse = { viewModel.expandAiResponse(it) },
+                                        onRunSellerCoaching = { viewModel.runSellerSalesCoaching() },
+                                        onSpeakAdvice = { viewModel.speakAiText(it) },
+                                        onSendVoiceAdviceToBale = { chatId, name, user, text ->
+                                            viewModel.sendAiTextAsVoiceToBale(chatId, name, user, text)
+                                        },
+                                        onSendTextWithPhotoToBale = { chatId, name, user, text, prod, uri ->
+                                            viewModel.sendTextWithProductPhotoToBale(chatId, name, user, text, prod, uri)
+                                        },
+                                        onSaveAsAutoReply = { title, kw, reply ->
+                                            viewModel.saveAiResponseAsAutoReply(title, kw, reply)
+                                        },
+                                        onSaveTrainingItem = { viewModel.saveAiTrainingItem(it) },
+                                        onToggleTrainingItem = { id, en -> viewModel.toggleAiTrainingItem(id, en) },
+                                        onDeleteTrainingItem = { viewModel.deleteAiTrainingItem(it) },
+                                        onClearChat = { viewModel.clearAiChat() },
+                                        playingAudioKey = playingAudioKey,
+                                        knowledgeSyncStatuses = knowledgeSyncStatuses,
+                                        onSyncAllToServer = { viewModel.syncAllKnowledgeToServer() }
+                                    )
                                 }
                             )
                         }
 
-                        composable(AppRoute.Intelligence.route) {
-                            IntelligenceHubScreen(
-                                shopName = botSettings.shopName,
+                        composable(AppRoute.CatalogKnowledge.route) {
+                            CatalogAndKnowledgeHubScreen(
+                                productsState = productsState,
+                                products = products,
+                                contacts = contacts,
                                 botSettings = botSettings,
+                                pendingChannelProducts = pendingChannelProducts,
+                                generatedCaption = generatedCaption,
+                                isBusy = isBusy,
                                 isLiveAutoResponderActive = isLiveAutoResponderActive,
+                                rules = autoReplies,
+                                templates = messageTemplates,
+                                contentDrafts = contentDrafts,
+                                studioPostState = studioPostState,
+                                studioImageState = studioImageState,
+                                channelStatuses = channelStatuses,
+                                channelLogs = channelLogs,
+                                channelPublishLogs = channelPublishLogs,
+                                scheduledChannelPosts = scheduledChannelPosts,
+                                knowledgeFolders = knowledgeFolders,
+                                folderedKnowledgeEntries = folderedKnowledgeEntries,
+                                knowledgeLastStatus = knowledgeLastStatus,
+                                isRecordingKnowledgeVoice = isRecordingVoice,
+                                knowledgeSyncStatuses = knowledgeSyncStatuses,
+                                pendingKnowledgeSyncCount = pendingKnowledgeSyncCount,
+                                onRetryProducts = { viewModel.seedStarterTemplates() },
                                 onToggleLiveAutoResponder = toggleLivePollingWithPermission,
                                 onUpdateAutoReplyToggles = { custom, catalog, buttons, payment ->
                                     viewModel.updateAutoReplyBehaviorToggles(
@@ -748,35 +743,63 @@ private fun AuthenticatedBotWorkspace(
                                         autoSendPaymentInfoEnabled = payment
                                     )
                                 },
-                                messages = aiMessages,
-                                streamState = aiStreamState,
-                                contacts = contacts,
-                                crmThreads = crmThreads,
-                                products = products,
-                                trainingItems = aiTrainingItems,
-                                rules = autoReplies,
-                                templates = messageTemplates,
-                                contentDrafts = contentDrafts,
-                                studioPostState = studioPostState,
-                                studioImageState = studioImageState,
-                                isBusy = isBusy,
-                                onSendPrompt = { prompt, uri -> viewModel.sendAiConsultationMessage(prompt, uri) },
-                                onExpandResponse = { viewModel.expandAiResponse(it) },
-                                onRunSellerCoaching = { viewModel.runSellerSalesCoaching() },
-                                onSpeakAdvice = { viewModel.speakAiText(it) },
-                                onSendVoiceAdviceToBale = { chatId, name, user, text ->
-                                    viewModel.sendAiTextAsVoiceToBale(chatId, name, user, text)
+                                onSaveProduct = { viewModel.saveProduct(it) },
+                                onDeleteProduct = { viewModel.deleteProduct(it) },
+                                onGenerateCaption = { viewModel.generateCaptionForProduct(it) },
+                                onClearCaption = { viewModel.clearGeneratedCaption() },
+                                onSendToBale = { prod, chatId -> viewModel.sendProductCardToBale(prod, chatId) },
+                                onSyncWebsiteApi = { url, key, secret ->
+                                    viewModel.syncCatalogFromWebsiteApi(url, key, secret)
                                 },
-                                onSendTextWithPhotoToBale = { chatId, name, user, text, prod, uri ->
-                                    viewModel.sendTextWithProductPhotoToBale(chatId, name, user, text, prod, uri)
+                                onAttachProductPhoto = { prod, uri ->
+                                    viewModel.attachProductPhotoFromUri(prod, uri)
                                 },
-                                onSaveAsAutoReply = { title, kw, reply ->
-                                    viewModel.saveAiResponseAsAutoReply(title, kw, reply)
+                                onSeedSampleProducts = { viewModel.seedStarterTemplates() },
+                                onSaveProductSourceChannels = { raw, enabled ->
+                                    viewModel.saveProductSourceChannels(raw, enabled)
                                 },
-                                onSaveTrainingItem = { viewModel.saveAiTrainingItem(it) },
-                                onToggleTrainingItem = { id, en -> viewModel.toggleAiTrainingItem(id, en) },
-                                onDeleteTrainingItem = { viewModel.deleteAiTrainingItem(it) },
-                                onClearChat = { viewModel.clearAiChat() },
+                                onVerifyBaleChannel = { ch, cb ->
+                                    viewModel.verifyBaleChannelAccess(ch, cb)
+                                },
+                                onScanBaleChannelsNow = { viewModel.scanBaleChannelsForProducts() },
+                                onRefreshChannelAdminStatuses = { viewModel.refreshChannelAdminStatuses() },
+                                onExtractFromChannelPost = { ch, text, uri ->
+                                    viewModel.extractProductFromPastedChannelPost(ch, text, uri)
+                                },
+                                onApprovePendingProduct = { draft, edited ->
+                                    viewModel.approvePendingChannelProduct(draft, edited)
+                                },
+                                onApproveAllPendingProducts = { viewModel.approveAllPendingChannelProducts() },
+                                onRejectPendingProduct = { viewModel.rejectPendingChannelProduct(it) },
+                                onPublishProductToChannel = { prod, channel, caption, btns ->
+                                    viewModel.publishProductToChannel(prod, channel, caption, btns)
+                                },
+                                onScheduleProductToChannel = { prod, channel, caption, btns, schedMs ->
+                                    viewModel.scheduleProductToChannel(prod, channel, caption, btns, schedMs)
+                                },
+                                onCancelScheduledChannelPost = { postId ->
+                                    viewModel.cancelScheduledChannelPost(postId)
+                                },
+                                onIngestKnowledgeText = { txt, folderId ->
+                                    viewModel.ingestKnowledgeText(txt, folderId)
+                                },
+                                onStartKnowledgeVoice = startVoiceTrainingWithPermission,
+                                onStopKnowledgeVoice = { folderId ->
+                                    viewModel.stopVoiceRecordingAndIngestKnowledge(folderId)
+                                },
+                                onCancelKnowledgeVoice = { viewModel.cancelVoiceRecording() },
+                                onCreateKnowledgeFolder = { viewModel.createKnowledgeFolder(it) },
+                                onEditKnowledgeItem = { id, title, content, folderId, kw ->
+                                    viewModel.editKnowledgeItem(id, title, content, folderId, kw)
+                                },
+                                onMoveKnowledgeItem = { id, folderId ->
+                                    viewModel.moveKnowledgeItem(id, folderId)
+                                },
+                                onToggleKnowledgeItem = { id, en ->
+                                    viewModel.toggleKnowledgeItem(id, en)
+                                },
+                                onDeleteKnowledgeItem = { viewModel.deleteKnowledgeItem(it) },
+                                onSyncAllKnowledgeToServer = { viewModel.syncAllKnowledgeToServer() },
                                 onSaveRule = { viewModel.saveAutoReply(it) },
                                 onToggleRule = { id, active -> viewModel.toggleAutoReply(id, active) },
                                 onDeleteRule = { viewModel.deleteAutoReply(it) },
@@ -803,45 +826,17 @@ private fun AuthenticatedBotWorkspace(
                                         posterBitmap = bitmap,
                                         draftIdToMarkPublished = draftId
                                     )
-                                },
-                                playingAudioKey = playingAudioKey,
-                                knowledgeFolders = knowledgeFolders,
-                                folderedKnowledgeEntries = folderedKnowledgeEntries,
-                                knowledgeLastStatus = knowledgeLastStatus,
-                                isRecordingKnowledgeVoice = isRecordingVoice,
-                                onIngestKnowledgeText = { txt, folderId ->
-                                    viewModel.ingestKnowledgeText(txt, folderId)
-                                },
-                                onStartKnowledgeVoice = startVoiceTrainingWithPermission,
-                                onStopKnowledgeVoice = { folderId ->
-                                    viewModel.stopVoiceRecordingAndIngestKnowledge(folderId)
-                                },
-                                onCancelKnowledgeVoice = { viewModel.cancelVoiceRecording() },
-                                onCreateKnowledgeFolder = { viewModel.createKnowledgeFolder(it) },
-                                onEditKnowledgeItem = { id, title, content, folderId, kw ->
-                                    viewModel.editKnowledgeItem(id, title, content, folderId, kw)
-                                },
-                                onMoveKnowledgeItem = { id, folderId ->
-                                    viewModel.moveKnowledgeItem(id, folderId)
-                                },
-                                onToggleKnowledgeItem = { id, en ->
-                                    viewModel.toggleKnowledgeItem(id, en)
-                                },
-                                onDeleteKnowledgeItem = { viewModel.deleteKnowledgeItem(it) },
-                                knowledgeSyncStatuses = knowledgeSyncStatuses,
-                                pendingKnowledgeSyncCount = pendingKnowledgeSyncCount,
-                                onSyncAllKnowledgeToServer = { viewModel.syncAllKnowledgeToServer() }
+                                }
                             )
                         }
 
-                        composable(AppRoute.FinanceSettings.route) {
+                        composable(AppRoute.Orders.route) {
                             FinanceAndSettingsScreen(
                                 links = paymentLinks,
                                 products = products,
                                 contacts = contacts,
                                 crmThreads = crmThreads,
                                 settings = botSettings,
-                                isSignedInCloud = !useLocalStore,
                                 isBusy = isBusy,
                                 onCreateLink = { viewModel.createPaymentLink(it) },
                                 onMarkStatus = { id, st -> viewModel.markPaymentStatus(id, st) },
@@ -850,32 +845,7 @@ private fun AuthenticatedBotWorkspace(
                                 },
                                 onDeleteLink = { viewModel.deletePaymentLink(it) },
                                 onSendToBale = { viewModel.sendPaymentToBale(it) },
-                                onOpenBotSettings = { showSettingsDialog = true },
-                                onOpenHtmlExport = {
-                                    exportedHtml = viewModel.buildHtmlReport()
-                                    showHtmlDialog = true
-                                },
-                                onExportJsonBackup = {
-                                    backupExportLauncher.launch("charmyar-bale-backup.json")
-                                },
-                                onRestoreJsonBackup = {
-                                    backupRestoreLauncher.launch(arrayOf("application/json", "*/*"))
-                                },
-                                onTriggerCloudSync = { viewModel.triggerCloudSync() },
-                                onSignOut = signOutAction,
-                                dynamicGeminiTtsModels = dynamicGeminiTtsModels,
-                                isLoadingGeminiTtsModels = isLoadingGeminiTtsModels,
-                                voiceDispatchLogs = voiceDispatchLogs,
-                                onRefreshGeminiTtsModels = { viewModel.refreshGeminiTtsModels() },
-                                onPreviewTtsVoice = { cfg, cb ->
-                                    viewModel.previewTtsVoice(draftTts = cfg, onStatus = cb)
-                                },
-                                onSaveDefaultTtsConfig = { cfg ->
-                                    viewModel.saveDefaultTtsConfig(cfg)
-                                },
-                                onSaveNeedsDiscoverySettings = { cfg ->
-                                    viewModel.saveNeedsDiscoverySettings(cfg)
-                                },
+                                onOpenBotSettings = { navigateToTopLevel(AppRoute.Settings) },
                                 financialEvents = financialEvents,
                                 orders = ordersList,
                                 customersMap = customersMap,
@@ -888,11 +858,125 @@ private fun AuthenticatedBotWorkspace(
                                 onRejectReceipt = { ev, reason ->
                                     viewModel.rejectReceipt(ev, reason)
                                 },
+                                serverOrdersState = serverOrdersState,
+                                onRefreshServerOrders = { viewModel.refreshServerStatsAndOrders() }
+                            )
+                        }
+
+                        composable(AppRoute.Settings.route) {
+                            SettingsScreen(
+                                settings = botSettings,
+                                webhookStatus = webhookStatus,
+                                pollingState = pollingServiceState,
+                                channelStatuses = channelStatuses,
+                                paymentLinks = paymentLinks,
+                                productsCount = products.size,
+                                contactsCount = contacts.size,
+                                activeFollowUpCount = followUpSchedulesMap.values.count { it.status == FollowUpScheduleEntity.STATUS_ACTIVE },
+                                pendingFinancialCount = financialEvents.count { it.financeStatus != FinancialEventEntity.STATUS_PAID },
+                                knowledgeFolders = knowledgeFolders,
+                                knowledgeEntries = folderedKnowledgeEntries,
+                                knowledgeLastStatus = knowledgeLastStatus,
+                                dynamicGeminiTtsModels = dynamicGeminiTtsModels,
+                                isLoadingGeminiTtsModels = isLoadingGeminiTtsModels,
+                                voiceDispatchLogs = voiceDispatchLogs,
+                                cachedImageModels = cachedImageModels,
+                                isLoadingImageModels = isLoadingImageModels,
+                                imageModelsError = imageModelsError,
+                                isSignedInCloud = !useLocalStore,
+                                isBusy = isBusy,
+                                onClose = null,
+                                onSaveSettings = { updated, verify, clearedSecrets ->
+                                    viewModel.saveBotSettings(updated, verify, clearedSecrets)
+                                },
+                                onToggleLivePolling = toggleLivePollingWithPermission,
+                                onRegisterCommands = { viewModel.registerDefaultBaleCommands() },
+                                onRefreshWebhook = { viewModel.refreshWebhookInfo() },
+                                onUpdateWebhook = { url -> viewModel.updateWebhook(url) },
+                                onVerifyChannel = { ch, cb -> viewModel.verifyBaleChannelAccess(ch, cb) },
+                                onTestAiConnection = { url, key, model, provider, cb ->
+                                    viewModel.testGapGptConnection(url, key, model, provider, cb)
+                                },
+                                onRefreshGeminiTtsModels = { viewModel.refreshGeminiTtsModels() },
+                                onPreviewTtsVoice = { cfg, cb ->
+                                    viewModel.previewTtsVoice(draftTts = cfg, onStatus = cb)
+                                },
+                                onSaveDefaultTtsConfig = { cfg ->
+                                    viewModel.saveDefaultTtsConfig(cfg)
+                                },
+                                onRefreshImageModels = { cb ->
+                                    viewModel.refreshAvailableImageModels(onResult = cb)
+                                },
+                                onSaveImageModel = { modelId ->
+                                    viewModel.saveSelectedImageModel(modelId)
+                                },
+                                onTestGatewayLink = { url, cb ->
+                                    viewModel.testGatewayLink(url, cb)
+                                },
+                                onSaveNeedsDiscoverySettings = { cfg ->
+                                    viewModel.saveNeedsDiscoverySettings(cfg)
+                                },
                                 onSaveFollowUpSettings = { cfg ->
                                     viewModel.saveFollowUpSettings(cfg)
                                 },
-                                serverOrdersState = serverOrdersState,
-                                onRefreshServerOrders = { viewModel.refreshServerStatsAndOrders() }
+                                onIngestKnowledgeText = { txt, folderId ->
+                                    viewModel.ingestKnowledgeText(txt, folderId)
+                                },
+                                onExportJsonBackup = {
+                                    backupExportLauncher.launch("charmyar-bale-backup.json")
+                                },
+                                onRestoreJsonBackup = {
+                                    backupRestoreLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                onOpenHtmlExport = {
+                                    exportedHtml = viewModel.buildHtmlReport()
+                                    showHtmlDialog = true
+                                },
+                                onTriggerCloudSync = { viewModel.triggerCloudSync() },
+                                onSaveChannelPostTemplateConfig = { cfg ->
+                                    viewModel.saveChannelPostTemplateConfig(cfg)
+                                },
+                                managedGroups = managedGroups,
+                                definedGroupAdmins = definedGroupAdmins,
+                                pendingGroupLearnings = pendingGroupLearnings,
+                                onAddOrUpdateManagedGroup = { id, title, mode, auth, learning ->
+                                    viewModel.addOrUpdateManagedGroup(id, title, mode, auth, learning)
+                                },
+                                onSetManagedGroupMode = { id, mode, auth ->
+                                    viewModel.setManagedGroupMode(id, mode, auth)
+                                },
+                                onSetManagedGroupLearning = { id, enabled ->
+                                    viewModel.setManagedGroupLearningEnabled(id, enabled)
+                                },
+                                onRemoveManagedGroup = { id ->
+                                    viewModel.removeManagedGroup(id)
+                                },
+                                onAddGroupAdmin = { ident, name ->
+                                    viewModel.addDefinedGroupAdmin(ident, name)
+                                },
+                                onRemoveGroupAdmin = { adminId ->
+                                    viewModel.removeDefinedGroupAdmin(adminId)
+                                },
+                                onApproveGroupLearning = { learningId ->
+                                    viewModel.approvePendingGroupLearning(learningId)
+                                },
+                                onRejectGroupLearning = { learningId ->
+                                    viewModel.rejectPendingGroupLearning(learningId)
+                                },
+                                pendingKnowledgeSyncCount = pendingKnowledgeSyncCount,
+                                onTestServerConnection = { url, key, cb ->
+                                    viewModel.testBotServerConnection(url, key, cb)
+                                },
+                                activeResponderBanner = activeResponderBanner,
+                                onSelectResponderMode = { mode -> viewModel.setResponderMode(mode) },
+                                serverSyncState = serverSyncState,
+                                syncOutboxPendingCount = syncOutboxPendingCount,
+                                unresolvedConflicts = unresolvedSyncConflicts,
+                                isServerSyncing = isServerSyncing,
+                                onSyncServerNow = { viewModel.syncServerNow() },
+                                onSyncAllSnapshotToServer = { viewModel.syncAllSnapshotToServer() },
+                                onOpenConflictsDialog = { showConflictDialog = true },
+                                onSignOut = signOutAction
                             )
                         }
                     }
@@ -901,110 +985,12 @@ private fun AuthenticatedBotWorkspace(
         }
     }
 
-    if (showSettingsDialog) {
-        SettingsScreen(
-            settings = botSettings,
-            webhookStatus = webhookStatus,
-            pollingState = pollingServiceState,
-            channelStatuses = channelStatuses,
-            paymentLinks = paymentLinks,
-            productsCount = products.size,
-            contactsCount = contacts.size,
-            activeFollowUpCount = followUpSchedulesMap.values.count { it.status == FollowUpScheduleEntity.STATUS_ACTIVE },
-            pendingFinancialCount = financialEvents.count { it.financeStatus != FinancialEventEntity.STATUS_PAID },
-            knowledgeFolders = knowledgeFolders,
-            knowledgeEntries = folderedKnowledgeEntries,
-            knowledgeLastStatus = knowledgeLastStatus,
-            dynamicGeminiTtsModels = dynamicGeminiTtsModels,
-            isLoadingGeminiTtsModels = isLoadingGeminiTtsModels,
-            voiceDispatchLogs = voiceDispatchLogs,
-            cachedImageModels = cachedImageModels,
-            isLoadingImageModels = isLoadingImageModels,
-            imageModelsError = imageModelsError,
-            isSignedInCloud = !useLocalStore,
-            isBusy = isBusy,
-            onClose = { showSettingsDialog = false },
-            onSaveSettings = { updated, verify, clearedSecrets ->
-                viewModel.saveBotSettings(updated, verify, clearedSecrets)
-            },
-            onToggleLivePolling = toggleLivePollingWithPermission,
-            onRegisterCommands = { viewModel.registerDefaultBaleCommands() },
-            onRefreshWebhook = { viewModel.refreshWebhookInfo() },
-            onUpdateWebhook = { url -> viewModel.updateWebhook(url) },
-            onVerifyChannel = { ch, cb -> viewModel.verifyBaleChannelAccess(ch, cb) },
-            onTestAiConnection = { url, key, model, provider, cb ->
-                viewModel.testGapGptConnection(url, key, model, provider, cb)
-            },
-            onRefreshGeminiTtsModels = { viewModel.refreshGeminiTtsModels() },
-            onPreviewTtsVoice = { cfg, cb ->
-                viewModel.previewTtsVoice(draftTts = cfg, onStatus = cb)
-            },
-            onSaveDefaultTtsConfig = { cfg ->
-                viewModel.saveDefaultTtsConfig(cfg)
-            },
-            onRefreshImageModels = { cb ->
-                viewModel.refreshAvailableImageModels(onResult = cb)
-            },
-            onSaveImageModel = { modelId ->
-                viewModel.saveSelectedImageModel(modelId)
-            },
-            onTestGatewayLink = { url, cb ->
-                viewModel.testGatewayLink(url, cb)
-            },
-            onSaveNeedsDiscoverySettings = { cfg ->
-                viewModel.saveNeedsDiscoverySettings(cfg)
-            },
-            onSaveFollowUpSettings = { cfg ->
-                viewModel.saveFollowUpSettings(cfg)
-            },
-            onIngestKnowledgeText = { txt, folderId ->
-                viewModel.ingestKnowledgeText(txt, folderId)
-            },
-            onExportJsonBackup = {
-                backupExportLauncher.launch("charmyar-bale-backup.json")
-            },
-            onRestoreJsonBackup = {
-                backupRestoreLauncher.launch(arrayOf("application/json", "*/*"))
-            },
-            onOpenHtmlExport = {
-                exportedHtml = viewModel.buildHtmlReport()
-                showHtmlDialog = true
-            },
-            onTriggerCloudSync = { viewModel.triggerCloudSync() },
-            onSaveChannelPostTemplateConfig = { cfg ->
-                viewModel.saveChannelPostTemplateConfig(cfg)
-            },
-            managedGroups = managedGroups,
-            definedGroupAdmins = definedGroupAdmins,
-            pendingGroupLearnings = pendingGroupLearnings,
-            onAddOrUpdateManagedGroup = { id, title, mode, auth, learning ->
-                viewModel.addOrUpdateManagedGroup(id, title, mode, auth, learning)
-            },
-            onSetManagedGroupMode = { id, mode, auth ->
-                viewModel.setManagedGroupMode(id, mode, auth)
-            },
-            onSetManagedGroupLearning = { id, enabled ->
-                viewModel.setManagedGroupLearningEnabled(id, enabled)
-            },
-            onRemoveManagedGroup = { id ->
-                viewModel.removeManagedGroup(id)
-            },
-            onAddGroupAdmin = { ident, name ->
-                viewModel.addDefinedGroupAdmin(ident, name)
-            },
-            onRemoveGroupAdmin = { adminId ->
-                viewModel.removeDefinedGroupAdmin(adminId)
-            },
-            onApproveGroupLearning = { learningId ->
-                viewModel.approvePendingGroupLearning(learningId)
-            },
-            onRejectGroupLearning = { learningId ->
-                viewModel.rejectPendingGroupLearning(learningId)
-            },
-            pendingKnowledgeSyncCount = pendingKnowledgeSyncCount,
-            onTestServerConnection = { url, key, cb ->
-                viewModel.testBotServerConnection(url, key, cb)
-            }
+    if (showConflictDialog) {
+        ConflictResolutionDialog(
+            conflicts = unresolvedSyncConflicts,
+            onKeepPhone = { viewModel.resolveConflictKeepPhone(it) },
+            onUseServer = { viewModel.resolveConflictUseServer(it) },
+            onDismiss = { showConflictDialog = false }
         )
     }
 

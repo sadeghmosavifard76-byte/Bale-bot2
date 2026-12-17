@@ -284,7 +284,7 @@ fun IntelligenceHubScreen(
 }
 
 @Composable
-private fun MessageTemplatesPanel(
+internal fun MessageTemplatesPanel(
     templates: List<MessageTemplate>,
     onSaveTemplate: (MessageTemplate) -> Unit,
     onDeleteTemplate: (String) -> Unit

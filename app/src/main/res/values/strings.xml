@@ -1,27 +1,26 @@
 <resources>
     <string name="app_name">بازویار</string>
 
-    <!-- 5-Tab Navigation (Bazoyar Official Labels) -->
-    <string name="nav_dashboard">پیشخوان</string>
-    <string name="nav_catalog">محصولات</string>
-    <string name="nav_messaging">پیام و ارسال</string>
-    <string name="nav_intelligence">خودکار و AI</string>
-    <string name="nav_finance_settings">مالی و تنظیمات</string>
+    <!-- 5-Tab Navigation (Bazoyar Official Spec) -->
+    <string name="nav_home">خانه</string>
+    <string name="nav_chats">گفتگوها</string>
+    <string name="nav_catalog_knowledge">محصولات و آموزش</string>
+    <string name="nav_orders">سفارش‌ها</string>
+    <string name="nav_settings">تنظیمات</string>
 
     <!-- Top Bar Titles -->
-    <string name="topbar_catalog">کاتالوگ محصولات چرم</string>
-    <string name="topbar_messaging">آمار و پروفایل مشتریان (CRM)</string>
-    <string name="topbar_intelligence">پاسخ‌های آماده و هوش مصنوعی</string>
-    <string name="topbar_finance_settings">فاکتور، لینک پرداخت و تنظیمات</string>
+    <string name="topbar_chats">گفتگوها و ارسال پیام</string>
+    <string name="topbar_catalog_knowledge">محصولات، آموزش و پاسخ خودکار</string>
+    <string name="topbar_orders">سفارش‌ها، پرداخت و رسیدها</string>
+    <string name="topbar_settings">تنظیمات بازویار</string>
 
     <!-- Hub Sub-Tabs -->
     <string name="intel_tab_ai">مشاور AI</string>
-    <string name="intel_tab_autoreply">پاسخ‌های من</string>
-    <string name="intel_tab_templates">قالب‌های پیام</string>
-    <string name="intel_tab_studio">استودیو محتوا</string>
-    <string name="finance_tab_payments">فاکتور و پرداخت</string>
-    <string name="finance_tab_settings_backup">تنظیمات ربات</string>
-    <string name="finance_tab_voice">صدا</string>
+    <string name="intel_tab_autoreply">پاسخ خودکار</string>
+    <string name="intel_tab_templates">قالب‌ها</string>
+    <string name="intel_tab_studio">استودیو</string>
+    <string name="orders_tab_list">سفارش و پرداخت</string>
+    <string name="orders_tab_ledger">تأیید رسید</string>
 
     <!-- Backup & Restore (SAF - Zero Storage Permissions) -->
     <string name="backup_section_title">پشتیبان‌گیری و بازیابی JSON (امن و بدون مجوز حافظه)</string>

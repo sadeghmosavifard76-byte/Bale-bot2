@@ -294,6 +294,46 @@ enum class AiProvider(
     }
 }
 
+enum class ResponderMode(
+    val faLabel: String,
+    val shortFa: String,
+    val descriptionFa: String
+) {
+    SERVER(
+        faLabel = "سرور (پیش‌فرض)",
+        shortFa = "سرور",
+        descriptionFa = "سرور اصلی ربات بله پاسخ می‌دهد؛ Polling و پاسخ خودکار گوشی کاملاً خاموش می‌ماند."
+    ),
+    PHONE(
+        faLabel = "گوشی (دستی)",
+        shortFa = "گوشی",
+        descriptionFa = "گوشی مستقیماً پیام‌های بله را دریافت و پاسخ می‌دهد. فقط زمانی روشن کنید که سرور خاموش باشد."
+    ),
+    AUTO_FAILOVER(
+        faLabel = "خودکار (اضطراری ۳ دقیقه‌ای)",
+        shortFa = "خودکار",
+        descriptionFa = "در حالت عادی سرور پاسخ می‌دهد؛ فقط اگر اینترنت گوشی وصل باشد و سرور ۳ دقیقه پیاپی قطع بماند، گوشی موقتاً پاسخ می‌دهد."
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): ResponderMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: SERVER
+    }
+}
+
+enum class ActiveResponderStatus {
+    SERVER_ACTIVE,
+    PHONE_MANUAL,
+    PHONE_AUTO_FAILOVER,
+    UNCONFIGURED
+}
+
+data class ActiveResponderBannerInfo(
+    val status: ActiveResponderStatus,
+    val titleFa: String,
+    val subtitleFa: String
+)
+
 data class BotSettings(
     val botToken: String = "",
     val botUsername: String = "",
@@ -362,13 +402,61 @@ data class BotSettings(
     val autoPublishChannelProductsEnabled: Boolean = false,
     val publishTargetChannel: String = "",
     val botServerUrl: String = "",
-    val serverAdminKey: String = ""
+    val serverAdminKey: String = "",
+    val responderMode: String = ResponderMode.SERVER.name
 ) {
     val isConfigured: Boolean
         get() = botToken.isNotBlank()
 
     val isServerConfigured: Boolean
         get() = botServerUrl.isNotBlank() && serverAdminKey.isNotBlank()
+
+    fun responderModeEnum(): ResponderMode = ResponderMode.fromRaw(responderMode)
+
+    fun isPhonePollingPermitted(failoverActive: Boolean = false): Boolean {
+        if (botToken.isBlank()) return false
+        return when (responderModeEnum()) {
+            ResponderMode.SERVER -> false
+            ResponderMode.PHONE -> true
+            ResponderMode.AUTO_FAILOVER -> failoverActive
+        }
+    }
+
+    fun resolveActiveResponderBanner(failoverActive: Boolean = false): ActiveResponderBannerInfo {
+        return when (responderModeEnum()) {
+            ResponderMode.SERVER -> if (isServerConfigured) {
+                ActiveResponderBannerInfo(
+                    status = ActiveResponderStatus.SERVER_ACTIVE,
+                    titleFa = "الان چه کسی پاسخ می‌دهد: سرور (پاسخ‌گوی اصلی)",
+                    subtitleFa = "پاسخ‌گویی در بله با سرور است و گوشی مستقیم پیام‌های بله را نمی‌خواند."
+                )
+            } else {
+                ActiveResponderBannerInfo(
+                    status = ActiveResponderStatus.UNCONFIGURED,
+                    titleFa = "پاسخ‌گو: حالت سرور (آدرس سرور تنظیم نشده)",
+                    subtitleFa = "برای همگام‌سازی و پاسخ‌گویی سرور، آدرس https سرور و کلید مدیر را در تنظیمات وارد کنید."
+                )
+            }
+            ResponderMode.PHONE -> ActiveResponderBannerInfo(
+                status = ActiveResponderStatus.PHONE_MANUAL,
+                titleFa = "الان چه کسی پاسخ می‌دهد: گوشی (دستی)",
+                subtitleFa = "گوشی مستقیم پیام‌ها را پاسخ می‌دهد. اگر سرور هم روشن باشد احتمال پاسخ تکراری وجود دارد."
+            )
+            ResponderMode.AUTO_FAILOVER -> if (failoverActive && botToken.isNotBlank()) {
+                ActiveResponderBannerInfo(
+                    status = ActiveResponderStatus.PHONE_AUTO_FAILOVER,
+                    titleFa = "الان چه کسی پاسخ می‌دهد: گوشی (پشتیبانی موقت قطع ۳ دقیقه‌ای سرور)",
+                    subtitleFa = "سرور بیش از ۳ دقیقه در دسترس نبود؛ به محض وصل شدن سرور، گوشی متوقف و داده‌ها همگام می‌شوند."
+                )
+            } else {
+                ActiveResponderBannerInfo(
+                    status = ActiveResponderStatus.SERVER_ACTIVE,
+                    titleFa = "الان چه کسی پاسخ می‌دهد: سرور (پشتیبانی خودکار ۳ دقیقه‌ای آماده)",
+                    subtitleFa = "در حال عادی سرور پاسخ می‌دهد و گوشی فقط در قطع بیش از ۳ دقیقه سرور کمک می‌کند."
+                )
+            }
+        }
+    }
 
     fun aiProviderEnum(): AiProvider = AiProvider.fromRaw(aiProvider)
 

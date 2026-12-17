@@ -10,9 +10,12 @@ import com.example.data.local.BotPreferencesRepository
 import com.example.data.local.CrmStore
 import com.example.data.local.VoiceAudioHelper
 import com.example.data.model.BotSettings
+import com.example.data.model.IncomingBaleMessage
+import com.example.data.model.ResponderMode
 import com.example.data.remote.BaleApiResult
 import com.example.data.remote.BaleBotService
 import com.example.data.remote.BaleFileReference
+import com.example.service.ServerMessageDispatchOutcome
 import com.example.util.SecretMasker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,7 +38,9 @@ internal class VoiceAndTtsCoordinator(
     private val crmStore: CrmStore,
     private val recordVoiceDispatch: (VoiceDispatchLogEntry) -> Unit,
     private val setBusy: (Boolean) -> Unit,
-    private val showNotice: (String) -> Unit
+    private val showNotice: (String) -> Unit,
+    private val dispatchViaServer: (suspend (chatId: String, text: String, localMediaPath: String, asVoice: Boolean) -> ServerMessageDispatchOutcome)? = null,
+    private val onOutgoingMessageRecorded: suspend (IncomingBaleMessage) -> Unit = {}
 ) {
     private val _recordedVoicePreviewPath = MutableStateFlow<String?>(null)
     val recordedVoicePreviewPath: StateFlow<String?> = _recordedVoicePreviewPath.asStateFlow()
@@ -152,12 +157,48 @@ internal class VoiceAndTtsCoordinator(
         caption: String
     ) {
         scope.launch {
-            val token = botSettingsProvider().botToken
-            if (token.isBlank()) {
-                showNotice("ابتدا توکن ربات بله را در تنظیمات وارد کنید.")
+            val settings = botSettingsProvider()
+            val token = settings.botToken
+            val serverDispatcher = dispatchViaServer
+            val useServer = settings.responderModeEnum() == ResponderMode.SERVER &&
+                settings.isServerConfigured &&
+                serverDispatcher != null
+            if (!useServer && token.isBlank()) {
+                showNotice("ابتدا توکن ربات بله یا سرور را در تنظیمات وارد کنید.")
                 return@launch
             }
             setBusy(true)
+            if (useServer && serverDispatcher != null) {
+                when (val srvOut = serverDispatcher.invoke(chatId, caption.trim(), audioFile.absolutePath, true)) {
+                    is ServerMessageDispatchOutcome.Sent -> {
+                        setBusy(false)
+                        val msg = crmStore.appendOutgoing(
+                            chatId = chatId,
+                            customerName = customerName,
+                            customerUsername = customerUsername,
+                            text = caption.ifBlank { "🎤 پیام صوتی ارسال‌شده توسط فروشنده" },
+                            replySource = "VOICE",
+                            voiceFilePath = audioFile.absolutePath
+                        )
+                        onOutgoingMessageRecorded(msg)
+                        showNotice("پیام صوتی از طریق سرور در بله ارسال شد.")
+                        return@launch
+                    }
+                    is ServerMessageDispatchOutcome.FeatureUnsupported -> {
+                        if (token.isBlank()) {
+                            setBusy(false)
+                            showNotice(srvOut.messageFa)
+                            return@launch
+                        }
+                        showNotice("${srvOut.messageFa} ارسال مستقیم از گوشی انجام می‌شود…")
+                    }
+                    is ServerMessageDispatchOutcome.Failed -> {
+                        setBusy(false)
+                        showNotice(srvOut.messageFa)
+                        return@launch
+                    }
+                }
+            }
             val res = baleService.sendVoiceFile(
                 token = token,
                 chatId = chatId,
@@ -166,7 +207,7 @@ internal class VoiceAndTtsCoordinator(
             )
             setBusy(false)
             res.onSuccess {
-                crmStore.appendOutgoing(
+                val msg = crmStore.appendOutgoing(
                     chatId = chatId,
                     customerName = customerName,
                     customerUsername = customerUsername,
@@ -174,6 +215,7 @@ internal class VoiceAndTtsCoordinator(
                     replySource = "VOICE",
                     voiceFilePath = audioFile.absolutePath
                 )
+                onOutgoingMessageRecorded(msg)
                 showNotice("پیام صوتی با موفقیت در بله ارسال شد.")
             }.onFailure {
                 showNotice("خطا در ارسال صوت به بله: ${SecretMasker.safeMessage(it)}")
@@ -424,8 +466,12 @@ internal class VoiceAndTtsCoordinator(
         scope.launch {
             val settings = botSettingsProvider()
             val token = settings.botToken
-            if (token.isBlank()) {
-                showNotice("ابتدا توکن ربات بله را تنظیم کنید.")
+            val serverDispatcher = dispatchViaServer
+            val useServer = settings.responderModeEnum() == ResponderMode.SERVER &&
+                settings.isServerConfigured &&
+                serverDispatcher != null
+            if (!useServer && token.isBlank()) {
+                showNotice("ابتدا توکن ربات بله یا سرور را تنظیم کنید.")
                 return@launch
             }
             setBusy(true)
@@ -462,6 +508,49 @@ internal class VoiceAndTtsCoordinator(
                 showNotice(errMsg)
                 return@launch
             }
+
+            if (useServer && serverDispatcher != null) {
+                when (val srvOut = serverDispatcher.invoke(chatId, text.take(280), synthFile.file.absolutePath, true)) {
+                    is ServerMessageDispatchOutcome.Sent -> {
+                        setBusy(false)
+                        recordVoiceDispatch(
+                            VoiceDispatchLogEntry(
+                                provider = synthFile.provider.name,
+                                model = synthFile.model,
+                                voiceName = synthFile.voiceName,
+                                format = synthFile.format,
+                                success = true,
+                                detailFa = "ارسال ویس از طریق سرور (${synthFile.chunkCount} بخش)"
+                            )
+                        )
+                        val msg = crmStore.appendOutgoing(
+                            chatId = chatId,
+                            customerName = customerName,
+                            customerUsername = customerUsername,
+                            text = "🎙 $text",
+                            replySource = "VOICE",
+                            voiceFilePath = synthFile.file.absolutePath
+                        )
+                        onOutgoingMessageRecorded(msg)
+                        showNotice("مشاوره صوتی فارسی با گوینده ${synthFile.voiceName} از طریق سرور ارسال شد.")
+                        return@launch
+                    }
+                    is ServerMessageDispatchOutcome.FeatureUnsupported -> {
+                        if (token.isBlank()) {
+                            setBusy(false)
+                            showNotice(srvOut.messageFa)
+                            return@launch
+                        }
+                        showNotice("${srvOut.messageFa} ارسال مستقیم از گوشی انجام می‌شود…")
+                    }
+                    is ServerMessageDispatchOutcome.Failed -> {
+                        setBusy(false)
+                        showNotice(srvOut.messageFa)
+                        return@launch
+                    }
+                }
+            }
+
             val res = baleService.sendVoiceFile(
                 token = token,
                 chatId = chatId,
@@ -484,7 +573,7 @@ internal class VoiceAndTtsCoordinator(
                         detailFa = "ارسال دستی موفق ویس (${synthFile.chunkCount} بخش)"
                     )
                 )
-                crmStore.appendOutgoing(
+                val msg = crmStore.appendOutgoing(
                     chatId = chatId,
                     customerName = customerName,
                     customerUsername = customerUsername,
@@ -492,6 +581,7 @@ internal class VoiceAndTtsCoordinator(
                     replySource = "VOICE",
                     voiceFilePath = synthFile.file.absolutePath
                 )
+                onOutgoingMessageRecorded(msg)
                 showNotice("مشاوره صوتی فارسی با گوینده ${synthFile.voiceName} در بله ارسال شد.")
             }.onFailure { err ->
                 val sendErr = SecretMasker.safeMessage(err)

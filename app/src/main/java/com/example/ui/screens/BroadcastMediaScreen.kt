@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -167,27 +168,36 @@ fun BroadcastMediaScreen(
     crmMetaMap: Map<String, CrmCustomerMetaEntity> = emptyMap(),
     followUpSchedulesMap: Map<String, FollowUpScheduleEntity> = emptyMap(),
     onSaveCrmMeta: (chatId: String, funnelStage: String, hotnessScore: Int, managerNotes: String, birthdayOptIn: Boolean) -> Unit = { _, _, _, _, _ -> },
-    onStopFollowUp: (chatId: String) -> Unit = {}
+    onStopFollowUp: (chatId: String) -> Unit = {},
+    aiConsultantContent: (@Composable () -> Unit)? = null
 ) {
     var selectedSubTab by remember { mutableIntStateOf(0) }
     val unreadThreadsCount = remember(crmThreads) { crmThreads.count { it.isUnread } }
 
+    BackHandler(enabled = selectedSubTab != 0) {
+        selectedSubTab = 0
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        CompactWrappingTabBar(
-            items = listOf(
+        val tabItems = buildList {
+            add(
                 CompactNavItem(
                     id = "0",
                     label = if (unreadThreadsCount > 0) "صندوق جدید" else "صندوق و CRM",
                     icon = Icons.Default.Inbox,
                     badgeCount = if (unreadThreadsCount > 0) unreadThreadsCount else crmThreads.size,
                     testTag = "messaging_tab_crm"
-                ),
+                )
+            )
+            add(
                 CompactNavItem(
                     id = "1",
                     label = "ارسال انبوه",
                     icon = Icons.AutoMirrored.Filled.Send,
                     testTag = "messaging_tab_broadcast"
-                ),
+                )
+            )
+            add(
                 CompactNavItem(
                     id = "2",
                     label = "مخاطبین",
@@ -195,7 +205,20 @@ fun BroadcastMediaScreen(
                     badgeCount = contacts.size,
                     testTag = "messaging_tab_contacts"
                 )
-            ),
+            )
+            if (aiConsultantContent != null) {
+                add(
+                    CompactNavItem(
+                        id = "3",
+                        label = "مشاور AI",
+                        icon = Icons.Default.AutoAwesome,
+                        testTag = "chats_tab_ai"
+                    )
+                )
+            }
+        }
+        CompactWrappingTabBar(
+            items = tabItems,
             selectedId = selectedSubTab.toString(),
             onSelect = { selectedSubTab = it.toIntOrNull() ?: 0 },
             containerTag = "messaging_subtab_bar"
@@ -261,6 +284,7 @@ fun BroadcastMediaScreen(
                 onDeleteContact = onDeleteContact,
                 onCheckChannelMembers = onCheckChannelMembers
             )
+            3 -> aiConsultantContent?.invoke()
         }
     }
 }

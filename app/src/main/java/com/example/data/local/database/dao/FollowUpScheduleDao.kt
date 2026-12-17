@@ -22,6 +22,9 @@ interface FollowUpScheduleDao {
     @Query("SELECT * FROM follow_up_schedules WHERE status = 'ACTIVE' AND nextDueEpochMs > 0 ORDER BY nextDueEpochMs ASC LIMIT 1")
     suspend fun getEarliestActiveSchedule(): FollowUpScheduleEntity?
 
+    @Query("SELECT * FROM follow_up_schedules ORDER BY updatedAtEpochMs DESC")
+    suspend fun getAllOnce(): List<FollowUpScheduleEntity>
+
     @Query("SELECT * FROM follow_up_schedules WHERE status = 'ACTIVE'")
     suspend fun getAllActiveOnce(): List<FollowUpScheduleEntity>
 

@@ -325,6 +325,7 @@ class PersistentKeyboardStage11Test {
                 gapGptApiKey = "sk-stage11-test",
                 gapGptBaseUrl = aiServer.url("/v1").toString().trimEnd('/'),
                 gapGptModel = "gpt-4o",
+                autoVoiceReplyEnabled = false,
                 ttsProvider = com.example.ai.TtsProvider.FIREBASE_GEMINI.name,
                 needsDiscoveryEnabled = true,
                 zarinpalManualUrl = "https://zarinp.al/charmyar"

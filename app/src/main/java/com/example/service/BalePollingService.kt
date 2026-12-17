@@ -183,9 +183,13 @@ class BalePollingService : Service() {
         serviceScope.launch {
             if (container != null) {
                 val current = container.preferencesRepository.settingsFlow.firstOrNull()
-                if (current != null && current.liveAutoPollingEnabled) {
+                if (current != null && (current.liveAutoPollingEnabled || current.responderModeEnum() == com.example.data.model.ResponderMode.PHONE)) {
+                    container.preferencesRepository.saveResponderMode(com.example.data.model.ResponderMode.SERVER)
                     container.preferencesRepository.saveSettings(
-                        current.copy(liveAutoPollingEnabled = false)
+                        current.copy(
+                            liveAutoPollingEnabled = false,
+                            responderMode = com.example.data.model.ResponderMode.SERVER.name
+                        )
                     )
                 }
                 container.preferencesRepository.savePollingStatusNote("")
@@ -264,7 +268,8 @@ class BalePollingService : Service() {
                 var nextDelayMs = POST_POLL_BREATHER_MS
                 try {
                     val settings = container.preferencesRepository.settingsFlow.firstOrNull()
-                    if (settings == null || !settings.liveAutoPollingEnabled || settings.botToken.isBlank()) {
+                    val failoverActive = container.serverSyncCoordinator.currentState().phoneFailoverActive
+                    if (settings == null || !settings.isPhonePollingPermitted(failoverActive)) {
                         _isRunning.value = false
                         _serviceState.value = _serviceState.value.copy(running = false)
                         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }

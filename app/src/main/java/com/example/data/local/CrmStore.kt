@@ -120,7 +120,7 @@ class CrmStore(
         replySource: String,
         photoUrl: String? = null,
         voiceFilePath: String? = null
-    ) {
+    ): IncomingBaleMessage {
         val nowSec = System.currentTimeMillis() / 1000L
         val msg = IncomingBaleMessage(
             updateId = -System.currentTimeMillis(),
@@ -140,6 +140,7 @@ class CrmStore(
         if (replySource == "SELLER_MANUAL" || replySource == "VOICE") {
             markThreadRead(chatId, nowSec)
         }
+        return msg
     }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {

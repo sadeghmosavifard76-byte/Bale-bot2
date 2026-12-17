@@ -26,6 +26,10 @@ import com.example.data.local.database.dao.OrderDao
 import com.example.data.local.database.dao.PaymentLinkDao
 import com.example.data.local.database.dao.ProcessedUpdateDao
 import com.example.data.local.database.dao.SavedChatDao
+import com.example.data.local.database.dao.SyncConflictDao
+import com.example.data.local.database.dao.SyncIdMapDao
+import com.example.data.local.database.dao.SyncOutboxDao
+import com.example.data.local.database.dao.SyncStateDao
 import com.example.data.local.database.entities.AiKnowledgeEntity
 import com.example.data.local.database.entities.AutoReplyRuleEntity
 import com.example.data.local.database.entities.BotMessageEntity
@@ -46,6 +50,10 @@ import com.example.data.local.database.entities.OrderEntity
 import com.example.data.local.database.entities.PaymentLinkEntity
 import com.example.data.local.database.entities.ProcessedUpdateEntity
 import com.example.data.local.database.entities.SavedChatEntity
+import com.example.data.local.database.entities.SyncConflictEntity
+import com.example.data.local.database.entities.SyncIdMapEntity
+import com.example.data.local.database.entities.SyncOutboxEntity
+import com.example.data.local.database.entities.SyncStateEntity
 import com.example.data.remote.BaleFileReference
 
 @Database(
@@ -69,9 +77,13 @@ import com.example.data.remote.BaleFileReference
         CrmCustomerMetaEntity::class,
         FollowUpScheduleEntity::class,
         KnowledgeFolderEntity::class,
-        KnowledgeItemEntity::class
+        KnowledgeItemEntity::class,
+        SyncOutboxEntity::class,
+        SyncStateEntity::class,
+        SyncConflictEntity::class,
+        SyncIdMapEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = true
 )
 abstract class CharmYarDatabase : RoomDatabase() {
@@ -95,6 +107,10 @@ abstract class CharmYarDatabase : RoomDatabase() {
     abstract fun followUpScheduleDao(): FollowUpScheduleDao
     abstract fun knowledgeFolderDao(): KnowledgeFolderDao
     abstract fun knowledgeItemDao(): KnowledgeItemDao
+    abstract fun syncOutboxDao(): SyncOutboxDao
+    abstract fun syncStateDao(): SyncStateDao
+    abstract fun syncConflictDao(): SyncConflictDao
+    abstract fun syncIdMapDao(): SyncIdMapDao
 
     companion object {
         const val DB_NAME = "charmyar_crm_room.db"
@@ -764,6 +780,157 @@ abstract class CharmYarDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless two-way sync migration from v10 to v11:
+         * - Creates `sync_outbox`, `sync_state`, `sync_conflicts`, and `sync_id_map`.
+         * - Pre-assigns canonical UUIDs in `sync_id_map` for every existing local record
+         *   so legacy IDs map consistently to stable server UUIDs without altering local keys.
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_outbox` (
+                        `opId` TEXT NOT NULL,
+                        `collection` TEXT NOT NULL,
+                        `recordUuid` TEXT NOT NULL,
+                        `localId` TEXT NOT NULL,
+                        `op` TEXT NOT NULL,
+                        `baseUpdatedAt` TEXT NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `localMediaPath` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `attempts` INTEGER NOT NULL,
+                        `lastErrorFa` TEXT NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`opId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_outbox_collection` ON `sync_outbox` (`collection`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_outbox_status` ON `sync_outbox` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_outbox_collection_localId` ON `sync_outbox` (`collection`, `localId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_outbox_createdAtEpochMs` ON `sync_outbox` (`createdAtEpochMs`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_state` (
+                        `id` TEXT NOT NULL,
+                        `cursor` TEXT NOT NULL,
+                        `lastSyncEpochMs` INTEGER NOT NULL,
+                        `lastHealthCheckEpochMs` INTEGER NOT NULL,
+                        `serverVersion` TEXT NOT NULL,
+                        `healthFeaturesCsv` TEXT NOT NULL,
+                        `botRunning` INTEGER,
+                        `lastSyncErrorFa` TEXT NOT NULL,
+                        `serverReachable` INTEGER NOT NULL,
+                        `consecutiveHealthFailures` INTEGER NOT NULL,
+                        `firstHealthFailureEpochMs` INTEGER NOT NULL,
+                        `phoneFailoverActive` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `sync_state` (
+                        `id`, `cursor`, `lastSyncEpochMs`, `lastHealthCheckEpochMs`,
+                        `serverVersion`, `healthFeaturesCsv`, `botRunning`, `lastSyncErrorFa`,
+                        `serverReachable`, `consecutiveHealthFailures`, `firstHealthFailureEpochMs`,
+                        `phoneFailoverActive`
+                    ) VALUES ('singleton', '', 0, 0, '', '', NULL, '', 0, 0, 0, 0)
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_conflicts` (
+                        `id` TEXT NOT NULL,
+                        `collection` TEXT NOT NULL,
+                        `recordUuid` TEXT NOT NULL,
+                        `localId` TEXT NOT NULL,
+                        `recordTitle` TEXT NOT NULL,
+                        `localUpdatedAt` TEXT NOT NULL,
+                        `serverUpdatedAt` TEXT NOT NULL,
+                        `localJson` TEXT NOT NULL,
+                        `serverJson` TEXT NOT NULL,
+                        `summaryFa` TEXT NOT NULL,
+                        `resolved` INTEGER NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_conflicts_collection` ON `sync_conflicts` (`collection`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_conflicts_resolved` ON `sync_conflicts` (`resolved`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_conflicts_createdAtEpochMs` ON `sync_conflicts` (`createdAtEpochMs`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_id_map` (
+                        `compositeKey` TEXT NOT NULL,
+                        `collection` TEXT NOT NULL,
+                        `localId` TEXT NOT NULL,
+                        `uuid` TEXT NOT NULL,
+                        `serverUpdatedAt` TEXT NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`compositeKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_sync_id_map_collection_uuid` ON `sync_id_map` (`collection`, `uuid`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_id_map_uuid` ON `sync_id_map` (`uuid`)")
+
+                val nowMs = System.currentTimeMillis()
+                seedUuidsForTable(db, table = "leather_products", idCol = "id", collection = "products", nowMs = nowMs)
+                seedUuidsForTable(db, table = "knowledge_folders", idCol = "id", collection = "knowledge", nowMs = nowMs)
+                seedUuidsForTable(db, table = "knowledge_items", idCol = "id", collection = "knowledge", nowMs = nowMs)
+                seedUuidsForTable(db, table = "payment_links", idCol = "id", collection = "payment_methods", nowMs = nowMs)
+                seedUuidsForTable(db, table = "message_templates", idCol = "id", collection = "templates", nowMs = nowMs)
+                seedUuidsForTable(db, table = "auto_reply_rules", idCol = "id", collection = "auto_rules", nowMs = nowMs)
+                seedUuidsForTable(db, table = "customers", idCol = "chatId", collection = "customers", nowMs = nowMs)
+                seedUuidsForTable(db, table = "bot_messages", idCol = "messageKey", collection = "messages", nowMs = nowMs)
+                seedUuidsForTable(db, table = "orders", idCol = "id", collection = "orders", nowMs = nowMs)
+                seedUuidsForTable(db, table = "follow_up_schedules", idCol = "chatId", collection = "followups", nowMs = nowMs)
+                seedUuidsForTable(db, table = "broadcast_logs", idCol = "id", collection = "broadcasts", nowMs = nowMs)
+            }
+
+            private fun tableExists(db: SupportSQLiteDatabase, tableName: String): Boolean {
+                return db.query(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    arrayOf(tableName)
+                ).use { it.moveToFirst() }
+            }
+
+            private fun seedUuidsForTable(
+                db: SupportSQLiteDatabase,
+                table: String,
+                idCol: String,
+                collection: String,
+                nowMs: Long
+            ) {
+                if (!tableExists(db, table)) return
+                val ids = mutableListOf<String>()
+                db.query("SELECT DISTINCT `$idCol` FROM `$table` WHERE `$idCol` IS NOT NULL AND `$idCol` != ''").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val value = cursor.getString(0)?.trim().orEmpty()
+                        if (value.isNotEmpty()) ids.add(value)
+                    }
+                }
+                for (localId in ids) {
+                    val existingUuid = runCatching {
+                        java.util.UUID.fromString(localId).toString().lowercase()
+                    }.getOrNull() ?: java.util.UUID.randomUUID().toString().lowercase()
+                    val compositeKey = SyncIdMapEntity.key(collection, localId)
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO `sync_id_map` (`compositeKey`, `collection`, `localId`, `uuid`, `serverUpdatedAt`, `createdAtEpochMs`) VALUES (?, ?, ?, ?, '', ?)",
+                        arrayOf<Any>(compositeKey, collection, localId, existingUuid, nowMs)
+                    )
+                }
+            }
+        }
+
         @Volatile
         private var instance: CharmYarDatabase? = null
 
@@ -783,7 +950,8 @@ abstract class CharmYarDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     .build()
                     .also { instance = it }
